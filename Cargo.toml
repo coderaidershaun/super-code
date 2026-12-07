@@ -2,5 +2,25 @@
 name = "super-code"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.89"
+description = "A CLI that helps an agent find its way around a codebase"
+license = "MIT"
+repository = "https://github.com/coderaidershaun/super-code"
+
+[[bin]]
+name = "super-code"
+path = "src/main.rs"
+
+[lib]
+name = "super_code"
+path = "src/lib.rs"
 
 [dependencies]
+anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
+clap = { version = "4.6.7", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
+ignore = { version = "0.4.34", default-features = false }
+thiserror = { version = "2.0.21", default-features = false }
+
+[dev-dependencies]
+assert_cmd = { version = "2.2.2", default-features = false }
+tempfile = { version = "3.27.0", default-features = false }

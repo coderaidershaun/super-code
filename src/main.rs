@@ -1,0 +1,75 @@
+//! The `super-code` binary: reads the command line and hands each command to
+//! its handler in the library.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
+use super_code::commands::codebase;
+use super_code::error::Error;
+
+#[derive(Parser)]
+#[command(
+    name = "super-code",
+    version,
+    about = "Tools that help an agent find its way around a codebase"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+// Each command's description is the doc comment of its options struct, which
+// clap reads when the variant has none.
+#[derive(Subcommand)]
+enum Command {
+    Codebase(codebase::CodebaseOptions),
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let cwd = PathBuf::from(".");
+
+    match cli.command {
+        Command::Codebase(options) => finish(codebase::run(&cwd, options)),
+    }
+}
+
+/// A failure writes exactly one line on stderr, `error: ` and the error, and
+/// exits 1. Clap exits 2 itself when the command line is wrong.
+fn finish(result: Result<(), Error>) -> ExitCode {
+    let Err(error) = result else {
+        return ExitCode::SUCCESS;
+    };
+    // If stderr cannot be written to, there is nowhere left to report it.
+    let _ = writeln!(std::io::stderr(), "{}", error_line(error));
+    ExitCode::FAILURE
+}
+
+/// The error and each of its sources, joined by `: `, as one line. Agents read
+/// stderr line by line, so a line end in a tool's output must not split it.
+fn error_line(error: Error) -> String {
+    let text = format!("error: {:#}", anyhow::Error::new(error));
+    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_text_with_line_ends_prints_as_one_line() {
+        let error = Error::Io {
+            path: PathBuf::from("a\nb"),
+            source: std::io::Error::other("first line\nsecond line\r\nthird line"),
+        };
+
+        let line = error_line(error);
+
+        assert!(line.starts_with("error: "));
+        assert!(!line.contains('\n'));
+        assert!(!line.contains('\r'));
+    }
+}
