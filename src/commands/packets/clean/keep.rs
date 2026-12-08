@@ -192,10 +192,13 @@ pub(super) fn keep(
         // The subject says what changed, as a person reads it in `git log`;
         // the job and the concern are facts for the body.
         let said = message.trim();
-        let subject = subject_line(said.lines().next().unwrap_or_default());
-        let whole = match said == subject {
-            true => String::new(),
-            false => format!("{said}\n\n"),
+        let (first, more) = said.split_once('\n').unwrap_or((said, ""));
+        let subject = subject_line(first);
+        // A first line that was cut is given whole in the body.
+        let whole = match (first == subject, more.trim()) {
+            (true, "") => String::new(),
+            (true, more) => format!("{more}\n\n"),
+            (false, _) => format!("{said}\n\n"),
         };
         let mut text = format!(
             "{subject}\n\n{whole}super-code clean-up of job {}, concern {concern}.\nFiles: {}. \
