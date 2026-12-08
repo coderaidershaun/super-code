@@ -219,40 +219,52 @@ pub(super) fn remove(place: &JobPlace, store: &Store, force: bool) -> Result<(),
     if let Some(lost) = only_copy(place, store, &top).filter(|_| !force) {
         return Err(job_error(&place.job, &lost));
     }
+    let (removed, deleted) = remove_artefacts(store, &top, &place.job)?;
+    store.set_job(&place.job, JobField::Status, &"removed")?;
+    print_to_stdout(&format!(
+        "removed job={} worktrees={removed} branches={deleted}\n",
+        place.job
+    ))
+}
+
+/// Removes the worktrees, local branches and base ref of `job`, and returns
+/// how many worktrees and branches went. The caller has made sure that the
+/// job's result is not lost with them.
+///
+/// # Errors
+/// The halt `worktree-failed`.
+pub(super) fn remove_artefacts(
+    store: &Store,
+    top: &Path,
+    job: &str,
+) -> Result<(usize, usize), Error> {
     let failed = |error: GitError| worktree_failed(store, &error);
-    let folder = git::trees_root(&top).join(&place.job);
+    let folder = git::trees_root(top).join(job);
     // Only what git knows as a worktree is removed: any other file in the
     // folder is not super-code's, and is no fault of the workflow.
-    git::git(&top, &["worktree", "prune"]).map_err(failed)?;
-    let listed = git::git(&top, &["worktree", "list", "--porcelain"]).map_err(failed)?;
+    git::git(top, &["worktree", "prune"]).map_err(failed)?;
+    let listed = git::git(top, &["worktree", "list", "--porcelain"]).map_err(failed)?;
     let mut removed = 0;
     for path in listed
         .lines()
         .filter_map(|line| line.strip_prefix("worktree "))
         .filter(|path| Path::new(path).starts_with(&folder))
     {
-        git::git(&top, &["worktree", "remove", "--force", path]).map_err(failed)?;
+        git::git(top, &["worktree", "remove", "--force", path]).map_err(failed)?;
         removed += 1;
     }
-    let prefix = format!("refs/heads/super-code/{}/", place.job);
-    let branches = git::git(
-        &top,
-        &["for-each-ref", "--format=%(refname:short)", &prefix],
-    )
-    .map_err(failed)?;
+    let prefix = format!("refs/heads/super-code/{job}/");
+    let branches =
+        git::git(top, &["for-each-ref", "--format=%(refname:short)", &prefix]).map_err(failed)?;
     let mut deleted = 0;
     for branch in branches.lines().filter(|line| !line.is_empty()) {
-        git::git(&top, &["branch", "-q", "-D", branch]).map_err(failed)?;
+        git::git(top, &["branch", "-q", "-D", branch]).map_err(failed)?;
         deleted += 1;
     }
-    let base_ref = format!("refs/super-code/{}/base", place.job);
-    git::git(&top, &["update-ref", "-d", &base_ref]).map_err(failed)?;
-    git::git(&top, &["worktree", "prune"]).map_err(failed)?;
+    let base_ref = format!("refs/super-code/{job}/base");
+    git::git(top, &["update-ref", "-d", &base_ref]).map_err(failed)?;
+    git::git(top, &["worktree", "prune"]).map_err(failed)?;
     // An empty folder left behind harms nothing; a full one is the person's.
     let _ = fs::remove_dir(&folder);
-    store.set_job(&place.job, JobField::Status, &"removed")?;
-    print_to_stdout(&format!(
-        "removed job={} worktrees={removed} branches={deleted}\n",
-        place.job
-    ))
+    Ok((removed, deleted))
 }

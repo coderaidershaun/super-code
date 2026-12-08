@@ -68,7 +68,7 @@ fn the_validated_commit_holds_the_persons_tree_and_the_hooks_say_and_nothing_a_c
         &fake,
         "#!/bin/sh\necho 'lint: out.txt is not allowed'\nexit 1\n",
     );
-    let head = git(&fake, &["rev-parse", "super-code/1/merged"]);
+    let head = git(&fake, &["rev-parse", "HEAD"]);
     let refused = fake.refused(&["packets", "verify", "1"], 1);
     assert!(
         refused.contains("the repository's hooks refused the commit")
@@ -82,7 +82,7 @@ fn the_validated_commit_holds_the_persons_tree_and_the_hooks_say_and_nothing_a_c
         "verify once the hook allows it"
     );
     assert_ne!(
-        git(&fake, &["rev-parse", "super-code/1/merged"]),
+        git(&fake, &["rev-parse", "HEAD"]),
         head,
         "the commit is made"
     );
@@ -114,12 +114,12 @@ fn the_validated_commit_holds_the_persons_tree_and_the_hooks_say_and_nothing_a_c
         stderr_of(&verified)
     );
     assert_eq!(
-        git(&fake, &["show", "super-code/1/merged:out.txt"]),
+        git(&fake, &["show", "HEAD:out.txt"]),
         "hello\n",
         "the hook's rewrite is committed"
     );
     assert_eq!(
-        git(&fake, &["show", "super-code/1/merged:kept.txt"]),
+        git(&fake, &["show", "HEAD:kept.txt"]),
         "kept\n",
         "what a check command left behind is not part of the validated commit"
     );
@@ -162,13 +162,7 @@ fn the_validated_commit_holds_the_persons_tree_and_the_hooks_say_and_nothing_a_c
     );
     let files = git(
         &fake,
-        &[
-            "ls-tree",
-            "-r",
-            "--full-tree",
-            "--name-only",
-            "super-code/1/merged",
-        ],
+        &["ls-tree", "-r", "--full-tree", "--name-only", "HEAD"],
     );
     assert!(
         files.contains("work/out.txt\n") && files.contains("beside.txt\n"),
