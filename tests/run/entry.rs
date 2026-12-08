@@ -1,5 +1,5 @@
 //! Tests of the entry flow: `super-code init` writes each vendor's `/super-code`
-//! command, `super-code start` fits the request to the orchestrator and makes a job
+//! command and the codebase map, `super-code start` fits the request to the orchestrator and makes a job
 //! folder, and `super-code orchestrators` prints only the list of labels.
 
 use std::fs;
@@ -290,8 +290,10 @@ fn init_writes_what_is_missing_and_the_command_then_checks_and_is_safe_to_run_ag
         lines[4],
         format!("wrote path={AGENTS_ENTRY} vendors=codex,agy")
     );
+    assert!(lines[5].starts_with("wrote ") && lines[5].ends_with("AGENTS.md"));
+    assert!(lines[6].starts_with("wrote ") && lines[6].ends_with("CLAUDE.md"));
     assert_eq!(
-        lines[5..7],
+        lines[7..9],
         [
             "ok config-orchestration.yaml",
             "ok config-default.yaml purposes=1"
@@ -299,13 +301,13 @@ fn init_writes_what_is_missing_and_the_command_then_checks_and_is_safe_to_run_ag
     );
     // After a blank line, the statement for the person; the lines above stay as they were.
     let config = fake.config_path("default").display().to_string();
-    assert_eq!(lines[7], "");
-    assert_eq!(real(lines[8]), format!("Config file: {}", real(&config)));
+    assert_eq!(lines[9], "");
+    assert_eq!(real(lines[10]), format!("Config file: {}", real(&config)));
     assert_eq!(
-        lines[9],
+        lines[11],
         "It was there already, and differs from super-code's defaults."
     );
-    assert!(lines[10].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"));
+    assert!(lines[12].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"));
     assert!(fake.config_path("prompt").is_file());
 
     let second = fake.stdout_of(&["init"]);
@@ -410,4 +412,55 @@ fn init(fake: &Fake, args: &[&str]) -> String {
         .output()
         .expect("run super-code");
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn init_keeps_the_codebase_map_on_top_of_agents_md_and_claude_md_imports_it() {
+    let fake = Fake::without_vendor();
+    fs::write(fake.project_file("AGENTS.md"), "# Our rules\n\nBe kind.\n").expect("agents");
+    fs::write(fake.project_file("CLAUDE.md"), "Use tabs.").expect("claude");
+
+    let first = init(&fake, &[]);
+    let agents = fs::read_to_string(fake.project_file("AGENTS.md")).expect("agents");
+    let stale = agents.replace("Start here.", "Old words.");
+    fs::write(fake.project_file("AGENTS.md"), &stale).expect("stale");
+    let second = init(&fake, &[]);
+    let third = init(&fake, &[]);
+
+    assert!(
+        first.contains("wrote ") && first.contains("AGENTS.md\n"),
+        "{first}"
+    );
+    assert!(agents.starts_with("<!-- super-code:codebase -->\n## Codebase map\n"));
+    assert!(agents.ends_with("<!-- /super-code:codebase -->\n\n# Our rules\n\nBe kind.\n"));
+    for line in [
+        "- `super-code codebase --only code --with-context`: the source files and what each is \
+         for. Start here.",
+        "- `super-code codebase --with-context`: add the first sentence of each source file's \
+         opening comment to its line.",
+        "`--for-human`: write the tree to CODEBASE.md instead of printing it",
+        "- `super-code smells`: list every flag comment",
+        "zig, perl).",
+    ] {
+        assert!(agents.contains(line), "no `{line}` in:\n{agents}");
+    }
+    assert_eq!(
+        fs::read_to_string(fake.project_file("CLAUDE.md")).expect("claude"),
+        "Use tabs.\n\n@AGENTS.md\n"
+    );
+    assert!(
+        second.contains("replaced ") && second.contains("unchanged "),
+        "{second}"
+    );
+    assert_eq!(
+        fs::read_to_string(fake.project_file("AGENTS.md")).expect("agents"),
+        agents
+    );
+    assert!(
+        third
+            .lines()
+            .filter(|line| line.ends_with("AGENTS.md") || line.ends_with("CLAUDE.md"))
+            .all(|line| line.starts_with("unchanged ")),
+        "{third}"
+    );
 }
