@@ -25,8 +25,9 @@ use crate::store::Store;
 /// Give each orchestrator of a job its packet — job, fitted prompt and validation — and start it.
 #[derive(clap::Args)]
 #[command(after_help = "\
-The lead runs these in order: new, then ready, which checks the packets, fits each prompt
-and prints the screen the person reads; then start, then wait.
+The lead runs these in order: new, then ready, which checks the packets and that the skills
+of the orchestrators and tiers can be had, fits each prompt and prints the screen the
+person reads; then start, then wait.
 With `confirm: person` in config-orchestration.yaml the screen ends with a choice instead,
 and start runs only after confirm, given the hash the screen shows, when the person
 chooses `Build it`. Either way start refuses files, models or a policy changed since ready.

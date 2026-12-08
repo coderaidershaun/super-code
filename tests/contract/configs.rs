@@ -332,21 +332,29 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     );
     assert_eq!(fake.skills_calls().len(), 3, "the resume fetched nothing");
 
-    // An unknown skill, or no super-skills, halts before the run.
+    // An unknown skill, or no super-skills, refuses the run; in a job it is a halt,
+    // which stops every agent of the job.
     let config = "code-lens: { vendor: claude, model: opus, effort: high, skills: [code-tdd, code-magic] }\n";
     let without = Fake::replaying("claude", "claude_tool.jsonl");
     without.write_config("default", config);
     assert_eq!(
-        without.refused(&["run", "--purpose", "code-lens", "x"], 3),
-        "super-code HALT: skill-missing: the skills code-tdd, code-magic need `super-skills`, \
-         which is not on PATH; install it or use a purpose with no skills\n",
+        without.refused(&["run", "--purpose", "code-lens", "x"], 1),
+        "error: the skills code-tdd, code-magic need `super-skills`, which is not on PATH; \
+         install it or use a purpose with no skills\n",
         "a skill with no super-skills"
     );
+    assert_eq!(without.stdout_of(&["halt", "show"]), "", "nothing to clear");
     let with = Fake::replaying("claude", "claude_tool.jsonl");
     with.write_config("default", config);
     with.install_super_skills();
+    let in_a_job = with
+        .super_code(&["run", "--purpose", "code-lens", "x"])
+        .env("SUPER_CODE_JOB", "1")
+        .output()
+        .expect("super-code runs");
+    assert_eq!(in_a_job.status.code(), Some(3), "a halt");
     assert_eq!(
-        with.refused(&["run", "--purpose", "code-lens", "x"], 3),
+        String::from_utf8_lossy(&in_a_job.stderr),
         "super-code HALT: skill-missing: super-skills does not hold the skill `code-magic`; it \
          holds: grill-me, prompt-validation, code-essentials, code-tdd, code-smells, code-ergonomics, code-philosophy, \
          code-improve-codebase-architecture, code-tests-unit-testing, \
