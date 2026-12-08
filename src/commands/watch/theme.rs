@@ -48,6 +48,11 @@ pub fn faint() -> Style {
     fg(DARK_GREY)
 }
 
+/// A skill the run opened, on the line under its row; the others are dim.
+pub fn skill_opened() -> Style {
+    fg(SLATE)
+}
+
 pub fn header() -> Style {
     fg(LAVENDER).add_modifier(Modifier::BOLD)
 }
