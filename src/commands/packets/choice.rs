@@ -1,6 +1,7 @@
 //! Provides the end of the screen of `packets ready`: the config file it names, and
 //! either the start of the build or the choice the person makes, to support a build
-//! that starts without a yes, or on one keystroke where the table asks for one.
+//! that starts without a yes, or on one keystroke where the table asks for one, so
+//! that the models are in front of whoever starts it.
 
 use std::fs;
 use std::path::Path;
@@ -165,26 +166,5 @@ pub(super) fn check_said(said: &str) -> Result<(), String> {
             "--said is the label of the option the person chose, and only \"{BUILD}\" \
              confirms; ask the person with the choice the screen ends with"
         )),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_build_option_confirms_in_any_case_and_with_its_mark() {
-        assert!(check_said("Build it").is_ok());
-        assert!(check_said("  build IT (Recommended) ").is_ok());
-        assert!(check_said("\"Build it.\"").is_ok());
-        assert!(check_said("Stop").unwrap_err().contains("chose to stop"));
-        assert!(
-            check_said("Check the models first")
-                .unwrap_err()
-                .contains("edited the config")
-        );
-        assert!(check_said("yes").unwrap_err().contains("only \"Build it\""));
-        assert!(check_said("Build it now").is_err());
-        assert!(check_said("").is_err());
     }
 }

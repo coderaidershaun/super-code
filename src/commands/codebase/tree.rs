@@ -1,5 +1,6 @@
-//! Prints the working directory as a tree, so an agent can find its way
-//! around an unfamiliar repo without listing each directory itself.
+//! Provides the working directory printed as a tree, to support an agent new to
+//! a repository so that it can find its way around without listing each
+//! directory itself.
 
 use std::fs::{self, File};
 use std::io::Read;

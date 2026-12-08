@@ -171,8 +171,8 @@ pub fn written(diff: &str) -> BTreeMap<String, BTreeSet<usize>> {
 mod tests {
     use super::*;
 
-    /// The carry of lines across a diff decides whether a lens is discarded,
-    /// and no outer test can reach its offsets cheaply: insertions, removals
+    /// Kept as a unit test: the carry of lines across a diff decides whether a
+    /// lens is discarded, and no outer test can reach its offsets cheaply: insertions, removals
     /// and a rewrite in one file, and a file the change deleted.
     #[test]
     fn covered_lines_are_carried_across_a_diff_and_only_a_line_still_there_is_lost() {

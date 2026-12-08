@@ -131,8 +131,9 @@ pub fn tests_in(path: &str, text: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// One table of every language the tests lens counts: where a slip in
-    /// one mark would miscount every report.
+    /// Kept as a unit test: one table of every language the tests lens counts,
+    /// where a slip in one mark would miscount every report, and a job per
+    /// language from the command line would cost an agent run each.
     #[test]
     fn each_language_gives_its_tests_by_name_and_lane() {
         let cases: [(&str, &str, &[&str]); 6] = [

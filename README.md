@@ -120,12 +120,8 @@ The default config has these purposes:
 
 | Purpose | What the agent does |
 | --- | --- |
-| `code-planning` | Plans the work. |
 | `code-lead` | The lead: receives your request, agrees the brief with you, and writes each orchestrator's packet. `super-code start` uses it. |
 | `code-orchestration` | One orchestrator for each feature: starts workers, reads their work, records the checks. It never writes the work itself. |
-| `code-writing` | Writes the code. |
-| `code-validation-bdd` | Checks behaviour against what was asked for. |
-| `code-validation-tests` | Writes and runs tests. |
 | `code-clean-prune` | Clean-up lens: removes dead and old code, smells and rot in the job's change (rule 13). |
 | `code-clean-ergonomics` | Clean-up lens: names, signatures and the shape of the changed code. |
 | `code-clean-architecture` | Clean-up lens: answers whether the change calls for a new structure of the repository, and on yes makes it, or labels it and writes a design brief. |
@@ -372,11 +368,11 @@ stdout is that one line and nothing else; the events go to the store only. An an
 
 ```yaml
 # .super-code/config-default.yaml
-code-writing:
+freehand:
   vendor: claude          # claude, codex, agy, cursor or copilot
   model: opus             # in the vendor's own naming
   effort: high            # low, medium, high, xhigh or max
-  skills: [code-essentials]
+  skills: []
 system-1:
   vendor: claude
   model: haiku

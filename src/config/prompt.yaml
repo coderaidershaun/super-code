@@ -81,7 +81,6 @@ default:
       A good prompt states the result wanted, why, what is in and out of scope,
       the evidence that shows it is done, and when to stop early. It names files
       by path. Method is left to the agent unless order matters.
-    never: {}
     append: []
   effort:
     low:
@@ -182,7 +181,6 @@ vendors:
           medium: {append: [finish_fable]}
 
   codex:
-    aliases: {}
     base:
       checks:
         approval_heavy: [major, "Does it repeat 'ask first', 'wait for approval' or 'do not change anything' for ordinary work inside the task?"]
@@ -218,7 +216,6 @@ vendors:
       # gpt-reserve and codex-auto-review: no evidence; they use the Codex default.
 
   agy:
-    aliases: {}
     base:
       checks:
         format_no_example: [minor, "Does it ask for a custom output format without one example?"]

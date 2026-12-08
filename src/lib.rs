@@ -1,4 +1,5 @@
-//! The library behind the `super-code` binary: each command and its error.
+//! Provides the library behind the `super-code` binary, each command and its
+//! error, to support the binary and its tests so that both reach the same code.
 
 pub mod commands;
 pub mod config;

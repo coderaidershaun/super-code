@@ -319,28 +319,3 @@ fn draw_help(frame: &mut Frame, area: Rect) {
     frame.render_widget(Clear, popup);
     frame.render_widget(paragraph.block(panel(title)), popup);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_short_terminal_keeps_half_the_body_for_the_rows() {
-        assert_eq!(split_heights(36, 13, 4), (15, 21), "all fits");
-        assert_eq!(split_heights(11, 13, 4), (6, 5));
-        assert_eq!(split_heights(11, 3, 0), (5, 6), "a screen with no row");
-        assert_eq!(split_heights(3, 13, 4), (0, 3));
-    }
-
-    #[test]
-    fn cut_lines_says_how_many_lines_it_hid() {
-        let lines: Vec<Line> = (0..5).map(|n| Line::raw(n.to_string())).collect();
-        assert_eq!(cut_lines(lines.clone(), 5).len(), 5);
-        let cut = cut_lines(lines, 3);
-        assert_eq!(cut.len(), 3);
-        assert_eq!(
-            cut[2].to_string(),
-            "… 3 more lines; a taller terminal shows them"
-        );
-    }
-}

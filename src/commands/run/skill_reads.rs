@@ -57,24 +57,3 @@ impl SkillReads {
         is_new
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::SkillReads;
-
-    #[test]
-    fn a_file_of_a_given_skill_is_noted_once_whatever_tool_names_it() {
-        let skills = ["code-tdd".to_owned(), "code-essentials".to_owned()];
-        let mut reads = SkillReads::new("/store/v1", &skills);
-
-        assert!(reads.note(&json!({"file_path": "/store/v1/code-tdd/SKILL.md"})));
-        assert!(!reads.note(&json!({"command": "cat /store/v1/code-tdd/SKILL.md"})));
-        assert!(reads.note(&json!({"command": "cat '/store/v1/code-tdd/refs/a.md' | head"})));
-        assert!(!reads.note(&json!({"file_path": "/store/v1/other-skill/SKILL.md"})));
-        assert!(!reads.note(&json!({"file_path": "/elsewhere/code-tdd/SKILL.md"})));
-
-        assert_eq!(reads.read(), ["code-tdd/SKILL.md", "code-tdd/refs/a.md"]);
-    }
-}

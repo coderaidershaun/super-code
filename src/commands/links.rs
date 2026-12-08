@@ -1,5 +1,6 @@
-//! super-code never writes through a symbolic link, because the write lands on
-//! whatever the link points at, which can be a file outside the project.
+//! Provides the refusal to write through a symbolic link, to support files
+//! super-code writes in a project so that no write lands on whatever a link points
+//! at, which can be a file outside the project.
 
 use std::fs;
 use std::path::Path;
