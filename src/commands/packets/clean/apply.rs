@@ -41,6 +41,28 @@ fn start_branch(cleanup: &Cleanup<'_>) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// What the message adds when the branch had no commit at the start.
+const FIRST_COMMIT: &str = "It had no commit when the job started, so its first commit now holds \
+                            the files you had then. ";
+
+/// Gives a branch that still has no commit the job's base, the person's files
+/// as they were at the start, so that the result has something to go on top
+/// of. The working files stay as they are. `None` when the branch is not the
+/// one checked out with no commit, or the job did not start on such a branch.
+fn adopt_base(cleanup: &Cleanup<'_>, branch: &str) -> Option<String> {
+    let top = &cleanup.top;
+    let base = &cleanup.base;
+    let unborn = git::git(top, &["symbolic-ref", "-q", "HEAD"]).ok()? == branch;
+    let rootless = git::git(top, &["rev-parse", "-q", "--verify", &format!("{base}^")]).is_err();
+    if !(unborn && rootless) {
+        return None;
+    }
+    // An empty old value: only when the branch still does not exist.
+    git::git(top, &["update-ref", branch, base, ""]).ok()?;
+    git::git(top, &["reset", "-q"]).ok()?;
+    Some(base.clone())
+}
+
 /// The worktree that has `branch` checked out, if any does.
 fn checked_out_in(top: &Path, branch: &str) -> Result<Option<PathBuf>, GitError> {
     let listed = git::git(top, &["worktree", "list", "--porcelain"])?;
@@ -85,9 +107,14 @@ pub(super) fn apply(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
         ));
     };
     let name = branch.trim_start_matches("refs/heads/").to_owned();
-    let Ok(before) = git::git(&cleanup.top, &["rev-parse", "--verify", "-q", &branch]) else {
-        let reason = format!("your branch {name} no longer exists");
-        return Ok(not_applied(cleanup, &reason));
+    let found = git::git(&cleanup.top, &["rev-parse", "--verify", "-q", &branch]);
+    let (before, first) = match found.ok().or_else(|| adopt_base(cleanup, &branch)) {
+        Some(before) if before == cleanup.base => (before, FIRST_COMMIT),
+        Some(before) => (before, ""),
+        None => {
+            let reason = format!("your branch {name} no longer exists");
+            return Ok(not_applied(cleanup, &reason));
+        }
     };
     let scratch = git::trees_root(&cleanup.top).join(job).join("apply");
     remove_scratch(&cleanup.top, &scratch);
@@ -100,7 +127,7 @@ pub(super) fn apply(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
     match bring(cleanup, &branch, &before, &tip) {
         Ok(kept) => {
             let detail = format!(
-                "Applied: {picked} commit(s) on your branch {name}, {} to {}{note}. {kept}",
+                "Applied: {picked} commit(s) on your branch {name}, {} to {}{note}. {first}{kept}",
                 short(&before),
                 short(&tip)
             );
@@ -150,12 +177,13 @@ fn replay(
         return Ok(Err(error.into()));
     }
     // The job was validated on its base; the branch has moved when it no
-    // longer starts where the base does.
+    // longer starts where the base does. A branch that had no commit starts
+    // at the base itself.
     let started_at = git::git(
         top,
         &["rev-parse", "-q", "--verify", &format!("{}^", cleanup.base)],
     );
-    let moved = started_at.map_or(true, |start| start != before);
+    let moved = before != cleanup.base && started_at.map_or(true, |start| start != before);
     let mut notes = Vec::new();
     let mut resolved = false;
     for commit in &commits {
