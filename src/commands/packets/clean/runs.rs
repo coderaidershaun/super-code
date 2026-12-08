@@ -1,6 +1,6 @@
-//! Provides the runs of the clean-up's agents, each a `super-code run` that the clean-up
-//! waits for, to support lenses on any vendor so that every lens run is recorded, timed
-//! and costed like any other run.
+//! Provides the runs the clean-up starts itself, each a `super-code run` it waits for,
+//! to support its orchestrator and the apply's resolver on any vendor so that every such
+//! run is recorded, timed and costed like any other run.
 
 use std::fs::{self, File};
 use std::path::Path;
@@ -12,17 +12,11 @@ use super::Cleanup;
 use crate::error::Error;
 use crate::halt;
 
-/// How a run of a lens ended.
+/// How a run ended.
 pub(super) struct Ran {
     pub(super) run: i64,
     pub(super) completed: bool,
     pub(super) status: String,
-}
-
-/// A new session of a purpose, or the next turn of a recorded run.
-pub(super) enum Turn<'a> {
-    New(&'a str),
-    Resume(i64),
 }
 
 /// Runs one agent turn to its end and returns its record. Its prompt, output
@@ -35,10 +29,11 @@ pub(super) enum Turn<'a> {
 pub(super) fn run_agent(
     cleanup: &Cleanup<'_>,
     name: &str,
-    turn: Turn<'_>,
+    purpose: &str,
     prompt: &str,
+    seconds: u64,
 ) -> Result<Ran, Error> {
-    run_agent_in(cleanup, &cleanup.tree, name, turn, prompt)
+    run_agent_in(cleanup, &cleanup.tree, name, purpose, prompt, seconds)
 }
 
 /// As [`run_agent`], in the worktree `tree` instead of the job's merged one.
@@ -49,8 +44,9 @@ pub(super) fn run_agent_in(
     cleanup: &Cleanup<'_>,
     tree: &Path,
     name: &str,
-    turn: Turn<'_>,
+    purpose: &str,
     prompt: &str,
+    seconds: u64,
 ) -> Result<Ran, Error> {
     halt::refuse_if_open(cleanup.store)?;
     let file = |extension: &str| cleanup.folder.join(format!("{name}.{extension}"));
@@ -68,22 +64,15 @@ pub(super) fn run_agent_in(
     let project = project_in(tree, cleanup.place, &cleanup.top);
     let mut command = Command::new(&binary);
     command.arg("run");
-    match turn {
-        Turn::New(purpose) => {
-            let label = format!("clean {name} of job {}", cleanup.place.job);
-            command
-                .args(["--purpose", purpose, "--config", cleanup.config])
-                .args(["--label", &label])
-                .arg("--cwd")
-                .arg(&project);
-        }
-        Turn::Resume(run) => {
-            command.args(["--resume", &run.to_string()]);
-        }
-    }
+    let label = format!("clean {name} of job {}", cleanup.place.job);
+    command
+        .args(["--purpose", purpose, "--config", cleanup.config])
+        .args(["--label", &label])
+        .arg("--cwd")
+        .arg(&project);
     let store_folder = cleanup.store.path().parent().unwrap_or(Path::new("."));
     let status = command
-        .args(["--timeout", &cleanup.settings.lens_timeout_s.to_string()])
+        .args(["--timeout", &seconds.to_string()])
         .arg("--prompt-file")
         .arg(&prompt_path)
         .current_dir(&project)
@@ -91,7 +80,7 @@ pub(super) fn run_agent_in(
         .env("SUPER_CODE_STORE", store_folder)
         .env("SUPER_CODE_BASE", &cleanup.base)
         .env("PATH", path)
-        // A lens is no orchestrator's worker.
+        // The clean-up is no build orchestrator's worker.
         .env_remove("SUPER_CODE_PACKET")
         .stdin(Stdio::null())
         .stdout(log)

@@ -124,6 +124,10 @@ pub struct JobData {
     /// Why the request stopped, when it did.
     pub stop_reason: Option<String>,
     pub packets: Vec<PacketData>,
+    /// The clean-up orchestrator's plan, and each concern's outcome as
+    /// `prune done`, once recorded.
+    pub plan: Option<String>,
+    pub outcomes: Vec<String>,
 }
 
 /// Everything the view shows, read at one moment.
@@ -178,6 +182,8 @@ impl WatchData {
                     base: None,
                     stop_reason: None,
                     packets: Vec::new(),
+                    plan: None,
+                    outcomes: Vec::new(),
                 });
             }
         }
@@ -199,6 +205,18 @@ impl WatchData {
                 .into_iter()
                 .map(|packet| packet_data(store, packet))
                 .collect::<Result<Vec<_>, Error>>()?;
+            let steps = store.clean_steps(&job.id)?;
+            let plan = steps
+                .iter()
+                .find(|step| step.step == "plan")
+                .map(|step| step.detail.split_whitespace().collect::<Vec<_>>().join(" "));
+            let outcomes = steps
+                .iter()
+                .filter_map(|step| {
+                    let title = step.step.strip_prefix("concern:")?;
+                    Some(format!("{title} {}", step.status))
+                })
+                .collect();
             jobs.push(JobData {
                 request: first_line_of(&Path::new(&job.dir).join("prompt.md")),
                 id: job.id,
@@ -207,6 +225,8 @@ impl WatchData {
                 base: job.base,
                 stop_reason: job.stop_reason.as_deref().map(stop_text),
                 packets,
+                plan,
+                outcomes,
             });
         }
         let halts = store

@@ -1,6 +1,6 @@
 //! Provides the report of a job's clean-up, built from the store's records, to support
-//! one account for the person of what each lens did and cost so that the lead shows it
-//! unchanged and nothing in it rests on an agent's word.
+//! one account for the person of its plan, each change kept or discarded, each concern's
+//! outcome and the cost, so that the lead shows it unchanged.
 
 use super::Cleanup;
 use crate::error::Error;
@@ -34,68 +34,90 @@ fn runs_text(runs: &[RunRecord]) -> String {
     )
 }
 
+/// Every run below `run`, the runs its agent started and theirs.
+fn below(store: &crate::store::Store, run: i64) -> Result<Vec<RunRecord>, Error> {
+    let recent = store.runs(None, None, 500)?;
+    let mut ids = vec![run];
+    let mut at = 0;
+    while let Some(parent) = ids.get(at).copied() {
+        ids.extend(
+            recent
+                .iter()
+                .filter(|child| child.parent == Some(parent))
+                .map(|child| child.run),
+        );
+        at += 1;
+    }
+    Ok(recent
+        .into_iter()
+        .filter(|child| child.run != run && ids.contains(&child.run))
+        .collect())
+}
+
 /// # Errors
 /// The errors of the store.
 pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
     let store = cleanup.store;
     let job = &cleanup.place.job;
-    let settings = &cleanup.settings;
-    let lines = cleanup.change.lines;
     let short = &cleanup.validated[..cleanup.validated.len().min(10)];
-    let mode = if lines < settings.small_below {
-        format!(
-            "fewer than {}, so one run of {} took the place of the lenses and the audit",
-            settings.small_below, settings.small
-        )
-    } else {
-        "so each lens ran".to_owned()
-    };
     let mut text = format!(
-        "Clean-up of job {job}, from the validated commit {short}: the change has {lines} changed \
-         lines, {mode}.\n"
+        "Clean-up of job {job}, from the validated commit {short}: the change has {} changed \
+         lines.\n",
+        cleanup.change.lines
     );
     if cleanup.gate.by_word > 0 {
         text.push_str(&format!(
             "{} must(s) rest on the orchestrators' word; no program checks them again after a \
-             lens.\n",
+             change.\n",
             cleanup.gate.by_word
         ));
     }
     let mut all_runs = Vec::new();
-    let mut pushed = String::new();
-    let mut applied = String::new();
+    let mut ends = String::new();
     for step in store.clean_steps(job)? {
-        if step.step == "push" {
-            pushed = step.detail;
-            continue;
-        }
-        if step.step == "apply" {
-            applied = step.detail;
-            continue;
-        }
-        let runs = step
-            .runs
-            .iter()
-            .map(|run| store.run(Some(*run)))
-            .collect::<Result<Vec<RunRecord>, Error>>()?;
-        let elapsed: i64 = runs.iter().map(|run| run.elapsed_ms).sum();
-        text.push_str(&format!(
-            "{} ({}, {}, {}, ${:.2}): {}\n",
-            step.step,
-            step.purpose.unwrap_or_default(),
-            runs_text(&runs),
-            minutes(elapsed),
-            cost(&runs),
-            step.detail,
-        ));
-        all_runs.extend(runs);
-    }
-    text.push_str(&pushed);
-    text.push('\n');
-    if !applied.is_empty() {
-        text.push_str(&applied);
+        let line = match step.step.as_str() {
+            "orchestrate" => {
+                let mut runs = Vec::new();
+                for run in &step.runs {
+                    runs.push(store.run(Some(*run))?);
+                    runs.extend(below(store, *run)?);
+                }
+                let line = format!(
+                    "orchestrator ({}, {}, {}, ${:.2}): {}; it started {} agent run(s)",
+                    super::CLEAN_ORCHESTRATION,
+                    runs_text(&runs[..runs.len().min(1)]),
+                    minutes(runs.iter().map(|run| run.elapsed_ms).sum()),
+                    cost(&runs),
+                    step.detail,
+                    runs.len().saturating_sub(1),
+                );
+                all_runs.extend(runs);
+                line
+            }
+            "plan" => format!("plan: {}", step.detail.replace('\n', " ")),
+            "push" | "apply" => {
+                ends.push_str(&step.detail);
+                ends.push('\n');
+                continue;
+            }
+            name if name.starts_with("keep-") => format!(
+                "{name} ({}): {} {}",
+                step.purpose.unwrap_or_default(),
+                step.status,
+                step.detail
+            ),
+            name => {
+                let title = name.trim_start_matches("concern:");
+                match step.detail.is_empty() {
+                    true => format!("concern {title}: {}", step.status),
+                    false => format!("concern {title}: {}: {}", step.status, step.detail),
+                }
+            }
+        };
+        text.push_str(&line);
         text.push('\n');
     }
+    text.push_str(&ends);
     let elapsed: i64 = all_runs.iter().map(|run| run.elapsed_ms).sum();
     text.push_str(&format!(
         "Clean-up: {} and ${:.2} over {} run(s).\n",

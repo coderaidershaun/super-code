@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use super::super::config::configs_of;
-use super::super::run::ORCHESTRATION;
+use super::super::run::{CLEAN_ORCHESTRATION, ORCHESTRATION};
 use super::super::stdout::print_to_stdout;
 use super::{JobPlace, packets_of};
 use crate::config::{TIERS, policy, tier_purpose};
@@ -43,8 +43,9 @@ pub(super) fn setup_lines(project: &Path, config: &str) -> Result<Vec<String>, E
     }
     Ok(vec![
         format!(
-            "Orchestrators: {}, by .super-code/{} (sha {}).",
+            "Orchestrators: {}, and the clean-up {}, by .super-code/{} (sha {}).",
             triple(ORCHESTRATION)?,
+            triple(CLEAN_ORCHESTRATION)?,
             policy::FILE,
             policy::short_hash(&policy::text(project))
         ),

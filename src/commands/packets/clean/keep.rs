@@ -1,0 +1,242 @@
+//! Provides the clean-up orchestrator's commands — its plan, the gate that keeps or
+//! discards a change, and each concern's outcome — to support an agent that plans the
+//! clean-up so that only a program decides what is committed, and every concern ends
+//! with a recorded word.
+
+use std::path::Path;
+
+use super::super::merge::{project_in, worktree_failed};
+use super::{CLEAN_ORCHESTRATION, Cleanup, Done, Outcome, position, testing};
+use crate::commands::codebase::{MAX_OPENING_LINES, opening_fault};
+use crate::error::Error;
+use crate::halt;
+use crate::packets::git::{self, Committed};
+use crate::packets::scope::{self, StagedChange};
+
+fn refused(reason: String) -> Error {
+    Error::CheckRefused { reason }
+}
+
+/// Only the clean-up orchestrator of this job, or a run resumed from it,
+/// records the clean-up, and only while it runs.
+///
+/// # Errors
+/// [`Error::CheckRefused`] and the errors of the store.
+pub(super) fn refuse_unless_orchestrator(cleanup: &Cleanup<'_>) -> Result<(), Error> {
+    let job = &cleanup.place.job;
+    let caller = match halt::calling_run() {
+        Some(run) => Some(cleanup.store.run(Some(run))?),
+        None => None,
+    };
+    let is_orchestrator = caller.is_some_and(|run| {
+        run.purpose == CLEAN_ORCHESTRATION && run.job.as_deref() == Some(job.as_str())
+    });
+    if !is_orchestrator {
+        return Err(refused(format!(
+            "only the clean-up orchestrator of job {job} records its clean-up"
+        )));
+    }
+    let status = cleanup.store.job(job)?.map(|job| job.status);
+    if status.as_deref() != Some("cleaning") {
+        return Err(refused(format!("job {job} is not being cleaned up")));
+    }
+    Ok(())
+}
+
+fn concern_known(cleanup: &Cleanup<'_>, concern: &str) -> Result<usize, Error> {
+    let concerns = &cleanup.settings.concerns;
+    concerns
+        .iter()
+        .position(|known| known.title == concern)
+        .ok_or_else(|| {
+            let titles: Vec<&str> = concerns.iter().map(|known| known.title.as_str()).collect();
+            refused(format!(
+                "there is no concern `{concern}`; the concerns are: {}",
+                titles.join(", ")
+            ))
+        })
+}
+
+/// # Errors
+/// [`Error::CheckRefused`] for an empty plan, and the errors of the store.
+pub(super) fn plan(cleanup: &Cleanup<'_>, plan: &str) -> Result<String, Error> {
+    let plan = plan.trim();
+    if plan.is_empty() {
+        return Err(refused("give the plan".to_owned()));
+    }
+    let done = Done::new("planned", &[], plan.to_owned());
+    cleanup.record("plan", position::PLAN, None, &done)?;
+    Ok("plan recorded\n".to_owned())
+}
+
+/// # Errors
+/// [`Error::CheckRefused`] for an unknown concern or a not-done with no
+/// reason, and the errors of the store.
+pub(super) fn outcome(
+    cleanup: &Cleanup<'_>,
+    concern: &str,
+    outcome: Outcome,
+    reason: &str,
+) -> Result<String, Error> {
+    let at = concern_known(cleanup, concern)?;
+    let reason = reason.trim();
+    if outcome == Outcome::NotDone && reason.is_empty() {
+        return Err(refused(
+            "give the reason the concern is not done".to_owned(),
+        ));
+    }
+    let done = Done::new(outcome.as_str(), &[], reason.to_owned());
+    let step = format!("concern:{concern}");
+    let at = i64::try_from(at).unwrap_or(0);
+    cleanup.record(&step, position::CONCERN + at, Some(concern), &done)?;
+    Ok(format!("{concern} {} recorded\n", outcome.as_str()))
+}
+
+/// A new file that may be kept: in a folder of a file of the job's change,
+/// or below one, or named with `--outside`.
+fn may_add(cleanup: &Cleanup<'_>, outside: &[String], path: &str) -> bool {
+    outside.iter().any(|named| named == path)
+        || cleanup.change.files.iter().any(|file| {
+            match Path::new(file)
+                .parent()
+                .map(|folder| folder.display().to_string())
+            {
+                None => true,
+                Some(folder) if folder.is_empty() => true,
+                Some(folder) => path.starts_with(&format!("{folder}/")),
+            }
+        })
+}
+
+/// Each code file the change adds or changes that does not open with a
+/// short comment saying what it is for.
+fn opening_faults(cleanup: &Cleanup<'_>, change: &StagedChange) -> Option<String> {
+    let faults: Vec<String> = change
+        .files
+        .iter()
+        .filter(|(status, _)| *status != 'D')
+        .filter_map(|(_, file)| {
+            opening_fault(&cleanup.tree.join(file)).map(|fault| format!("{file} ({fault})"))
+        })
+        .collect();
+    (!faults.is_empty()).then(|| {
+        format!(
+            "these code files do not open with a comment of at most {MAX_OPENING_LINES} lines \
+             that says what the file is for: {}",
+            faults.join(", ")
+        )
+    })
+}
+
+/// The problems that keep the staged change out, and the account of its tests.
+fn problems(
+    cleanup: &Cleanup<'_>,
+    change: &StagedChange,
+    outside: &[String],
+) -> Result<(Vec<String>, String), Error> {
+    let failed = |error| worktree_failed(cleanup.store, &error);
+    let mut job = cleanup.change.clone();
+    job.files.extend(outside.iter().cloned());
+    job.added.extend(outside.iter().cloned());
+    let mut problems = scope::check(&cleanup.tree, &job, change).map_err(failed)?;
+    if !change.refused.is_empty() {
+        problems.push(format!(
+            "adds {} outside the folders of the job's files; name each with --outside to keep it",
+            change.refused.join(", ")
+        ));
+    }
+    problems.extend(opening_faults(cleanup, change));
+    if !problems.is_empty() {
+        return Ok((problems, String::new()));
+    }
+    let project = project_in(&cleanup.tree, cleanup.place, &cleanup.top);
+    let failures = cleanup.gate.failures(cleanup.store, &project)?;
+    if !failures.is_empty() {
+        return Ok((failures, String::new()));
+    }
+    testing::account(cleanup, change)
+}
+
+/// Stages the change in the worktree, holds it to every must and limit, and
+/// commits it on the job's branch, or discards it and says why.
+///
+/// # Errors
+/// [`Error::CheckRefused`] when the change is discarded or the concern is
+/// unknown; the halts of git and of a check that cannot run.
+pub(super) fn keep(
+    cleanup: &Cleanup<'_>,
+    concern: &str,
+    message: &str,
+    outside: &[String],
+) -> Result<String, Error> {
+    concern_known(cleanup, concern)?;
+    let tree = &cleanup.tree;
+    let failed = |error| worktree_failed(cleanup.store, &error);
+    let allowed = |path: &str| may_add(cleanup, outside, path);
+    let change = scope::stage_change(tree, &cleanup.never, &allowed).map_err(failed)?;
+    if change.is_empty() && change.refused.is_empty() {
+        return Ok("nothing to keep: the worktree has no change\n".to_owned());
+    }
+    let (mut problems, account) = problems(cleanup, &change, outside)?;
+    let kept = cleanup.store.clean_steps(&cleanup.place.job)?;
+    let number = kept
+        .iter()
+        .filter(|step| step.step.starts_with("keep-"))
+        .count()
+        + 1;
+    let step = format!("keep-{number}");
+    let at = position::KEEP + i64::try_from(number).unwrap_or(0);
+    let files: Vec<&str> = change.files.iter().map(|(_, path)| path.as_str()).collect();
+    if problems.is_empty() {
+        let mut text = format!(
+            "super-code clean-up of job {}: {concern}\n\n{}\n\nFiles: {}. Lines: +{} -{}.\n",
+            cleanup.place.job,
+            message.trim(),
+            files.join(", "),
+            change.added,
+            change.removed
+        );
+        if !outside.is_empty() {
+            text.push_str(&format!(
+                "Outside the job's diff: {}.\n",
+                outside.join(", ")
+            ));
+        }
+        text.push_str(&account);
+        text.push('\n');
+        match git::commit_staged(tree, &text).map_err(failed)? {
+            Committed::Done { hash, .. } => {
+                git::discard(tree).map_err(failed)?;
+                let short = &hash[..hash.len().min(10)];
+                let detail = format!("{short}: {}", message.trim());
+                let mut done = Done::new("committed", &[], detail);
+                done.commit = Some(hash.clone());
+                cleanup.record(&step, at, Some(concern), &done)?;
+                return Ok(format!(
+                    "kept {short}: every must passed and the change keeps to the limits\n"
+                ));
+            }
+            Committed::Refused(output) => {
+                problems.push(format!(
+                    "the repository's hooks refused the commit:\n{output}"
+                ));
+            }
+        }
+    }
+    git::discard(tree).map_err(failed)?;
+    let detail = problems
+        .iter()
+        .map(|problem| problem.lines().next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("; ");
+    cleanup.record(
+        &step,
+        at,
+        Some(concern),
+        &Done::new("discarded", &[], detail),
+    )?;
+    Err(refused(format!(
+        "super-code discarded the change, and the worktree is back at HEAD:\n{}",
+        problems.join("\n")
+    )))
+}

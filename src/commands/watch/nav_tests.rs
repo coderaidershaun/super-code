@@ -54,6 +54,8 @@ fn run(id: i64, purpose: &str, parent: Option<i64>, job: Option<&str>) -> RunRec
 
 fn job(id: &str) -> JobData {
     JobData {
+        plan: None,
+        outcomes: Vec::new(),
         id: id.to_owned(),
         status: Some("running".to_owned()),
         request: Some("Add a --json flag to show.".to_owned()),
@@ -75,19 +77,19 @@ fn counted(mut run: RunRecord, output: i64, from: &str, status: &str) -> RunReco
 }
 
 /// Job 1: a request check, an orchestrator that started a worker, which
-/// started a helper, and a lens. Run 7 started on its own, outside any job.
+/// started a helper, and a clean-up. Run 7 started on its own, outside any job.
 fn sample() -> WatchData {
     let mut worker = run(4, "code-writing", Some(3), Some("1"));
     worker.skills = ["code-essentials", "code-tdd", "code-philosophy"]
         .map(str::to_owned)
         .to_vec();
     worker.skills_read = vec!["code-tdd/SKILL.md".to_owned()];
-    let mut lens = run(6, "code-clean-prune", None, Some("1"));
-    lens.skills = vec!["code-smells".to_owned()];
-    lens.skills_read = vec!["code-smells/SKILL.md".to_owned()];
+    let mut clean = run(6, "code-clean-orchestration", None, Some("1"));
+    clean.skills = vec!["code-smells".to_owned()];
+    clean.skills_read = vec!["code-smells/SKILL.md".to_owned()];
     let runs = vec![
         run(7, "freehand", None, None),
-        lens,
+        clean,
         counted(
             run(5, "freehand", Some(4), Some("1")),
             500,
@@ -151,7 +153,7 @@ fn each_run_is_named_by_what_it_is_for_and_who_started_it() {
     assert_eq!(kind(3), Kind::Orchestrator);
     assert_eq!(kind(4), Kind::Worker);
     assert_eq!(kind(5), Kind::Helper);
-    assert_eq!(kind(6), Kind::Lens);
+    assert_eq!(kind(6), Kind::CleanUp);
     assert_eq!(kind(7), Kind::Agent);
 }
 
@@ -286,9 +288,9 @@ fn the_screen_of_a_job_shows_its_facts_and_the_tree_of_its_agents() {
         lines[worker_at + 1].contains("   │ skills code-essentials  ✓code-tdd  code-philosophy "),
         "{text}"
     );
-    let lens_at = at("code-clean-prune").expect("a lens row");
+    let clean_at = at("code-clean-orchestration").expect("a clean-up row");
     assert!(
-        lines[lens_at + 1].contains("  skills ✓code-smells "),
+        lines[clean_at + 1].contains("  skills ✓code-smells "),
         "{text}"
     );
     let narrow = screen(&data, &nav, 50, 30);
@@ -351,9 +353,13 @@ fn an_open_halt_is_the_first_thing_under_the_top_bar() {
 #[test]
 fn a_row_of_a_run_with_no_count_says_so_with_a_dash() {
     let data = sample();
-    let lens: RowText = data.row_text(&Node::Run(6)).expect("a row");
+    let clean: RowText = data.row_text(&Node::Run(6)).expect("a row");
     assert_eq!(
-        (lens.tokens.as_str(), lens.spend.as_str(), lens.hit.as_str()),
+        (
+            clean.tokens.as_str(),
+            clean.spend.as_str(),
+            clean.hit.as_str()
+        ),
         ("-", "-", "-")
     );
 }

@@ -15,13 +15,7 @@ tier-small: { vendor: claude, model: haiku, effort: low }
 tier-standard: { vendor: claude, model: sonnet, effort: medium }
 tier-strong: { vendor: claude, model: opus, effort: high }
 tier-frontier: { vendor: claude, model: fable, effort: high }
-code-clean-prune: { vendor: claude, model: haiku, effort: low }
-code-clean-ergonomics: { vendor: claude, model: haiku, effort: low }
-code-clean-architecture: { vendor: claude, model: haiku, effort: low }
-code-clean-tests: { vendor: claude, model: haiku, effort: low }
-code-clean-commenting: { vendor: claude, model: haiku, effort: low }
-code-clean-small: { vendor: claude, model: haiku, effort: low }
-code-clean-audit: { vendor: claude, model: haiku, effort: low }
+code-clean-orchestration: { vendor: claude, model: sonnet, effort: high }
 ";
 
 pub const VALIDATION: &str = "\
@@ -159,7 +153,7 @@ fn ready_fits_each_job_and_prints_the_screen_with_a_stable_hash() {
     let again = fake.stdout_of(&["packets", "ready", "1"]);
 
     assert!(
-        screen.starts_with("Job 1: 2 orchestrator(s).\nOrchestrators: claude/sonnet/high, by .super-code/policy.md (sha "),
+        screen.starts_with("Job 1: 2 orchestrator(s).\nOrchestrators: claude/sonnet/high, and the clean-up claude/sonnet/high, by .super-code/policy.md (sha "),
         "{screen}"
     );
     assert!(screen.contains("Tiers they start agents on: small claude/haiku/low, standard claude/sonnet/medium, strong claude/opus/high, frontier claude/fable/high.\no1 \"Hello file\"\n"), "{screen}");

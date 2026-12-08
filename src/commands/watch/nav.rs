@@ -22,8 +22,8 @@ pub enum Kind {
     Orchestrator,
     /// A system-1 or prompt-improve run that answers one question.
     Decision,
-    Lens,
-    Audit,
+    /// The clean-up orchestrator of a job.
+    CleanUp,
     /// A run that no orchestrator started.
     Agent,
     /// A run an orchestrator started.
@@ -38,8 +38,7 @@ impl Kind {
             Kind::Job => "job",
             Kind::Orchestrator => "orchestrator",
             Kind::Decision => "decision",
-            Kind::Lens => "lens",
-            Kind::Audit => "audit",
+            Kind::CleanUp => "clean-up",
             Kind::Agent => "agent",
             Kind::Worker => "worker",
             Kind::Helper => "helper",
@@ -178,12 +177,15 @@ impl WatchData {
         match run.purpose.as_str() {
             "code-orchestration" => return Kind::Orchestrator,
             "system-1" | "prompt-improve" => return Kind::Decision,
-            "code-clean-audit" => return Kind::Audit,
-            purpose if purpose.starts_with("code-clean-") => return Kind::Lens,
+            "code-clean-orchestration" => return Kind::CleanUp,
             _ => {}
         }
         match self.parent_of_run(run) {
-            Some(parent @ Node::Run(_)) if self.kind(&parent) == Kind::Orchestrator => Kind::Worker,
+            Some(parent @ Node::Run(_))
+                if [Kind::Orchestrator, Kind::CleanUp].contains(&self.kind(&parent)) =>
+            {
+                Kind::Worker
+            }
             Some(Node::Run(_)) => Kind::Helper,
             _ => Kind::Agent,
         }

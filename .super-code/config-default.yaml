@@ -38,53 +38,12 @@ code-orchestration:
   effort: high
   skills: []
 
-# The clean-up after the validated commit, one lens after another (config-orchestration.yaml
-# sets the order). Each lens is a freehand agent with its skills, on the job's changed files.
-code-clean-prune:
+# The clean-up after the validated commit: one orchestrator that plans the concerns of
+# config-orchestration.yaml by policy.md, starts agents on tiers, and keeps their work only
+# through `super-code clean keep`. It never writes the work.
+code-clean-orchestration:
   vendor: claude
-  model: opus
-  effort: medium
-  skills: [code-smells]
-
-code-clean-ergonomics:
-  vendor: claude
-  model: opus
-  effort: high
-  skills: [code-ergonomics, code-philosophy]
-
-# Answers whether the change calls for a new structure of the repository; edits nothing.
-code-clean-architecture:
-  vendor: claude
-  model: fable
-  effort: high
-  skills: [code-improve-codebase-architecture]
-
-# Leaves the fewest tests that still catch what the job's tests caught, held by coverage.
-code-clean-tests:
-  vendor: claude
-  model: opus
-  effort: high
-  skills: [code-tests-unit-testing, code-tests-fitness-functions, code-tests-contract-seams, code-tests-integration-testing]
-
-code-clean-commenting:
-  vendor: claude
-  model: opus
-  effort: high
-  skills: [code-commenting]
-
-# The one clean-up run of a change too small for every lens.
-code-clean-small:
-  vendor: claude
-  model: opus
-  effort: medium
-  skills: [code-essentials, code-commenting]
-
-# The last, read-only review, in a fresh context. Point it at a frontier model of another
-# vendor when one is available: a weak model of another vendor is worse than a strong one
-# of the same vendor.
-code-clean-audit:
-  vendor: claude
-  model: fable
+  model: sonnet
   effort: high
   skills: []
 

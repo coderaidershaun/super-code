@@ -1,6 +1,6 @@
-//! Provides the gate of each clean-up lens: the command checks of every packet, run
+//! Provides the gate of each clean-up change: the command checks of every packet, run
 //! again on the job's branch, to support a clean-up that may not change what the code
-//! does so that a lens's work is kept only when a program says behaviour held.
+//! does so that a change is kept only when a program says behaviour held.
 
 use std::path::{Path, PathBuf};
 
@@ -11,16 +11,16 @@ use crate::packets::validation::{Check, Level};
 use crate::packets::{VALIDATION_FILE, read_validation};
 use crate::store::{PacketRecord, Store};
 
-/// One command check that holds a lens's work.
+/// One command check that holds a clean-up change.
 struct Gated {
     packet: String,
     dir: PathBuf,
     check: Check,
 }
 
-/// The command checks that hold every lens: each must with a command, and each
-/// negotiable with a command that passed on the merged tree, so that no lens
-/// loses what the validated commit had.
+/// The command checks that hold every clean-up change: each must with a
+/// command, and each negotiable with a command that passed on the merged tree,
+/// so that no change loses what the validated commit had.
 pub(super) struct Gate {
     checks: Vec<Gated>,
     base: String,
@@ -70,12 +70,7 @@ impl Gate {
         Ok(gate)
     }
 
-    /// How many checks hold each lens.
-    pub(super) fn count(&self) -> usize {
-        self.checks.len()
-    }
-
-    /// Each check's command, for the lens's prompt.
+    /// Each check's command, for the orchestrator's prompt.
     pub(super) fn commands(&self) -> Vec<String> {
         self.checks
             .iter()

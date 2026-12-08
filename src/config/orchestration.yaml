@@ -29,46 +29,57 @@ confirm: none
 # none: the result stays on the job's branch, super-code/<N>/merged.
 apply: commit
 
-# The clean-up of a job, which super-code runs after the validated commit. Each lens is one
-# freehand agent of its purpose, run in this order on the job's branch. A lens may change
-# only the files the job changed, and its work is kept only when every must still passes.
-# Drop or reorder lenses here. The lens names are fixed: prune, ergonomics, architecture
-# (it answers whether the change calls for a new structure of the repository, and edits
-# nothing), tests (it leaves the fewest tests that still catch what the job's tests caught,
-# after architecture so that tests follow the final structure), and commenting, last of the
-# writers so that comments match the final code.
-# small_below: a change of fewer changed lines (added plus removed) gets one run of the
-#   `small` purpose instead of the lenses and the audit.
-# audit: one read-only review of the whole result; each blocking finding goes to one fix
-#   run of the `fix` purpose. Leave it out for no audit.
-# lens_timeout_s: how long one run of a lens may take.
-# tests: how the tests lens is held. coverage: the first rule whose `when` file is in the
-#   project gives the command that runs the whole suite and writes line coverage, as LCOV or
-#   a Go cover profile, to $SUPER_CODE_COVERAGE. It runs before and after the lens; a line a
-#   test ran before and no longer runs discards the lens's work. With no rule, or a command
-#   that fails before the lens, coverage is not measured and the report says so.
-#   breaks_max: the most breaks the lens names that super-code runs, one suite run each.
+# The clean-up of a job, after the validated commit. super-code starts one clean-up
+# orchestrator on the job's branch with these concerns and policy.md. It plans which concerns
+# apply, in what order, and which agents do them; it keeps each change only through
+# `super-code clean keep`, which runs every must and the limits below, and it ends each
+# concern with an outcome: done, nothing to do, or not done with a reason. A concern with no
+# outcome is reported as not done.
+# concerns: goals, not methods. Add, drop or reword them; a title is lowercase words joined
+#   by hyphens.
+# minutes: how long the clean-up orchestrator may take. max_runs: the most agents it may start.
+# tests: a change that removes tests is kept only when no line a test ran before is run by no
+#   test after. coverage: the first rule whose `when` file is in the project gives the command
+#   that runs the whole suite and writes line coverage, as LCOV or a Go cover profile, to
+#   $SUPER_CODE_COVERAGE. With no rule, a change that removes tests is not kept.
 clean:
-  small_below: 50
-  small: code-clean-small
-  lenses:
-    - { lens: prune, purpose: code-clean-prune }
-    - { lens: ergonomics, purpose: code-clean-ergonomics }
-    - { lens: architecture, purpose: code-clean-architecture }
-    - { lens: tests, purpose: code-clean-tests }
-    - { lens: commenting, purpose: code-clean-commenting }
-  audit: { purpose: code-clean-audit, fix: tier-strong }
-  lens_timeout_s: 1800
+  concerns:
+    - title: prune
+      description: Remove what the job's change left unneeded, such as dead code, unused
+        parameters, old paths and duplicates. Behaviour stays the same; the musts prove it.
+    - title: ergonomics
+      description: Names, signatures and the shape of the changed code read plainly and
+        follow the code's own philosophy. A reader new to the code understands each function
+        from its name and signature.
+    - title: architecture
+      description: Decide whether the changed code calls for a different structure, and
+        resolve it. Make the change when it is worth its size, else leave the code and say
+        why; a move may update callers outside the job's diff, kept as a recorded exception.
+    - title: tests
+      description: The tests are few and broad, each on behaviour a person relies on, through
+        the public surface. Remove, merge or rewrite tests that pin the implementation, and
+        lose no line of coverage.
+    - title: commenting
+      description: Comments match the final code and say why, not what. Every code file of the
+        job opens with a comment of at most two lines that says what the file is for.
+    - title: smells
+      description: Find smells and rot in the changed code and fix them. Label a smell with
+        `SMELL:` and its reason only when it cannot be fixed within the limits.
+    - title: review
+      description: A last independent review of the whole result, by an agent in a fresh
+        context that made none of it. Fix what it shows is wrong, and give a reason for each
+        finding left.
+  minutes: 60
+  max_runs: 12
   tests:
     coverage:
       - { when: package.json, run: 'node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination="$SUPER_CODE_COVERAGE"' }
       - { when: Cargo.toml, run: 'cargo llvm-cov --lcov --output-path "$SUPER_CODE_COVERAGE"' }
       - { when: go.mod, run: 'go test ./... -coverprofile="$SUPER_CODE_COVERAGE"' }
       - { when: pyproject.toml, run: 'python3 -m coverage run -m pytest -q && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
-    breaks_max: 12
 
 # New files that work leaves in a worktree. One that git does not ignore is committed, by
-# the merge of the orchestrators' work and by the architecture lens, unless it matches one
+# the merge of the orchestrators' work and by `super-code clean keep`, unless it matches one
 # of these: a pattern ending in / names a folder anywhere in the path, any other a file
 # name; * stands for any run of characters. Every new file committed or left out is listed.
 new_files:

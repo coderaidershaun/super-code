@@ -1,52 +1,8 @@
-//! Provides the reading of test code by its shape — which files are test files, which
-//! tests a file holds by name, and which lane each is in by its folder — to support a
-//! tests lens judged by counts a program takes so that the number of tests before and
-//! after a clean-up is never an agent's word.
+//! Provides the reading of test code by its shape — which tests a file holds by name —
+//! to support a clean-up that may cut tests so that the number of tests before and after
+//! a change is never an agent's word.
 
 use std::path::Path;
-
-/// The folders that hold only tests.
-const TEST_FOLDERS: [&str; 5] = ["tests", "test", "__tests__", "spec", "specs"];
-
-/// True for a file that holds only tests, by its folder or its name.
-#[must_use]
-pub fn is_test_path(path: &str) -> bool {
-    let path = Path::new(path);
-    let in_folder = path
-        .parent()
-        .into_iter()
-        .flat_map(Path::components)
-        .any(|part| TEST_FOLDERS.contains(&part.as_os_str().to_str().unwrap_or_default()));
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    in_folder
-        || name.ends_with("_test.go")
-        || (name.starts_with("test_") && name.ends_with(".py"))
-        || name.ends_with("_test.py")
-        || name.contains(".test.")
-        || name.contains(".spec.")
-}
-
-/// The lane of a test in `path`, by the folders of the test skills: a test in
-/// a file that is not a test file is inline, so a unit test.
-#[must_use]
-pub fn kind(path: &str) -> &'static str {
-    if !is_test_path(path) {
-        return "unit";
-    }
-    let has = |folder: &str| path.split('/').any(|part| part == folder);
-    if has("fitness") {
-        "fitness"
-    } else if has("contract") {
-        "contract"
-    } else if has("integration") || has("e2e") {
-        "integration"
-    } else {
-        "other"
-    }
-}
 
 /// The first word of `text` made of letters, digits and `_`.
 fn word(text: &str) -> Option<String> {
@@ -131,10 +87,10 @@ pub fn tests_in(path: &str, text: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// One table of every language the tests lens counts: where a slip in
+    /// One table of every language the clean-up counts: where a slip in
     /// one mark would miscount every report.
     #[test]
-    fn each_language_gives_its_tests_by_name_and_lane() {
+    fn each_language_gives_its_tests_by_name() {
         let cases: [(&str, &str, &[&str]); 6] = [
             (
                 "src/book.rs",
@@ -166,27 +122,5 @@ mod tests {
         for (path, text, names) in cases {
             assert_eq!(tests_in(path, text), names.to_vec(), "{path}");
         }
-        let lanes: Vec<&str> = [
-            "src/book.rs",
-            "tests/test_sum.py",
-            "tests/fitness/sum.bats",
-            "tests/contract/a_to_b.rs",
-            "tests/integration/db.rs",
-            "web/sum.test.js",
-        ]
-        .into_iter()
-        .map(kind)
-        .collect();
-        assert_eq!(
-            lanes,
-            [
-                "unit",
-                "other",
-                "fitness",
-                "contract",
-                "integration",
-                "other"
-            ]
-        );
     }
 }

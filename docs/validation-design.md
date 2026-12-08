@@ -634,156 +634,52 @@ The owner's rule: "Once validation has passed, code should be committed. Then we
 
 Built and tested with fakes (the commit, its message and parent, a refusing hook, a rewriting hook, the refusal of a folder without git), and proven by a real run on Claude: the commit sits on `super-code/1/merged`, its parent is the base, it holds `bin/greet` and `bin/bye`, and the person's branch still has only its own commit.
 
-## 19. The clean-up, after the validated commit
+## 19. The clean-up, after the validated commit (*as built*, with the policy)
 
-The owner's request: when the validated commit exists, the orchestrators are finished, and the pipeline calls a clean-up deterministically. It covers pruning (dead and old code), code smells and rot, code philosophy, ergonomics, commenting (which the owner calls very important) and architecture, all on the job's own diff. Then a commit and a push. Nothing is merged into the default branch.
+The owner's request: when the validated commit exists, the pipeline calls a clean-up deterministically, on the job's own diff, then commits and pushes. A first version ran a fixed pipeline of lenses, one agent each, and a small path below 50 changed lines. The owner replaced it: one clean-up orchestrator, driven by config and the policy, with the harness holding every kept change.
 
-### 19.1 The shape: the CLI is the orchestrator
+### 19.1 One orchestrator, concerns from config
 
-A fixed pipeline of freehand agents, one per lens, run one after another, each gated by the job's own validation. This is the "Pipeline" pattern of the agent-orchestration skill: cheap fixed stages, and a program that checks each stage.
+- After the validated commit, `clean` starts one run of `code-clean-orchestration` in the job's worktree, on `super-code/<N>/merged`, with its vendor's own sub-agents off, like the build's orchestrators. Its prompt gives the two diff commands (the job's change, and the clean-up so far), the job's files, the concerns, the steps, the limits, and then `policy.md`.
+- The concerns are `clean.concerns` in `config-orchestration.yaml`: a title and a two- or three-sentence goal each, not a method. The defaults are prune, ergonomics, architecture, tests, commenting, smells and review (a last independent review in a fresh context). A person adds, drops or rewrites them there; `config check` refuses a title that is not lowercase words joined by hyphens, a repeated one, and an empty list.
+- The orchestrator decides, by the policy, which concerns apply, their order, the pattern, and each agent's tier, effort and skills, and records it: `super-code clean plan "<plan>"`. `watch` shows the plan and each concern's outcome on the clean-up's row; the report gives the plan.
+- Its limits are `clean.minutes` (the timeout of its run, 60) and `clean.max_runs` (12). `super-code run` refuses an agent below the clean-up orchestrator once that many have started, and the orchestrator is told to end the concerns left as not done.
+- There is no small path. The orchestrator judges a small change small, and the policy says to prefer the fewest agents.
 
-- **Not in parallel.** The lenses edit the same files, and each depends on the last: comments must describe the final names and structure.
-- **Not one agent with every skill.** That is about ten thousand words of rules in one context, one model for every lens, and lenses mixed that are clearer apart.
-- **Not an orchestrator agent.** The order is fixed, and the judgement that matters, "behaviour did not change", is the validation's command checks, which the CLI runs. An agent in that seat would be paid to do what a program does.
-- Each lens agent is freehand inside its lens. Its prompt gives the diff range, its lens in one sentence, and its limits. Its skills come from its purpose. It gets no method.
+### 19.2 One command keeps a change
 
-### 19.2 Trigger and steps
+- `super-code clean keep --concern <title> --message "<what and why>"` is the only way a change is committed. It stages the worktree's change and holds it to:
+  - **scope**: only files of the job's change, and delete only files the job added; a file outside it must be named with `--outside <path>`, which the commit message lists; a new file only in a folder of a job file, or named with `--outside`;
+  - **flags**: a `SMELL:`, `SAFETY:`, `WARNING:` or `HAZARD:` comment may go only with the code it flags (unchanged from the first version, read from a `-U0` diff);
+  - **the never-list** of `new_files.never`;
+  - **opening comments**: every code file the change adds or changes opens with a comment of at most two lines that says what it is for;
+  - **musts**: every must's command, and every negotiable's command that passed, run again;
+  - **tests**: when the change removes a test, by name, a test a must's command names may not go, and line coverage is measured at HEAD and on the change by the first `clean.tests.coverage` rule that matches; a line a test ran before that no test runs now discards the change, and with no rule a change that removes tests is not kept. The commit message counts the tests before and after.
+- All hold: one commit with the repository's hooks, `super-code clean-up of job <N>: <concern>`, the message, files, lines, outside files and the test account. Else the change is discarded, the worktree is back at HEAD, and the refusal says why, so the orchestrator can try again.
+- `clean plan`, `clean keep` and `clean outcome` work only for the job's clean-up orchestrator, and only while the job is cleaning.
 
-- `packets verify` goes straight on to the clean-up after it makes the validated commit. `super-code clean <N> [--config NAME]` runs it alone, or resumes it: each step is recorded in the store (table `clean_step`), and a recorded step is not run again, except a push that did not happen. `verify` refuses a job that is committed already, because a second commit from the base would fold the clean-up's commits into it.
-- The clean-up works in the merged worktree, on `super-code/<N>/merged`, on top of the validated commit. Before each step it puts that worktree back to its last commit (`git reset --hard`, `git clean -fd`): the worktree is super-code's own.
-- The steps, from `config-orchestration.yaml` (`clean:`), in order: `prune` (code-smells, with its rot, naming and brittleness files), `ergonomics` (code-ergonomics and code-philosophy), `architecture`, `commenting` (code-commenting, last of the writers), then `audit`, `audit-fix` when the audit kept any finding (*as built*: every finding, not only a blocking one), `push`, and `apply` (section 20). A person may drop or reorder lenses there. The lens names are fixed, because each has its own prompt; `config check` refuses an unknown or repeated one, and a purpose no config holds.
-- Each lens is a purpose: `code-clean-prune`, `code-clean-ergonomics`, `code-clean-architecture`, `code-clean-commenting`, `code-clean-small` and `code-clean-audit`. Their vendor, model, effort and skills are the owner's to set. `code-clean-ergonomics` lost `code-commenting`, which is now its own lens.
-- **Cost guard.** When the job's diff has fewer changed lines (added plus removed, from `git diff --numstat`) than `clean.small_below`, the lenses, the architecture question and the audit are replaced by one run of `code-clean-small`, with `code-essentials` and `code-commenting`. The default is 50. Below that, the whole change fits on one screen, and one reader with the one-page digest sees all of it; the separate lenses pay off when there is enough code for names, structure and comments to drift apart. The real runs below cost about $0.01 for each haiku lens and $0.12 for a sonnet audit, so the full pipeline costs five to ten times the small run. The number is a placeholder to tune from real costs.
-- Each run is `super-code run` started by the clean-up and waited for, so it is recorded, timed and costed like any run, with `--timeout` from `clean.lens_timeout_s` (1800). Its prompt, output and errors are kept in `.super-code/jobs/<N>/clean/`.
+### 19.3 Every concern ends with an outcome
 
-### 19.3 Scope, enforced by the CLI
+- `super-code clean outcome <title> done|nothing|not-done --reason "<why>"`; not-done needs a reason. A concern with no outcome when the orchestrator ends is not done, "no outcome recorded".
+- A change discarded for a concern that did not end done is a NOT DONE line with why it was discarded. At the end, each code file of the job without an opening comment is one too, and so is each `SMELL:` label left.
 
-- A lens may change only the files the job changed (base to validated commit), and delete only the files the job added. After the lens, super-code stages its change and checks it. A file outside that scope discards the lens's whole change, and the report says which file.
-- *Changed from the lead's decision:* **a new file is never staged**, rather than discarding the lens. A real run showed why: each haiku lens ran Python to check its work, Python wrote `__pycache__/calc.cpython-314.pyc`, and the first rule discarded every lens for a file it never meant to make. Now new files are left out and listed in the report ("new files are never kept"). A lens that moves code into a new file breaks the code it left; the gate catches that, and the lens is resumed and then discarded.
-- **No exception for renames.** A name the job added is used only by code the job added or changed. A use in a file the job did not touch would mean that file named something that did not exist before the job. So renaming the job's own names never needs a file outside the scope. Renaming an older name is outside the clean-up's mandate.
-- The scope is by file, not by line. The prompt tells the lens to work on the job's change and leave older code alone; the CLI checks only files.
-- **Flags are permanent.** A lens's diff may not remove a comment line that carries `SMELL:`, `SAFETY:`, `WARNING:` or `HAZARD:` (any case; the line must start as a comment, so a string such as `"warning: ..."` is not a flag). It may when the flagged code goes too, which super-code reads as: the first line after the flag in the old file that is neither blank nor a comment is removed in the same diff. A flag that is reworded or moved within its file is kept: an added line carries the same marker. Anything else is out of scope: the change is discarded and the report names the flag. A warning written without one of these markers cannot be told by a program.
+### 19.4 The push
 
-### 19.4 The gate
+- When the clean-up has finished, super-code pushes `super-code/<N>/merged` to `origin`, or the only remote, as `super-code/<N>-<7 hex of the base>`. Never by force, with the repository's hooks, and with `GIT_TERMINAL_PROMPT=0` and SSH in batch mode, so a push that needs a password fails instead of waiting.
+- No remote, or a refused push, is not a halt: the report says `Not pushed: ...` with git's words, and `super-code clean <N>` tries again. A step already recorded is not run again.
 
-- After each writing lens, super-code runs every must's command of every packet again, and every negotiable's command that passed on the merged tree (an extension of the lead's decision: no lens may lose what the validated commit had). A must that rests on the orchestrator's word cannot be run again; the report says how many there are.
-- All pass: the staged change is committed on the job's branch, with the repository's hooks, as its own commit. The message is built by the CLI: `super-code clean-up of job <N>: <lens>`, then the purpose and runs, the files, and the lines added and removed. A rewriting hook has its files added and the commit tried once more; a refusing hook counts as a failed check.
-- A failure: the lens agent is resumed once with each failure and the end of its output, and told its changes so far are staged. The commands' leftovers are removed first. If a check still fails, the change is discarded, the report says so, and the next lens runs.
-- A lens that changes nothing is a valid result and makes no commit. A run that fails or times out keeps nothing.
-- The clean-up never blocks the job: the validated commit stands.
+### 19.5 The report
 
-### 19.5 Architecture and audit
-
-- **Architecture** answers one question about the changed code and the modules it touches: does this change call for a material change to the structure of the repository? It writes `{"answer": "yes"|"no", "reasons": [...]}` to `jobs/<N>/clean/architecture.json`, and on yes the design brief its skill ends with to `architecture-brief.md`. An answer that is missing or unreadable, or a yes without a brief, gets one resume; then the step is recorded as failed. The report prints the answer and reasons; on yes it names the brief and says to start it as a new `/super-code` job, with its own brief and validation.
-- **This lens edits nothing** (my answer to the lead's question). Any edit is discarded and noted. Small local fixes belong to prune and ergonomics, whose scope rule already allows them; a material change to structure is new work that needs its own validation. Letting this lens make "contained" changes would put the line in the model's judgement, which is what the gate exists to avoid.
-- **Audit** reads only, in a fresh context, by `code-clean-audit`. The shipped default is Claude Fable at high effort, with a comment to point it at another vendor's frontier model when one is available: this machine's Codex catalog has only a small model, and the orchestration skill says not to use a weak model of another vendor as reviewer. It writes `{"findings": [{"severity", "file", "line", "claim", "evidence"}]}` to `audit.json`. super-code keeps a finding only when its file exists in the tree and its line is in that file, and reports how many it dropped. *As built (section 20):* every finding goes to one fix run of `clean.audit.fix` (`freehand`), which fixes or leaves each with a reason, gated like any lens. Nothing loops beyond that. Any edit by the audit is discarded.
-
-### 19.6 The push
-
-- When the pipeline has finished, super-code pushes `super-code/<N>/merged` to the branch `super-code/<N>` of `origin`, or of the only remote. Never by force, with the repository's hooks, and with `GIT_TERMINAL_PROMPT=0` and an SSH in batch mode, so a push that needs a password fails instead of waiting. The pushed hash is recorded and printed: `Pushed: super-code/1/merged to origin as super-code/1, at <hash>.`
-- **No remote, or a refused push, is not a halt** (the lead's lean, kept). The work is safe on its local branch, and nothing in the workflow is broken. The report says `Not pushed: ...` with git's words, the command exits 0, and `super-code clean <N>` tries the push again.
-- No pull request and no merge. The person's checked-out branch and files are untouched.
-- **`apply` stays** (*as built*: narrower still, section 20), with a narrower meaning: it copies the job's whole result, clean-up commits included, into the person's working tree as uncommitted changes, for trying it without merging and for a repository with no remote. When the owner decides how merging works, `apply` may give way to it.
-- `packets clean` is renamed `packets remove`, since `clean` now names the clean-up. It removes the worktrees and the local branches; a pushed branch stays on the remote.
-
-### 19.7 The report
-
-Printed after the verify report, by `packets verify` and by `super-code clean`, and shown unchanged by the lead. From the store only. A real run (clean5 below):
-
-```
-Clean-up of job 1, from the validated commit 4668bb2fa5: the change has 18 changed lines, so each lens ran.
-prune (code-clean-prune, run 5 claude/haiku/low, 0m15s, $0.01): committed ae5975c8c1 after all 3 gating checks passed: calc.py; +0 -4
-ergonomics (code-clean-ergonomics, runs 6, 7 claude/haiku/low, 0m28s, $0.02): committed ea6f7cb5ba after all 3 gating checks passed: calc.py; +3 -3
-architecture (code-clean-architecture, run 8 claude/haiku/low, 0m09s, $0.01): no. The change adds one new standalone file, calc.py, ...
-commenting (code-clean-commenting, runs 9, 10 claude/haiku/low, 0m27s, $0.02): changed nothing
-audit (code-clean-audit, run 11 claude/sonnet/low, 0m15s, $0.12): 0 finding(s), 0 blocking
-Pushed: super-code/1/merged to origin as super-code/1, at ea6f7cb5ba.
-Clean-up: 1m35s and $0.17 over 7 run(s).
-```
-
-(The build since adds "after one retry, " to a step that needed its retry.)
-
-### 19.8 Faults of the workflow
-
-Fail fast and loud still holds for these: a lens run that does not start (a missing skill, a refused model, a vendor not installed) raises the halt `clean-run-failed`; a check that cannot be started raises `check-cannot-run`; a merged worktree that is gone or no longer holds the validated commit raises `worktree-failed`; a clean-up purpose that no config holds raises `config-orchestration-invalid` at `packets start`, before any orchestrator is paid for. A lens that fails its gate is not a fault of the workflow.
-
-### 19.9 Proof
-
-Tests with fake vendors: each lens kept only inside its limits (a commit, a file out of scope, the architecture answer, a removed `SMELL:` flag, an audit finding dropped for want of a line, a blocking finding whose fix breaks a must and is discarded after its retry, the push to a bare remote); a small change with one run, the refusal before the validated commit, a second `clean` that runs nothing again, and `verify` refused after the commit; a lens resumed once and committed; `wait` and `merge` waiting for a run that outlives `check done`; the scope and flag rules as unit tests.
-
-Real runs on Claude (haiku/low lenses with their real skills, sonnet/low audit), each in a fresh scratch repository with a bare repository as `origin`. The job wrote `calc.py` with a dead function `old_total`, poor names `xs` and `t`, a restating comment and a `SMELL:` flag; `small_below` was lowered to 10 for these runs, as the change has 18 lines.
-
-- clean1: every writing lens discarded for `__pycache__`, which led to the new-file rule of 19.3.
-- clean2: prune removed `old_total` and ergonomics renamed `xs` to `numbers`, each its own commit, with the musts passing after each; architecture answered no with reasons; the `SMELL:` flag is still in the pushed file; the audit gave two notes with file and line; `super-code/1` on the bare remote is the branch's tip; the person's `main` has only its own commit. Clean-up 1m10s, $0.15.
-- clean5, with a must the lenses could not see into (a script in the packet that checks the restating comment is there): ergonomics and commenting each broke it, and each was resumed with the failure. Ergonomics fixed it and was committed; commenting put its change back and changed nothing. Clean-up 1m35s, $0.17.
-
-**Not seen in a real run:** a lens discarded after its retry (the models repaired or reverted), an audit with a blocking finding and its fix, an architecture yes with a brief, a push to a hosted remote, and lenses on Codex or Antigravity. These are covered by the fake tests only.
-
-**Found by the real runs and not fixed here:** a worker that runs Python in its worktree leaves `__pycache__` behind, and the worktree commit of `packets merge` adds every file git does not ignore, so the validated commit of clean2 holds a `.pyc` file. In a repository that ignores its caches this cannot happen. The fix belongs to the merge step (for example, commit only what the packet's workers changed on purpose), and is a decision for the owner.
-
-## 20. The clean-up resolves, and labels only as a fallback
-
-The owner's correction to section 19: "I want architecture, smells etc to be resolved then and there. Not just label things. If it can't resolve, or it isn't worth it for whatever reason, then label." This section replaces the parts of 19.3 and 19.5 that it contradicts: the rule that a lens never keeps a new file, "no exception for renames", and "this lens edits nothing".
-
-### 20.1 Resolve, then label
-
-- Every writing lens (prune, ergonomics, architecture, commenting, the small pass, the audit's fix) is told to resolve each problem it finds in the job's change in this run, and to leave a label only for what it cannot resolve here or what is not worth it: a comment `SMELL: <the problem, and why it is left>` at its place, in one or two sentences.
-- Each lens writes `jobs/<N>/clean/<lens>.json`: `{"resolved": ["file:line what"], "moves": [{"from", "to"}]}`, and for architecture also `answer` and `reasons`.
-- The report gives, per lens, `resolved K (its word); labelled L (from the diff)`, then each label as `file:line text`. The two counts are of different standing on purpose: a label is found by super-code in the lens's diff (a flag comment the diff adds that is not a rewording of a removed flag of the same kind in that file), so it cannot be invented or hidden; the resolved count is only the agent's claim. A lens that only lists findings shows as a high labelled count and a low resolved one.
-- **After a discard, a label run.** When a lens's change fails its limits or its gate after the one resume, the change is discarded and the lens is resumed once more, told why, and asked only to label what it could not resolve. That change must be comment lines only, in the job's files, and pass the gate; it is then committed with status `labelled`. Otherwise it too is discarded. Without this, a lens whose fix failed would leave no trace in the code of the problem it saw.
-- The audit keeps its read-only role and its one fix run. A confirmed finding that is not fixed is in the report; it needs no label in the code.
-
-### 20.2 Architecture acts
-
-- It still answers yes or no with reasons. On yes it makes the change in this run: a move, split, merge or rename, with the callers updated. It labels instead only when the change cannot be made safely or is not worth it (too large for the gain, too far from the changed code, or the commands cannot prove behaviour unchanged): a `SMELL:` label at the place, and the design brief in `architecture-brief.md`, named in the report.
-- super-code checks the answer against the diff: a yes with no change, or a change of comments only, needs the brief; otherwise it is a problem, and goes to the resume like a failed check. The report prints "yes, and made.", "yes. ... Labelled, not made: the design brief is ...", or "no.".
-- The prompt notes that its skill ends with a brief and builds nothing; in the clean-up, it builds.
-- **The strongest gate.** The lead asked for every must and every command negotiable. The gate already is every must with a command and every command negotiable that passed on the merged tree. A negotiable that failed at verify cannot gate anything: it would fail before the lens starts. So architecture's gate is the same as every lens's, and it is the strongest a program can run. A failed gate gets one resume with the failure, then the discard and the label run of 20.1.
-- The small path (below `clean.small_below`, 50 by default) still has no architecture lens: a change that fits on one screen does not reshape a repository. The README says so.
-
-### 20.3 Scope beyond the job's diff
-
-The line is drawn at **a recorded move of something the job changed**, and checked from the diff:
-
-- Only architecture (moves, splits, merges, renames) and ergonomics (renames) may change a file outside the job's diff. Prune, commenting, the small pass and the audit's fix may not: their work never needs it.
-- The lens records each move as `{"from", "to"}`. super-code keeps an outside file only when some recorded move's `from` appears in the job's diff (so the moved thing is the job's), and the file's diff removes a line containing `from` and adds a line containing `to` (so the file was updated for that move). Anything else is the old fault, "changes X, which the job did not change", and goes to the resume.
-- Every outside file is listed in the report and in the commit message, with the moves.
-- **What rests on the agent's word:** that the outside edit is only the update of a caller, and not other work in the same file. The rule proves the file names the moved thing before and after, not that nothing else changed. The gate proves the checked behaviour is unchanged.
-- *Why ergonomics too:* section 19.3 argued that a name the job added has no callers outside the job. That is true of a name the job added, but not of a name the job changed (a function whose signature the job altered may have older callers), so ergonomics needs the same narrow allowance.
-
-### 20.4 New files
-
-- The rule, for both `packets merge` and the clean-up: a new file is committed when git does not ignore it (`ls-files --others --exclude-standard`) and it does not match the never-list. The list is `new_files.never` in `config-orchestration.yaml`, with this built-in value: `__pycache__/`, `*.pyc`, `*.pyo`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `.tox/`, `.venv/`, `venv/`, `*.egg-info/`, `node_modules/`, `.next/`, `.nuxt/`, `.parcel-cache/`, `.turbo/`, `.cache/`, `coverage/`, `.coverage`, `.nyc_output/`, `target/`, `dist/`, `build/`, `out/`, `.gradle/`, `*.class`, `*.o`, `*.obj`, `*.so`, `*.dylib`, `*.dll`, `*.exe`, `*.log`, `.DS_Store`, `Thumbs.db`, `*.swp`, `*~`, `.idea/`, `.vscode/`. A pattern ending in `/` names a folder anywhere in the path; any other names the file name, with `*` for any run of characters.
-- In the clean-up, only architecture may add a file, and only in a folder of a job file or below it. Other lenses' new files are left out. A file left out for that reason (not a cache or build output of the never-list) is removed from the worktree before the gate runs, so the gate judges the tree that would be committed: a lens whose change needs such a file fails its gate, is resumed with the failure and the names of the files, and is then discarded. Before this, the gate ran with the file still in the worktree, passed, and the commit was made without it.
-- Every new file committed, and every one left out, is listed: the merge prints `left_out packet=<id> file=<path>` and keeps them in `jobs/<N>/merge-left-out.txt`; the validated commit's message and the verify report end with `New files: ...` and `New files left out: ...`; each lens's commit message and report line list its own.
-- **"Under a path the job plausibly owns", for the merge: not enforced.** Inside a packet's own worktree every new file was written by that packet's workers, so a path test would only guess at intent, and would drop real work placed in a new folder (a new `tests/` or `docs/`). The never-list and git's ignore rules are the reliable signals; the listing makes the rest visible.
-- **A more reliable rule than a list**, considered: snapshot the untracked files before each run and keep only those that are new and not ignored. That does not help here, since a cache is written by the same run as the work. A tool-aware rule (ask Python which folders are its caches) is per-language and fragile. The list, overridable per project, is the honest middle.
-- This settles the `__pycache__` problem of 19.9: the validated commit of a worker that ran Python no longer holds a `.pyc`.
-
-### 20.5 Flags
-
-- A lens that resolves a flag's problem removes the flag in the same change. The flag rule of 19.3 allows it when the first code line after the flag is removed or replaced. A fix in place, where the flagged line is rewritten rather than deleted, shows in a `-U0` diff as that line removed and its new form added, so the flag may go; a unit test covers it.
-
-### 20.6 Proof
-
-Tests with fake vendors: every lens resolving or labelled after a discard (a scope fault, a removed flag, a broken must), the resolved and labelled counts with each label's file and line; architecture moving code into a new file and updating a caller outside the job, with the caller and the new file in the report and the commit message, and a `__pycache__` file left out; architecture labelling with the brief; a worker's cache left out of the merge and listed; the scope, move, label and flag rules as unit tests.
-
-Real runs on Claude, the architecture lens alone (`claude/sonnet/medium` with its skill; the other lenses dropped from the table, `small_below: 1`), each in a fresh scratch repository with a bare `origin`. The job filled `mathutil.py` ("Arithmetic helpers") with five text functions; `app.py`, outside the job, imports `slugify` from it.
-
-- arch3: "yes, and made." It moved the five functions to a new `textutil.py`, left `mean` in `mathutil.py`, and updated `app.py`. The commit message lists `Outside the job's diff: app.py (moves: mathutil -> textutil)` and `New files: textutil.py`; all 3 gating checks passed; `__pycache__` stayed in the tree and out of the commit. 0m28s, $0.18.
-- arch4, the same job, with `plugins.ini` naming `mathutil.title_case` and others for a service outside the repository: "yes", not made, because no command here can prove that service still loads them. One `SMELL:` label in `mathutil.py` (`mathutil.py:11`), committed after the gate, and the brief in `jobs/1/clean/architecture-brief.md`, named in the report. 0m38s, $0.20.
-- arch1 and arch2 (sonnet/low, milder cases) answered "no" with reasons, and changed nothing.
-
-**Not seen in a real run:** the label run after a discard, the ergonomics rename allowance, and the full pipeline under the new prompts. These are covered by the fake tests only.
+The report is built from the store: the orchestrator's run, model, time and cost and how many agent runs it started, the plan, each keep (committed or discarded, and why), each concern's outcome, the push and the apply, and the clean-up's total time and cost.
 
 ## 20. The end asks nothing (*as built*, after the owner used it)
 
 The owner, after a real job whose lead asked whether to apply the result and whether to fix two flaws first: "We should always be applying and committing. Nothing should stop us from committing something. And a human shouldn't have to decide to fix the flaws. An agent should decide that." So the end of a job asks nothing, as its start does since `confirm: none` (section 9.3).
 
-- **Flaws are an agent's decision.** Every finding the audit keeps goes, numbered F1, F2 and so on, to one run of `clean.audit.fix` (`freehand`): never the audit itself, which stays read-only, so the reviewer is not the fixer. It fixes each finding or leaves it, and writes `{"resolved": ["F1 file:line what"], "left": [{"finding": "F2", "reason": "..."}]}`. Its work is gated like a lens's, with one resume on a failed gate; work that still fails is discarded, and then every finding counts as not fixed, with that reason. One round only: a second would double the cost for findings the fixer already judged.
-- **The result is committed onto the person's branch**, by the step `apply` after `push` (`apply: commit`, the default; `apply: none` keeps it on the job's branch). `packets start` keeps the branch checked out in `start-branch.txt`. The step replays the commits from the base to the job's tip (the validated commit and each lens's) on that branch in a scratch worktree with `cherry-pick`, then moves the branch. The base commit itself is never replayed: it holds the person's uncommitted work, which is theirs and stays uncommitted. The person's branch is not pushed; merging into a default branch is the owner's decision still to come.
+- **Flaws are an agent's decision.** The clean-up orchestrator's review concern decides each finding: fix it, or leave it with a reason. The person is not asked.
+- **The result is committed onto the person's branch**, by the step `apply` after `push` (`apply: commit`, the default; `apply: none` keeps it on the job's branch). `packets start` keeps the branch checked out in `start-branch.txt`. The step replays the commits from the base to the job's tip (the validated commit and each clean-up commit) on that branch in a scratch worktree with `cherry-pick`, then moves the branch. The base commit itself is never replayed: it holds the person's uncommitted work, which is theirs and stays uncommitted. The person's branch is not pushed; merging into a default branch is the owner's decision still to come.
 - **The cases.** The branch has not moved: the replay is clean. The person committed since: their commits stay under the job's; a conflict goes to one `freehand` agent in the scratch worktree, kept only with no conflict marker left and every gating check passing, and so does a gating check that fails on the combined commits. The branch is checked out nowhere (the person switched): `update-ref` with the old value, so a concurrent move is not overwritten; no file of theirs changes. The branch is checked out and the person's uncommitted changes do not touch the job's files: `git merge --ff-only`, which itself refuses rather than overwrite. They touch the job's files: `stash push --include-untracked`, the stash tried on the result in a scratch worktree, and only when it fits, fast-forward and `stash pop`; otherwise it is popped back at once on the unchanged tree. No branch, a deleted branch, or a conflict the agent cannot resolve: nothing of the person's changes, and the message says why and that `super-code clean <N>` tries again.
-- **One message, with everything not done first.** `verify` and `clean` print `NOT DONE: <n> thing(s) were left undone. Read these first.` and a line for each flaw not fixed (with the fixer's reason, or why its fix was not kept), negotiable not met, lens not kept, `SMELL:` label in the result, push not made and apply not made; or one line that nothing was left. The lead shows it and asks nothing. The only choice it still brings the person is a stopped request.
+- **One message, with everything not done first.** `verify` and `clean` print `NOT DONE: <n> thing(s) were left undone. Read these first.` and a line for each negotiable not met, concern not done (with its reason, or "no outcome recorded"), change discarded for a concern not done, code file without an opening comment, `SMELL:` label in the result, push not made and apply not made; or one line that nothing was left. The lead shows it and asks nothing. The only choice it still brings the person is a stopped request.
 
 ## 21. Every decision says which step it is (*as built*, after the owner used it)
 

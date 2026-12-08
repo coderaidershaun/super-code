@@ -103,40 +103,6 @@ pub(super) fn parse_diff(diff: &str) -> Vec<FileDiff> {
     files
 }
 
-/// The flags a diff adds, as `path:line text`; a flag that only replaces a
-/// removed flag of the same kind in its file is a rewording, not a label.
-pub(super) fn added_flags(diffs: &[FileDiff]) -> Vec<String> {
-    let mut labels = Vec::new();
-    for file in diffs {
-        let mut replaced: Vec<&'static str> = file
-            .removed
-            .iter()
-            .filter_map(|(_, text)| flag_of(text))
-            .collect();
-        for (number, text) in &file.added {
-            let Some(marker) = flag_of(text) else {
-                continue;
-            };
-            if let Some(found) = replaced.iter().position(|flag| *flag == marker) {
-                replaced.remove(found);
-                continue;
-            }
-            labels.push(format!("{}:{number} {}", file.path, text.trim()));
-        }
-    }
-    labels
-}
-
-pub(super) fn comments_only(diffs: &[FileDiff]) -> bool {
-    diffs.iter().all(|file| {
-        file.removed.is_empty()
-            && file
-                .added
-                .iter()
-                .all(|(_, text)| text.trim().is_empty() || is_comment(text))
-    })
-}
-
 /// Each flag that `diff` (a `-U0` diff from the last commit) removes while
 /// the code it flags stays. A flag may go with its code: when the first line
 /// of code after it in the old file is removed too. A flag that is reworded,
@@ -210,18 +176,6 @@ fn unsafe_bit() {}
 
     fn old(_: &str) -> Option<String> {
         Some(OLD.to_owned())
-    }
-
-    #[test]
-    fn labels_are_the_flags_a_change_adds_and_a_reworded_flag_is_none() {
-        let diff = "--- a/a.rs\n+++ b/a.rs\n@@ -3 +3 @@\n-// SAFETY: old words.\n+// SAFETY: new words.\n@@ -8,0 +9 @@\n+// SMELL: reads globals; the callers set them.\n--- /dev/null\n+++ b/c.rs\n@@ -0,0 +1 @@\n+fn c() {}\n";
-        let diffs = parse_diff(diff);
-        assert_eq!(
-            added_flags(&diffs),
-            vec!["a.rs:9 // SMELL: reads globals; the callers set them."]
-        );
-        assert_eq!(diffs[1].path, "c.rs");
-        assert!(!comments_only(&diffs));
     }
 
     #[test]

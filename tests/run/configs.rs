@@ -32,13 +32,7 @@ fn a_command_that_needs_the_default_writes_it_first_and_says_so() {
     assert_eq!(
         purposes,
         [
-            "purpose=code-clean-architecture",
-            "purpose=code-clean-audit",
-            "purpose=code-clean-commenting",
-            "purpose=code-clean-ergonomics",
-            "purpose=code-clean-prune",
-            "purpose=code-clean-small",
-            "purpose=code-clean-tests",
+            "purpose=code-clean-orchestration",
             "purpose=code-lead",
             "purpose=code-orchestration",
             "purpose=code-planning",
@@ -55,8 +49,8 @@ fn a_command_that_needs_the_default_writes_it_first_and_says_so() {
     );
     assert!(
         listed.contains(
-            "config=default purpose=code-clean-prune vendor=claude model=opus effort=medium \
-             skills=code-smells\n"
+            "config=default purpose=code-clean-orchestration vendor=claude model=sonnet \
+             effort=high skills=-\n"
         ),
         "{listed}"
     );
@@ -145,7 +139,7 @@ fn a_config_whose_effort_the_vendor_cannot_run_exactly_is_refused_by_the_runners
     );
 }
 
-/// An orchestration table whose every role is code-writing.
+/// An orchestration table written before the policy and the concerns.
 const ONE_ROLE_TABLE: &str = "\
 questions: { hard: Is it hard? }
 step_up: { when_any: [hard] }
@@ -155,7 +149,7 @@ clean: { small_below: 50, small: code-writing, lenses: [], lens_timeout_s: 60 }
 ";
 
 #[test]
-fn config_check_reports_a_table_that_names_a_missing_purpose_and_a_policy_naming_no_command() {
+fn config_check_reports_a_faulty_concern_and_a_policy_naming_no_command() {
     let fake = Fake::without_vendor();
     fake.install_super_skills();
     fake.write_config(
@@ -164,7 +158,8 @@ fn config_check_reports_a_table_that_names_a_missing_purpose_and_a_policy_naming
     );
     fake.write_config(
         "orchestration",
-        &ONE_ROLE_TABLE.replace("small: code-writing", "small: code-nothing"),
+        "loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }\n\
+         clean: { concerns: [{ title: Dead Code, description: Remove it. }] }\n",
     );
     fs::write(
         fake.work().join(".super-code/policy.md"),
@@ -176,7 +171,7 @@ fn config_check_reports_a_table_that_names_a_missing_purpose_and_a_policy_naming
 
     let errors = stderr_of(assert.get_output());
     assert!(
-        errors.contains("invalid config-orchestration.yaml: clean.small names `code-nothing`, which no config holds"),
+        errors.contains("invalid config-orchestration.yaml: clean.concerns has the title `Dead Code`; a title is lowercase words joined by hyphens"),
         "{errors}"
     );
     assert!(
@@ -223,7 +218,7 @@ fn config_check_reports_each_file_and_fails_when_one_is_invalid() {
     let errors = stderr_of(output);
     // The table is one written before the policy chose the pattern.
     assert!(
-        errors.contains("note: config-orchestration.yaml still has questions, step_up, roles, which policy.md now decides; they are ignored\n"),
+        errors.contains("note: config-orchestration.yaml still has questions, step_up, roles, clean.small_below, clean.small, clean.lenses, clean.lens_timeout_s, which policy.md and clean.concerns now decide; they are ignored\n"),
         "{errors}"
     );
     assert!(

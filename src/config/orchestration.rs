@@ -14,9 +14,22 @@ use super::{ConfigError, FOLDER, ensure_folder, file_name};
 pub const NAME: &str = "orchestration";
 /// The most skills one agent may be given when the table does not say.
 pub const SKILLS_MAX: usize = 3;
-/// The keys of tables written before the policy chose the pattern; they are
-/// read and ignored, so an old table does not break a job.
-pub const LEGACY_KEYS: [&str; 5] = ["questions", "patterns", "adds", "step_up", "roles"];
+/// The keys of tables written before the policy chose the pattern and the
+/// clean-up was given concerns; they are read and ignored, so an old table
+/// does not break a job.
+pub const LEGACY_KEYS: [&str; 11] = [
+    "questions",
+    "patterns",
+    "adds",
+    "step_up",
+    "roles",
+    "clean.small_below",
+    "clean.small",
+    "clean.lenses",
+    "clean.audit",
+    "clean.lens_timeout_s",
+    "clean.tests.breaks_max",
+];
 pub(super) const DEFAULT_TEXT: &str = include_str!("orchestration.yaml");
 
 #[derive(Deserialize, Debug, Clone)]
@@ -58,31 +71,56 @@ pub struct NewFilesRule {
     pub never: Vec<String>,
 }
 
-/// The names of the lenses super-code has a prompt for.
-pub const LENSES: [&str; 5] = ["prune", "ergonomics", "architecture", "tests", "commenting"];
-
-/// The clean-up after the validated commit.
+/// The clean-up after the validated commit, as the table writes it. A key
+/// left out takes the built-in table's value; the keys of the clean-up of
+/// lenses are read and ignored.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Clean {
-    pub small_below: u64,
-    pub small: String,
-    pub lenses: Vec<Lens>,
-    pub audit: Option<Audit>,
-    pub lens_timeout_s: u64,
-    /// Left out by tables written before the tests lens existed; those get
-    /// the built-in table's.
+    pub concerns: Option<Vec<Concern>>,
+    /// How long the clean-up orchestrator may take, in minutes.
+    pub minutes: Option<u64>,
+    /// The most agents it may start.
+    pub max_runs: Option<usize>,
     pub tests: Option<TestsRule>,
+    #[serde(default, rename = "small_below")]
+    legacy_small_below: Option<serde_yaml_ng::Value>,
+    #[serde(default, rename = "small")]
+    legacy_small: Option<serde_yaml_ng::Value>,
+    #[serde(default, rename = "lenses")]
+    legacy_lenses: Option<serde_yaml_ng::Value>,
+    #[serde(default, rename = "audit")]
+    legacy_audit: Option<serde_yaml_ng::Value>,
+    #[serde(default, rename = "lens_timeout_s")]
+    legacy_lens_timeout_s: Option<serde_yaml_ng::Value>,
 }
 
-/// How the tests lens is held to the coverage it found.
+/// One thing the clean-up must see to: a goal, not a method.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Concern {
+    pub title: String,
+    pub description: String,
+}
+
+/// The clean-up a job runs: the table's, each key it leaves out from the
+/// built-in table.
+#[derive(Debug, Clone)]
+pub struct Cleanup {
+    pub concerns: Vec<Concern>,
+    pub minutes: u64,
+    pub max_runs: usize,
+    pub coverage: Vec<CoverageRule>,
+}
+
+/// How a change that removes tests is held to the coverage it found.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct TestsRule {
     /// The first rule whose file is in the project measures its coverage.
     pub coverage: Vec<CoverageRule>,
-    /// The most breaks super-code runs after the lens, one suite run each.
-    pub breaks_max: usize,
+    #[serde(default, rename = "breaks_max")]
+    legacy_breaks_max: Option<serde_yaml_ng::Value>,
 }
 
 /// A coverage command, for a project that holds the file `when`. It writes
@@ -92,20 +130,6 @@ pub struct TestsRule {
 pub struct CoverageRule {
     pub when: String,
     pub run: String,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct Lens {
-    pub lens: String,
-    pub purpose: String,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct Audit {
-    pub purpose: String,
-    pub fix: String,
 }
 
 /// What a blocked must stops.
@@ -187,12 +211,20 @@ impl Table {
     /// The keys of an older table that are read and ignored.
     #[must_use]
     pub fn ignored_keys(&self) -> Vec<&'static str> {
+        let clean = self.clean.as_ref();
+        let tests = clean.and_then(|clean| clean.tests.as_ref());
         let present = [
             self.legacy_questions.is_some(),
             self.legacy_patterns.is_some(),
             self.legacy_adds.is_some(),
             self.legacy_step_up.is_some(),
             self.legacy_roles.is_some(),
+            clean.is_some_and(|clean| clean.legacy_small_below.is_some()),
+            clean.is_some_and(|clean| clean.legacy_small.is_some()),
+            clean.is_some_and(|clean| clean.legacy_lenses.is_some()),
+            clean.is_some_and(|clean| clean.legacy_audit.is_some()),
+            clean.is_some_and(|clean| clean.legacy_lens_timeout_s.is_some()),
+            tests.is_some_and(|tests| tests.legacy_breaks_max.is_some()),
         ];
         LEGACY_KEYS
             .into_iter()
@@ -207,12 +239,12 @@ impl Table {
         self.skills_max.unwrap_or(SKILLS_MAX)
     }
 
-    /// Every fault of the table: a purpose that `is_purpose` refuses, and
-    /// counts that cannot work.
+    /// Every fault of the table: limits that cannot work, and concerns that
+    /// cannot be named on a command line.
     #[must_use]
-    pub fn faults(&self, is_purpose: &dyn Fn(&str) -> bool) -> Vec<String> {
+    pub fn faults(&self) -> Vec<String> {
         let mut faults = Vec::new();
-        faults.extend(self.clean_faults(is_purpose));
+        faults.extend(self.clean_faults());
         let rounds = self.rounds;
         let ordered = 0 < rounds.step_up_after
             && rounds.step_up_after < rounds.block_after
@@ -223,28 +255,25 @@ impl Table {
         faults
     }
 
-    /// The clean-up of this table, or of the built-in one when it has none.
-    ///
-    /// # Errors
-    /// [`ConfigError::Parse`] of the built-in table, which a test rules out.
-    pub fn clean(&self) -> Result<Clean, ConfigError> {
-        let built_in = || {
-            Table::built_in()?.clean.ok_or_else(|| ConfigError::Parse {
-                path: PathBuf::from(file_name(NAME)),
-                source: serde::de::Error::custom("the built-in table has no clean-up"),
-            })
-        };
-        match &self.clean {
-            Some(clean) if clean.tests.is_some() => Ok(clean.clone()),
-            Some(clean) => Ok(Clean {
-                tests: built_in()?.tests,
-                ..clean.clone()
-            }),
-            None => built_in(),
+    /// The clean-up of this table, each key it leaves out from the built-in one.
+    #[must_use]
+    pub fn clean(&self) -> Cleanup {
+        let built_in = Table::built_in().ok().and_then(|table| table.clean);
+        let layers: Vec<&Clean> = self.clean.iter().chain(built_in.iter()).collect();
+        Cleanup {
+            concerns: layers
+                .iter()
+                .find_map(|clean| clean.concerns.clone())
+                .unwrap_or_default(),
+            minutes: layers.iter().find_map(|clean| clean.minutes).unwrap_or(60),
+            max_runs: layers.iter().find_map(|clean| clean.max_runs).unwrap_or(12),
+            coverage: layers
+                .iter()
+                .find_map(|clean| clean.tests.as_ref().map(|tests| tests.coverage.clone()))
+                .unwrap_or_default(),
         }
     }
 
-    /// The faults of the clean-up this table runs, its own or the built-in one.
     /// The patterns of new files never committed, of this table or the built-in one.
     #[must_use]
     pub fn never(&self) -> Vec<String> {
@@ -258,46 +287,30 @@ impl Table {
         }
     }
 
-    fn clean_faults(&self, is_purpose: &dyn Fn(&str) -> bool) -> Vec<String> {
-        let clean = match self.clean() {
-            Ok(clean) => clean,
-            Err(error) => return vec![error.to_string()],
-        };
-        let clean = &clean;
+    fn clean_faults(&self) -> Vec<String> {
+        let clean = self.clean();
         let mut faults = Vec::new();
-        let mut named = vec![("clean.small", &clean.small)];
-        for lens in &clean.lenses {
-            if !LENSES.contains(&lens.lens.as_str()) {
+        if clean.concerns.is_empty() {
+            faults.push("clean.concerns names no concern".to_owned());
+        }
+        for (at, concern) in clean.concerns.iter().enumerate() {
+            if !super::is_purpose_name(&concern.title) {
                 faults.push(format!(
-                    "clean.lenses names `{}`; a lens is one of {}",
-                    lens.lens,
-                    LENSES.join(", ")
+                    "clean.concerns has the title `{}`; a title is lowercase words joined by \
+                     hyphens, such as dead-code",
+                    concern.title
                 ));
             }
-            if clean
-                .lenses
+            if clean.concerns[..at]
                 .iter()
-                .filter(|other| other.lens == lens.lens)
-                .count()
-                > 1
+                .any(|other| other.title == concern.title)
             {
-                faults.push(format!("clean.lenses names `{}` twice", lens.lens));
-            }
-            named.push(("clean.lenses", &lens.purpose));
-        }
-        if let Some(audit) = &clean.audit {
-            named.push(("clean.audit", &audit.purpose));
-            named.push(("clean.audit.fix", &audit.fix));
-        }
-        for (place, purpose) in named {
-            if !is_purpose(purpose) {
-                faults.push(format!("{place} names `{purpose}`, which no config holds"));
+                faults.push(format!("clean.concerns names `{}` twice", concern.title));
             }
         }
-        if clean.lens_timeout_s == 0 {
-            faults.push("clean.lens_timeout_s must be more than 0".to_owned());
+        if clean.minutes == 0 || clean.max_runs == 0 {
+            faults.push("clean.minutes and clean.max_runs must be more than 0".to_owned());
         }
-        faults.dedup();
         faults
     }
 }
@@ -309,13 +322,28 @@ mod tests {
     #[test]
     fn the_built_in_table_has_no_fault() {
         let table = Table::built_in().expect("built in");
-        assert_eq!(table.faults(&|_| true), Vec::<String>::new());
+        assert_eq!(table.faults(), Vec::<String>::new());
         assert_eq!(table.rounds.on_block, OnBlock::Request);
         assert_eq!(table.confirm, Confirm::Nobody);
         assert!(table.ignored_keys().is_empty());
         assert!(table.never().contains(&"__pycache__/".to_owned()));
-        let clean = table.clean().expect("clean");
-        let lenses: Vec<&str> = clean.lenses.iter().map(|lens| lens.lens.as_str()).collect();
-        assert_eq!(lenses, LENSES);
+        let titles: Vec<String> = table
+            .clean()
+            .concerns
+            .into_iter()
+            .map(|c| c.title)
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "prune",
+                "ergonomics",
+                "architecture",
+                "tests",
+                "commenting",
+                "smells",
+                "review"
+            ]
+        );
     }
 }

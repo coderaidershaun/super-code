@@ -1,7 +1,6 @@
 //! Provides `super-code config`, the commands that list and check the purpose
 //! configs, to support their owner so that a wrong file is found before a run.
 
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -71,7 +70,7 @@ pub(super) fn prompt_notes_of(cwd: &Path) -> Result<PromptNotes, Error> {
 }
 
 /// The orchestration table of the project at `cwd`, written first when it is
-/// missing, and its faults against the purposes of every config.
+/// missing, and its faults.
 ///
 /// # Errors
 /// [`Error::Config`] when the file cannot be written, read or parsed.
@@ -85,18 +84,7 @@ pub(super) fn orchestration_of(cwd: &Path) -> Result<(Table, Vec<String>), Error
         );
     }
     let table = Table::load(cwd)?;
-    let configs = configs_of(cwd)?;
-    let mut purposes: Vec<String> = crate::config::built_in_purposes().into_keys().collect();
-    for name in configs.names()? {
-        // A config that cannot be read is reported by itself.
-        purposes.extend(
-            configs
-                .load(&name)
-                .into_iter()
-                .flat_map(BTreeMap::into_keys),
-        );
-    }
-    let faults = table.faults(&|purpose| purposes.iter().any(|known| known == purpose));
+    let faults = table.faults();
     Ok((table, faults))
 }
 
@@ -154,7 +142,7 @@ fn check(cwd: &Path, configs: &Configs) -> Result<(), Error> {
             if !ignored.is_empty() {
                 let _ = writeln!(
                     std::io::stderr(),
-                    "note: {table} still has {}, which policy.md now decides; they are ignored",
+                    "note: {table} still has {}, which policy.md and clean.concerns now decide; they are ignored",
                     ignored.join(", ")
                 );
             }

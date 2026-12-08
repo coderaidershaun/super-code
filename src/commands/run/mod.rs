@@ -3,6 +3,7 @@
 //! learns one command instead of each vendor's flags.
 
 mod child;
+mod limits;
 mod plan;
 pub(in crate::commands) mod prompt;
 mod pump;
@@ -171,7 +172,8 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
     // The fitting below never fails, so a halt must be met here, not in it.
     crate::halt::refuse_if_open(&store)?;
     let plan = plan::plan(cwd, &options, &store)?;
-    refuse_too_many_skills(cwd, options.skills.as_deref())?;
+    limits::refuse_too_many_skills(cwd, options.skills.as_deref())?;
+    limits::refuse_past_the_clean_up_cap(cwd, &store)?;
     if let Some(given) = &options.skills {
         // The caller's mistake, not the project's: a refusal, not a halt.
         skills::check_names(given)?;
@@ -279,7 +281,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         cwd: &plan.cwd,
         session: plan.session.as_deref(),
         answer_schema: execution.answer_schema,
-        no_subagents: plan.purpose == ORCHESTRATION,
+        no_subagents: [ORCHESTRATION, CLEAN_ORCHESTRATION].contains(&plan.purpose.as_str()),
     };
 
     let inexact = match plan.vendor.check(&request) {
@@ -398,26 +400,11 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
     }
 }
 
-/// The purpose whose runs have their vendor's own sub-agent tool turned off,
-/// so that every agent they start goes through `super-code run`.
+/// The purpose of a build's orchestrators. Its runs, and the clean-up
+/// orchestrator's, have their vendor's own sub-agent tool turned off, so that
+/// every agent they start goes through `super-code run`.
 pub(in crate::commands) const ORCHESTRATION: &str = "code-orchestration";
-
-/// Refuses more skills on `--skills` than the table allows one agent; a
-/// purpose's own skills are the owner's choice and are not counted.
-fn refuse_too_many_skills(cwd: &Path, skills: Option<&[String]>) -> Result<(), Error> {
-    let given = skills.map_or(0, <[String]>::len);
-    let table = crate::config::orchestration::Table::load(cwd)
-        .or_else(|_| crate::config::orchestration::Table::built_in())?;
-    let most = table.skills_max();
-    if given <= most {
-        return Ok(());
-    }
-    Err(Error::CheckRefused {
-        reason: format!(
-            "--skills names {given} skills; at most {most} (skills_max of config-orchestration.yaml)"
-        ),
-    })
-}
+pub(in crate::commands) use super::packets::clean::CLEAN_ORCHESTRATION;
 
 /// A packet whose must is blocked, or whose request was stopped, starts
 /// nothing; and a folder of a packet holds one writer at a time.

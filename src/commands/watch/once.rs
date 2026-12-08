@@ -55,7 +55,7 @@ pub fn lines(store: &Store) -> Result<String, Error> {
 
 /// The job, packet, pattern and its additions, checks passed and round of a run that works
 /// for a packet; the last three only for the packet's orchestrator. A run
-/// with a job and no packet, such as a decision or a lens, has its job.
+/// with a job and no packet, such as a decision or the clean-up, has its job.
 fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
     let job_only = || run.job.iter().map(|job| field("job", job)).collect();
     let Some(dir) = &run.packet else {
