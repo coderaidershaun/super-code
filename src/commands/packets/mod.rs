@@ -2,10 +2,12 @@
 //! its job, prompt and validation and start it, to support validation the person
 //! confirms once so that every orchestrator is held to what was confirmed.
 
+mod merge;
 mod new;
 mod ready;
 mod screen;
 mod start;
+mod verify;
 mod wait;
 
 use std::fs;
@@ -23,7 +25,12 @@ The lead runs these in order: new, then ready, which prints the confirmation scr
 after the person says yes, confirm with the hash the screen shows; then start, then wait.
 start prints one JSON line per packet, with its packet, run and tree. A must that
 cannot be met stops the whole request (loop.on_block in config-orchestration.yaml); wait
-then prints why, for the lead to tell the person.
+then prints why, for the lead to tell the person. Then merge, verify, and, only after the
+person says yes to the report, apply. clean removes the job's worktrees and branches.
+
+Each orchestrator works in its own worktree, beside the repository in <repo>-super-code/<N>/
+(SUPER_CODE_TREES moves it), on the branch super-code/<N>/o<k>, from a snapshot of the
+person's working tree that leaves their index and branch untouched.
 
 A packet is a folder .super-code/jobs/<N>/o<k>/ with job.md (the lead's prompt for that
 orchestrator), fitted.md (job.md fitted to the orchestrator's model) and validation.yaml (what
@@ -76,6 +83,19 @@ enum Action {
     },
     /// Stop every orchestrator of the job, at the person's word
     Stop { job: String },
+    /// Merge the branch of every finished orchestrator into one tree, from the base
+    Merge {
+        job: String,
+        /// Go on after the conflicts of the last merge were resolved
+        #[arg(long = "continue")]
+        resume: bool,
+    },
+    /// Run every command check again on the merged tree, and print the report for the person
+    Verify { job: String },
+    /// Apply the verified result to the person's working tree; only after the person says yes
+    Apply { job: String },
+    /// Remove the job's worktrees, branches and base
+    Clean { job: String },
     /// Print the confirmation screen, and each check's latest result
     Show {
         job: String,
@@ -147,6 +167,10 @@ pub fn run(cwd: &Path, options: &PacketsOptions) -> Result<(), Error> {
         ),
         Action::Wait { job, timeout } => wait::wait(&JobPlace::of(cwd, job)?, &store, *timeout),
         Action::Stop { job } => wait::stop(&JobPlace::of(cwd, job)?, &store),
+        Action::Merge { job, resume } => merge::merge(&JobPlace::of(cwd, job)?, &store, *resume),
+        Action::Verify { job } => verify::verify(&JobPlace::of(cwd, job)?, &store),
+        Action::Apply { job } => merge::apply(&JobPlace::of(cwd, job)?, &store),
+        Action::Clean { job } => merge::clean(&JobPlace::of(cwd, job)?, &store),
         Action::Show { job, all } => screen::show(&JobPlace::of(cwd, job)?, &store, *all),
     }
 }

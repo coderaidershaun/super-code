@@ -371,7 +371,8 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
 /// so that every agent they start goes through `super-code run`.
 pub(in crate::commands) const ORCHESTRATION: &str = "code-orchestration";
 
-/// A packet whose must is blocked, or whose request was stopped, starts nothing.
+/// A packet whose must is blocked, or whose request was stopped, starts
+/// nothing; and a folder of a packet holds one writer at a time.
 fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), Error> {
     let Some(dir) = &plan.packet else {
         return Ok(());
@@ -379,15 +380,34 @@ fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), Error> {
     let Some(packet) = store.packet_by_dir(dir)? else {
         return Ok(());
     };
-    if packet.status != "blocked" && packet.status != "stopped" {
+    if packet.status == "blocked" || packet.status == "stopped" {
+        return Err(Error::CheckRefused {
+            reason: format!(
+                "packet {} of job {} is {}; it starts nothing more",
+                packet.id, packet.job, packet.status
+            ),
+        });
+    }
+    // The orchestrator only reads its worktree; every other run there writes.
+    if plan.purpose == ORCHESTRATION || plan.session.is_some() {
         return Ok(());
     }
-    Err(Error::CheckRefused {
-        reason: format!(
-            "packet {} of job {} is {}; it starts nothing more",
-            packet.id, packet.job, packet.status
-        ),
-    })
+    store.close_abandoned_runs()?;
+    let cwd = plan.cwd.display().to_string();
+    let writer = store
+        .runs_of_packet(dir)?
+        .into_iter()
+        .find(|run| run.status == "running" && run.cwd == cwd && run.purpose != ORCHESTRATION);
+    match writer {
+        None => Ok(()),
+        Some(run) => Err(Error::CheckRefused {
+            reason: format!(
+                "run {} writes in {cwd} already; give each parallel writer its own worktree \
+                 with `super-code tree new`",
+                run.run
+            ),
+        }),
+    }
 }
 
 /// What the agent and every tool it starts are told: its own run, so a run it

@@ -1,0 +1,282 @@
+//! Provides the git steps of a job — the base snapshot, worktrees, commits and
+//! merges — to support orchestrators that work in their own copies so that no agent
+//! writes into the person's working tree, and the person's index and branch are
+//! never touched.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use super::scratch_path;
+
+/// A git step that failed for a reason other than a merge conflict.
+#[derive(thiserror::Error, Debug)]
+#[error("git {args} in {}: {reason}", dir.display())]
+pub struct GitError {
+    pub args: String,
+    pub dir: PathBuf,
+    pub reason: String,
+}
+
+/// The identity of the commits super-code makes for its own bookkeeping, so
+/// that they never depend on, or claim, the person's identity.
+const IDENTITY: [(&str, &str); 4] = [
+    ("GIT_AUTHOR_NAME", "super-code"),
+    ("GIT_AUTHOR_EMAIL", ""),
+    ("GIT_COMMITTER_NAME", "super-code"),
+    ("GIT_COMMITTER_EMAIL", ""),
+];
+
+fn command(dir: &Path, args: &[&str], index: Option<&Path>) -> Command {
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .current_dir(dir)
+        .envs(IDENTITY)
+        .stdin(Stdio::null());
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    command
+}
+
+fn output(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Output, GitError> {
+    command(dir, args, index)
+        .output()
+        .map_err(|error| GitError {
+            args: args.join(" "),
+            dir: dir.to_path_buf(),
+            reason: error.to_string(),
+        })
+}
+
+/// Runs git and returns its stdout, trimmed, or the error with its stderr.
+///
+/// # Errors
+/// [`GitError`] when git cannot start or exits with a failure.
+pub fn git(dir: &Path, args: &[&str]) -> Result<String, GitError> {
+    checked(dir, args, None)
+}
+
+fn checked(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String, GitError> {
+    let done = output(dir, args, index)?;
+    if done.status.success() {
+        return Ok(String::from_utf8_lossy(&done.stdout).trim().to_owned());
+    }
+    Err(GitError {
+        args: args.join(" "),
+        dir: dir.to_path_buf(),
+        reason: String::from_utf8_lossy(&done.stderr)
+            .trim()
+            .replace('\n', " "),
+    })
+}
+
+/// Runs git and returns its stdout as it is, for output such as a patch.
+///
+/// # Errors
+/// [`GitError`] when git cannot start or exits with a failure.
+pub fn git_raw(dir: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
+    let done = output(dir, args, None)?;
+    if done.status.success() {
+        return Ok(done.stdout);
+    }
+    Err(GitError {
+        args: args.join(" "),
+        dir: dir.to_path_buf(),
+        reason: String::from_utf8_lossy(&done.stderr)
+            .trim()
+            .replace('\n', " "),
+    })
+}
+
+/// True when `dir` is inside a git work tree.
+#[must_use]
+pub fn is_repository(dir: &Path) -> bool {
+    git(dir, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|answer| answer == "true")
+}
+
+/// A commit of everything in `dir` that git does not ignore, tracked or not,
+/// made through a temporary index so that the index of `dir` is untouched.
+/// Its parent is `HEAD`, when there is one.
+///
+/// # Errors
+/// [`GitError`].
+pub fn snapshot(dir: &Path, message: &str) -> Result<String, GitError> {
+    let index = scratch_path("index");
+    let tree = checked(dir, &["add", "-A"], Some(&index))
+        .and_then(|_| checked(dir, &["write-tree"], Some(&index)));
+    // A file left in the system's temporary folder harms nothing.
+    let _ = fs::remove_file(&index);
+    let tree = tree?;
+    match git(dir, &["rev-parse", "--verify", "-q", "HEAD"]) {
+        Ok(head) => git(dir, &["commit-tree", &tree, "-p", &head, "-m", message]),
+        Err(_) => git(dir, &["commit-tree", &tree, "-m", message]),
+    }
+}
+
+/// The top folder of the repository at `dir`.
+///
+/// # Errors
+/// [`GitError`].
+pub fn top(dir: &Path) -> Result<PathBuf, GitError> {
+    git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
+}
+
+/// The top folder of the main worktree of the repository at `dir`, also when
+/// `dir` is in one of its other worktrees.
+///
+/// # Errors
+/// [`GitError`].
+pub fn main_top(dir: &Path) -> Result<PathBuf, GitError> {
+    let common = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let common = PathBuf::from(common);
+    match common.parent() {
+        Some(parent) if common.ends_with(".git") => Ok(parent.to_path_buf()),
+        _ => top(dir),
+    }
+}
+
+/// The folder that holds the worktrees of a project: `SUPER_CODE_TREES`, or a
+/// folder beside the repository, so that no tool that walks up to find its
+/// project root takes a worktree for part of the person's project.
+#[must_use]
+pub fn trees_root(top: &Path) -> PathBuf {
+    if let Some(root) = std::env::var_os("SUPER_CODE_TREES").filter(|root| !root.is_empty()) {
+        return PathBuf::from(root);
+    }
+    let name = top.file_name().map_or_else(
+        || "project".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    top.parent()
+        .unwrap_or(top)
+        .join(format!("{name}-super-code"))
+}
+
+/// Makes the worktree `path` on a new branch `branch` at `commit`.
+///
+/// # Errors
+/// [`GitError`].
+pub fn add_worktree(repo: &Path, path: &Path, branch: &str, commit: &str) -> Result<(), GitError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| GitError {
+            args: "worktree add".to_owned(),
+            dir: parent.to_path_buf(),
+            reason: error.to_string(),
+        })?;
+    }
+    let path_text = path.display().to_string();
+    git(
+        repo,
+        &["worktree", "add", "-q", "-b", branch, &path_text, commit],
+    )
+    .map(|_| ())
+}
+
+/// Commits everything in the worktree `dir` on its branch, when anything changed.
+///
+/// # Errors
+/// [`GitError`].
+pub fn commit_all(dir: &Path, message: &str) -> Result<(), GitError> {
+    git(dir, &["add", "-A"])?;
+    if git(dir, &["diff", "--cached", "--quiet"]).is_ok() {
+        return Ok(());
+    }
+    git(dir, &["commit", "-q", "--no-verify", "-m", message]).map(|_| ())
+}
+
+/// How a merge ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Merged {
+    Clean,
+    /// The files with conflict markers, left for a person or agent to resolve.
+    Conflict(Vec<String>),
+}
+
+/// Merges `branch` into the worktree `dir`.
+///
+/// # Errors
+/// [`GitError`] for a failure other than a conflict.
+pub fn merge(dir: &Path, branch: &str, message: &str) -> Result<Merged, GitError> {
+    let args = [
+        "merge",
+        "--no-ff",
+        "--no-verify",
+        "-q",
+        "-m",
+        message,
+        branch,
+    ];
+    let done = output(dir, &args, None)?;
+    if done.status.success() {
+        return Ok(Merged::Clean);
+    }
+    let conflicted = git(dir, &["diff", "--name-only", "--diff-filter=U"])?;
+    let files: Vec<String> = conflicted.lines().map(str::to_owned).collect();
+    if files.is_empty() {
+        return Err(GitError {
+            args: args.join(" "),
+            dir: dir.to_path_buf(),
+            reason: String::from_utf8_lossy(&done.stderr)
+                .trim()
+                .replace('\n', " "),
+        });
+    }
+    Ok(Merged::Conflict(files))
+}
+
+/// True when `branch` is already part of `HEAD` in `dir`.
+#[must_use]
+pub fn is_merged(dir: &Path, branch: &str) -> bool {
+    git(dir, &["merge-base", "--is-ancestor", branch, "HEAD"]).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repository() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        git(dir.path(), &["init", "-q"]).expect("init");
+        fs::write(dir.path().join("a.txt"), "a\n").expect("write");
+        git(dir.path(), &["add", "-A"]).expect("add");
+        git(dir.path(), &["commit", "-q", "-m", "base"]).expect("commit");
+        dir
+    }
+
+    #[test]
+    fn a_snapshot_holds_untracked_work_and_leaves_the_index_alone() {
+        let repo = repository();
+        fs::write(repo.path().join("new.txt"), "new\n").expect("write");
+
+        let commit = snapshot(repo.path(), "base").expect("snapshot");
+
+        let files = git(repo.path(), &["ls-tree", "--name-only", &commit]).expect("ls-tree");
+        assert_eq!(files, "a.txt\nnew.txt");
+        let status = git(repo.path(), &["status", "--porcelain"]).expect("status");
+        assert_eq!(status, "?? new.txt");
+    }
+
+    #[test]
+    fn a_conflict_names_its_files() {
+        let repo = repository();
+        let base = snapshot(repo.path(), "base").expect("snapshot");
+        let one = repo.path().join("one");
+        let two = repo.path().join("two");
+        add_worktree(repo.path(), &one, "one", &base).expect("one");
+        add_worktree(repo.path(), &two, "two", &base).expect("two");
+        fs::write(one.join("a.txt"), "one\n").expect("write");
+        fs::write(two.join("a.txt"), "two\n").expect("write");
+        commit_all(&one, "one").expect("commit");
+        commit_all(&two, "two").expect("commit");
+
+        assert_eq!(
+            merge(&one, "two", "merge").expect("merge"),
+            Merged::Conflict(vec!["a.txt".to_owned()])
+        );
+    }
+}

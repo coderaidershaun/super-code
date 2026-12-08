@@ -20,5 +20,6 @@ pub mod show;
 pub mod start;
 mod stdout;
 mod store_options;
+pub mod tree;
 pub mod vendors;
 pub mod watch;

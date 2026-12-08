@@ -19,7 +19,7 @@ use super::screen::job_hash;
 use super::{JobPlace, job_error, packets_of};
 use crate::error::Error;
 use crate::halt;
-use crate::packets::{BRIEF_FILE, FITTED_FILE, VALIDATION_FILE, file_hash};
+use crate::packets::{BRIEF_FILE, FITTED_FILE, VALIDATION_FILE, file_hash, git};
 use crate::store::{JobField, PacketField, PacketRecord, Store};
 
 /// The prompt each orchestrator is started with, kept in its packet.
@@ -125,14 +125,7 @@ fn refuse_unless_startable(
             "its files changed since the confirmation; run `super-code packets ready` and confirm again",
         ));
     }
-    let in_git = Command::new("git")
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(&place.project)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !in_git {
+    if !git::is_repository(&place.project) {
         let message = format!("{} is not a git repository", place.project.display());
         return Err(halt::raise(store, "no-git", &message));
     }
@@ -146,11 +139,34 @@ pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(),
     let packets = packets_of(place, store)?;
     refuse_unless_startable(place, store, &packets)?;
     checked_table(&place.project, store)?;
+    // Its .gitignore keeps the job folders and the store out of the base.
+    let folder = place.project.join(crate::config::FOLDER);
+    crate::config::ensure_folder(&folder).map_err(|source| Error::Io {
+        path: folder,
+        source,
+    })?;
+    let worktree_failed =
+        |error: git::GitError| halt::raise(store, "worktree-failed", &error.to_string());
+    let top = git::top(&place.project).map_err(worktree_failed)?;
+    let message = format!("super-code: the base of job {}", place.job);
+    let base = git::snapshot(&top, &message).map_err(worktree_failed)?;
+    let base_ref = format!("refs/super-code/{}/base", place.job);
+    git::git(&top, &["update-ref", &base_ref, &base]).map_err(worktree_failed)?;
+    store.set_job(&place.job, JobField::Base, &base)?;
     store.set_job(&place.job, JobField::Status, &"running")?;
+    let inside = place
+        .project
+        .strip_prefix(&top)
+        .unwrap_or(Path::new(""))
+        .to_path_buf();
     let mut lines = String::new();
     for packet in &packets {
-        let tree = place.project.clone();
-        let run = start_one(place, store, packet, &tree, config)?;
+        let worktree = git::trees_root(&top).join(&place.job).join(&packet.id);
+        let branch = format!("super-code/{}/{}", place.job, packet.id);
+        git::add_worktree(&top, &worktree, &branch, &base).map_err(worktree_failed)?;
+        store.set_packet(&packet.job, &packet.id, PacketField::Branch, &branch)?;
+        let tree = worktree.join(&inside);
+        let run = start_one(place, store, packet, &tree, config, &base)?;
         let tree_text = tree.display().to_string();
         store.set_packet(&packet.job, &packet.id, PacketField::Tree, &tree_text)?;
         store.set_packet(&packet.job, &packet.id, PacketField::RunId, &run)?;
@@ -169,6 +185,7 @@ fn start_one(
     packet: &PacketRecord,
     tree: &Path,
     config: &str,
+    base: &str,
 ) -> Result<i64, Error> {
     let dir = PathBuf::from(&packet.dir);
     let io = |path: &Path| {
@@ -206,6 +223,7 @@ fn start_one(
         .env("SUPER_CODE_JOB", &packet.job)
         .env("SUPER_CODE_PACKET", &packet.dir)
         .env("SUPER_CODE_STORE", &store_folder)
+        .env("SUPER_CODE_BASE", base)
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(errors)

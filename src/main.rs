@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 
 use super_code::commands::{
     check, codebase, config, decision, follow, halt, install, orchestrators, packets, prompt, run,
-    runs, show, start, vendors, watch,
+    runs, show, start, tree, vendors, watch,
 };
 use super_code::error::{Error, HALT_EXIT};
 
@@ -44,6 +44,7 @@ enum Command {
     Halt(halt::HaltOptions),
     Packets(packets::PacketsOptions),
     Check(check::CheckOptions),
+    Tree(tree::TreeOptions),
 }
 
 fn main() -> ExitCode {
@@ -67,6 +68,7 @@ fn main() -> ExitCode {
         Command::Halt(options) => finish(halt::run(&cwd, &options)),
         Command::Packets(options) => finish(packets::run(&cwd, &options)),
         Command::Check(options) => finish(check::run(&cwd, &options)),
+        Command::Tree(options) => finish(tree::run(&cwd, &options)),
     }
 }
 

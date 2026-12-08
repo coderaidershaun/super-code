@@ -2,6 +2,7 @@
 //! as files in the job folder, to support starting orchestrators deterministically so
 //! that every orchestrator is held to what the person confirmed.
 
+pub mod git;
 pub mod runner;
 pub mod validation;
 

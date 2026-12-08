@@ -133,6 +133,16 @@ Each orchestrator works in a loop: start a worker, run the checks, give the fail
 - Orchestrators are told to start other agents only with `super-code run`. Only Claude Code can be made to hold to it: its orchestrators run with `--disallowedTools Agent,Task`, and a real run showed the tool gone. Codex and Antigravity have no switch that works: Codex keeps its collaboration tools with `features.multi_agent` and `multi_agent_v2` off, and Antigravity has no option for it. On those vendors it rests on the instruction.
 - Every `check` command ends with a meter: time, runs, tokens, cost and round so far.
 
+### 12. Each orchestrator works in its own copy of your folder
+
+No agent writes into your working tree.
+
+- `packets start` takes a snapshot of your working tree, uncommitted and untracked files included, as a commit kept by the ref `refs/super-code/<N>/base`. It uses a temporary index, so your index and branch are untouched.
+- Each orchestrator gets a git worktree from that snapshot, beside your repository in `<repo>-super-code/<N>/o<k>` on the branch `super-code/<N>/o<k>`. They sit outside the repository so that tools which look upward for a project root do not take them for part of yours. `SUPER_CODE_TREES` moves them.
+- A writer that works in parallel with another gets its own worktree (`super-code tree new`, then `tree merge`). `super-code run` refuses a second writer in one worktree of a packet.
+- At the end, `packets merge` merges every finished orchestrator's branch into one tree, and `packets verify` runs every command check again on it. The report says which checks super-code ran and which rest on the orchestrator's word.
+- Nothing reaches your working tree until you say yes to that report and the lead runs `packets apply`. `packets clean` removes the job's worktrees and branches; nothing is removed on its own.
+
 ### Skills
 
 A skill is a folder of Markdown rules, such as `code-tdd`. Skills come from [super-skills](https://github.com/coderaidershaun/super-skills). A config lists the skills for each purpose by name. When a run starts, `super-code` fetches those skills and tells the agent where to read them. This works the same way for every vendor.
@@ -172,9 +182,11 @@ super-code halt show [--all] | raise <CODE> "<message>" | clear [CODE]
 super-code packets new <N> | ready <N> | show <N> [--all]   # the lead: packets of job N
 super-code packets confirm <N> --hash <h> --said "<the person's reply>"
 super-code packets start <N> | wait <N> [--timeout S] | stop <N>
+super-code packets merge <N> [--continue] | verify <N> | apply <N> | clean <N>
 super-code check list | run [ID...] | done                  # the orchestrator: its packet's checks
 super-code check pass <ID> --evidence "<where, and what>"
 super-code check fail <N-ID> --reason "<why>" | block <M-ID> --reason "<why>"
+super-code tree new [--label L] | merge <PATH>              # the orchestrator: a worktree per writer
 ```
 
 **Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default, and `none` for the purpose `freehand`. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run; `--raw` adds the vendor's own lines to the stream. `--allow-inexact` runs a model and effort that would be refused, and records why.
@@ -198,6 +210,8 @@ super-code check fail <N-ID> --reason "<why>" | block <M-ID> --reason "<why>"
 **Check.** The packet comes from `SUPER_CODE_PACKET` or `--packet DIR`. `check run` runs the checks that have a command, in the tree under test, with `sh -c`, and prints `M2 fail: exit 101 (expected 0)` and the last 30 lines of output for each failure. `check pass` refuses a check that has a command, and evidence that names no place. `check fail` takes only a negotiable, `check block` only a must. `check done` runs every command again and accepts the job only when every must passes and every negotiable has a result.
 
 **Start and wait.** `packets start <N>` refuses while a halt is open, before the person's confirmation, or when a file changed since it. It starts one detached `super-code run --purpose code-orchestration` per packet, with the fitted job and the fixed text of the loop as its prompt (`prompt.md` in the packet), and prints one JSON line per packet: `{"packet":"o1","run":7,"tree":"..."}`. `packets wait <N>` returns when every orchestrator has ended or the request stopped; an orchestrator that ended without `check done` is `unfinished`, or `failed` if its run failed.
+
+**Merge, verify, apply.** `packets merge <N>` makes the worktree `<N>/merged` from the base and merges each finished orchestrator's branch in order. On a conflict it prints the files and exits 1; resolve them in that tree and run `packets merge <N> --continue`. `packets verify <N>` runs every command check on the merged tree and prints the report; a must that fails there is listed first and the exit status is 1. `packets apply <N>` applies the difference between the base and the merged tree to your working tree, only if it applies cleanly, and only after `verify` passed; otherwise it names the branch to merge by hand.
 
 **Decision.** The text comes from `--prompt` or stdin, the schema from `--format` or `--format-file FILE`.
 
