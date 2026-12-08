@@ -81,14 +81,13 @@ pub(super) fn decide_packets(
     packets: &[PacketRecord],
 ) -> Result<(), Error> {
     let table = checked_table(&place.project, store)?;
-    let table_text =
-        fs::read_to_string(crate::config::orchestration::path(&place.project)).unwrap_or_default();
+    let table_text = table_text(&place.project);
     let configs = configs_of(&place.project)?;
     for packet in packets {
         let dir = Path::new(&packet.dir);
         let job = fs::read_to_string(dir.join(JOB_FILE)).unwrap_or_default();
         let validation = fs::read_to_string(dir.join(VALIDATION_FILE)).unwrap_or_default();
-        let input = sha256(format!("{job}\0{validation}\0{table_text}\0{config}").as_bytes());
+        let input = input_of(packet, &table_text, config);
         if let Some(decision) = &packet.decision
             && decision["input"].as_str() == Some(input.as_str())
         {
@@ -147,6 +146,50 @@ pub(super) fn decide_packets(
         )?;
     }
     Ok(())
+}
+
+fn table_text(project: &Path) -> String {
+    fs::read_to_string(crate::config::orchestration::path(project)).unwrap_or_default()
+}
+
+/// The hash of everything a packet's decision was made from.
+fn input_of(packet: &PacketRecord, table_text: &str, config: &str) -> String {
+    let dir = Path::new(&packet.dir);
+    let job = fs::read_to_string(dir.join(JOB_FILE)).unwrap_or_default();
+    let validation = fs::read_to_string(dir.join(VALIDATION_FILE)).unwrap_or_default();
+    sha256(format!("{job}\0{validation}\0{table_text}\0{config}").as_bytes())
+}
+
+/// The packets whose decision no longer matches the job, the checks, the
+/// table or the models of `config` now: `packets ready` must run again.
+///
+/// # Errors
+/// The errors of the configs.
+pub(super) fn stale(
+    project: &Path,
+    config: &str,
+    packets: &[PacketRecord],
+) -> Result<Vec<String>, Error> {
+    let table_text = table_text(project);
+    let configs = configs_of(project)?;
+    let mut stale = Vec::new();
+    for packet in packets {
+        let current = match (
+            &packet.decision,
+            packet.decision.as_ref().and_then(choice_of),
+        ) {
+            (Some(decision), Some(choice)) => {
+                decision["input"].as_str() == Some(input_of(packet, &table_text, config).as_str())
+                    && agents_of(&configs, config, &choice)
+                        .is_ok_and(|agents| decision["agents"] == agents)
+            }
+            _ => false,
+        };
+        if !current {
+            stale.push(packet.id.clone());
+        }
+    }
+    Ok(stale)
 }
 
 /// `vendor/model/effort` of every purpose of a choice, as the config gives it now.

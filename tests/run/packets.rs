@@ -1,6 +1,7 @@
 //! Tests the packets of a job: `packets new` makes one folder per orchestrator,
 //! `packets ready` refuses every broken rule and prints the screen with its hash,
-//! and `packets confirm` holds the person's yes to exactly those files.
+//! the build starts with no approval unless the table asks the person, and then
+//! `packets confirm` holds the person's yes to exactly those files.
 
 use std::fs;
 
@@ -85,28 +86,37 @@ pub fn written(validation: &str) -> Fake {
     fake
 }
 
-/// The hash on the screen of `packets ready`.
+/// The hash on the screen of `packets ready`: on its start line, or on its
+/// confirm line when the table asks the person.
 pub fn hash_of(screen: &str) -> String {
     let line = screen
         .lines()
-        .find(|line| line.starts_with("To confirm:"))
-        .expect("a confirm line");
+        .find(|line| line.starts_with("To start:") || line.starts_with("To confirm:"))
+        .expect("a start or confirm line");
     line.rsplit(' ').next().expect("a hash").to_owned()
 }
 
-/// The project with both packets written, made ready and confirmed.
+/// Sets who approves the build in the project's orchestration table.
+pub fn set_confirm(fake: &Fake, who: &str) {
+    // Any command that reads the table writes it when it is missing.
+    fake.super_code(&["config", "check"])
+        .output()
+        .expect("config check");
+    let path = fake.project_file(".super-code/config-orchestration.yaml");
+    let table = fs::read_to_string(&path).expect("table");
+    assert!(table.contains("confirm: none"), "{table}");
+    fs::write(
+        &path,
+        table.replace("confirm: none", &format!("confirm: {who}")),
+    )
+    .expect("edit");
+}
+
+/// The project with both packets written and made ready: with no approval
+/// asked, what `ready` showed is what `start` starts.
 pub fn confirmed(validation: &str) -> Fake {
     let fake = written(validation);
-    let screen = fake.stdout_of(&["packets", "ready", "1"]);
-    fake.stdout_of(&[
-        "packets",
-        "confirm",
-        "1",
-        "--hash",
-        &hash_of(&screen),
-        "--said",
-        "Build it",
-    ]);
+    fake.stdout_of(&["packets", "ready", "1"]);
     fake
 }
 
@@ -181,8 +191,52 @@ fn ready_fits_each_job_and_prints_the_screen_with_a_stable_hash() {
 }
 
 #[test]
+fn ready_with_no_approval_ends_with_the_config_to_check_and_the_start_of_the_build() {
+    let fake = written(VALIDATION);
+
+    let screen = fake.stdout_of(&["packets", "ready", "1"]);
+
+    let config = screen
+        .lines()
+        .find_map(|line| line.strip_prefix("   Config file: "))
+        .expect("the config is named");
+    let hash = hash_of(&screen);
+    let end = format!(
+        "A must that cannot be met stops the whole request.\n\
+         Check the models.\n   \
+         Config file: {config}\n   \
+         It was there before this job began.\n   \
+         Check the vendor, model and effort it gives each role above; if one is wrong, stop the build and edit the file.\n\
+         The build starts now; no approval is asked (confirm: none in config-orchestration.yaml).\n   \
+         Watch it: super-code watch\n   \
+         Stop it: super-code packets stop 1\n\
+         To start: super-code packets start 1   # hash {hash}\n"
+    );
+    assert!(screen.ends_with(&end), "{screen}");
+    assert!(!screen.contains("Choose one"), "{screen}");
+}
+
+#[test]
+fn a_table_written_before_the_setting_asks_no_one() {
+    let fake = written(VALIDATION);
+    set_confirm(&fake, "none");
+    let path = fake.project_file(".super-code/config-orchestration.yaml");
+    let table = fs::read_to_string(&path).expect("table");
+    fs::write(&path, table.replace("confirm: none\n", "")).expect("old table");
+
+    let screen = fake.stdout_of(&["packets", "ready", "1"]);
+
+    assert!(
+        screen.contains("\nTo start: super-code packets start 1   # hash "),
+        "{screen}"
+    );
+    assert!(!screen.contains("To confirm:"), "{screen}");
+}
+
+#[test]
 fn ready_ends_with_the_config_to_check_and_the_choice_whose_first_option_builds() {
     let fake = written(VALIDATION);
+    set_confirm(&fake, "person");
 
     let screen = fake.stdout_of(&["packets", "ready", "1"]);
 
@@ -221,6 +275,7 @@ fn ready_ends_with_the_config_to_check_and_the_choice_whose_first_option_builds(
 #[test]
 fn confirm_takes_only_the_build_option_and_tells_the_lead_what_another_means() {
     let fake = written(VALIDATION);
+    set_confirm(&fake, "person");
     let hash = hash_of(&fake.stdout_of(&["packets", "ready", "1"]));
     let confirm = |said: &str| {
         let args = ["packets", "confirm", "1", "--hash", &hash, "--said", said];
@@ -291,6 +346,7 @@ fn ready_after_the_models_change_shows_the_new_models_and_a_new_hash() {
 #[test]
 fn confirm_refuses_a_hash_of_files_that_changed_since() {
     let fake = written(VALIDATION);
+    set_confirm(&fake, "person");
     let screen = fake.stdout_of(&["packets", "ready", "1"]);
     let validation = fake.project_file(".super-code/jobs/1/o2/validation.yaml");
     fs::write(&validation, VALIDATION.replace("hello", "hullo")).expect("edit");

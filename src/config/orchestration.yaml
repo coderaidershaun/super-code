@@ -45,6 +45,13 @@ roles:
 #   it stops only its own.
 loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }
 
+# Who approves the build once `super-code packets ready` has shown its screen.
+# none: no one; the screen is shown as the build starts, and `super-code packets stop <N>`
+#   stops it. A table written before this key existed behaves as none.
+# person: the screen ends with a choice, and nothing starts until the person picks
+#   "Build it" and the lead runs `super-code packets confirm`.
+confirm: none
+
 # The clean-up of a job, which super-code runs after the validated commit. Each lens is one
 # freehand agent of its purpose, run in this order on the job's branch. A lens may change
 # only the files the job changed, and its work is kept only when every must still passes.

@@ -1,6 +1,6 @@
-//! Provides the end of the confirmation screen, the config file it names and the
-//! choice the person makes, to support a yes given with one keystroke so that the
-//! build starts only on the option that starts it, with models the person has seen.
+//! Provides the end of the screen of `packets ready`: the config file it names, and
+//! either the start of the build or the choice the person makes, to support a build
+//! that starts without a yes, or on one keystroke where the table asks for one.
 
 use std::fs;
 use std::path::Path;
@@ -74,8 +74,14 @@ fn origin(place: &JobPlace, path: &Path, written_now: bool, it: &str) -> String 
 }
 
 /// The lines that name the config in use and ask the person to check it.
-/// `written_now` is whether this command wrote the default config.
-pub(super) fn config_lines(place: &JobPlace, config: &str, written_now: bool) -> Vec<String> {
+/// `written_now` is whether this command wrote the default config; `asked`,
+/// whether the person approves the build after reading them.
+pub(super) fn config_lines(
+    place: &JobPlace,
+    config: &str,
+    written_now: bool,
+    asked: bool,
+) -> Vec<String> {
     let configs = Configs::of(&place.project);
     let default = configs.path(DEFAULT_NAME);
     let (files, it) = match config == DEFAULT_NAME {
@@ -89,12 +95,34 @@ pub(super) fn config_lines(place: &JobPlace, config: &str, written_now: bool) ->
             "the default config",
         ),
     };
+    let (head, check) = match asked {
+        true => (
+            "Before you build, check the models.",
+            "Check that you are happy with the vendor, model and effort it gives each role above.",
+        ),
+        false => (
+            "Check the models.",
+            "Check the vendor, model and effort it gives each role above; if one is wrong, stop \
+             the build and edit the file.",
+        ),
+    };
     vec![
-        "Before you build, check the models.".to_owned(),
+        head.to_owned(),
         format!("   {files}"),
         format!("   {}", origin(place, &default, written_now, it)),
-        "   Check that you are happy with the vendor, model and effort it gives each role above."
+        format!("   {check}"),
+    ]
+}
+
+/// The end of a screen when no one approves the build: it starts now, how to
+/// watch it and stop it, then the line that starts it.
+pub(super) fn start_lines(job: &str, short_hash: &str) -> Vec<String> {
+    vec![
+        "The build starts now; no approval is asked (confirm: none in config-orchestration.yaml)."
             .to_owned(),
+        "   Watch it: super-code watch".to_owned(),
+        format!("   Stop it: super-code packets stop {job}"),
+        format!("To start: super-code packets start {job}   # hash {short_hash}"),
     ]
 }
 

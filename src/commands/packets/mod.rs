@@ -1,6 +1,6 @@
 //! Provides `super-code packets`, the lead's commands that give each orchestrator
-//! its job, prompt and validation and start it, to support validation the person
-//! confirms once so that every orchestrator is held to what was confirmed.
+//! its job, prompt and validation and start it, to support validation shown to the
+//! person once so that every orchestrator is held to what the screen showed.
 
 pub(super) mod choice;
 pub mod clean;
@@ -24,9 +24,11 @@ use crate::store::Store;
 /// Give each orchestrator of a job its packet — job, fitted prompt and validation — and start it.
 #[derive(clap::Args)]
 #[command(after_help = "\
-The lead runs these in order: new, then ready, which prints the confirmation screen and the
-choice it ends with; then, when the person chooses `Build it`, confirm with the hash the
-screen shows; then start, then wait.
+The lead runs these in order: new, then ready, which checks the packets, decides each
+pattern and its models, and prints the screen the person reads; then start, then wait.
+With `confirm: person` in config-orchestration.yaml the screen ends with a choice instead,
+and start runs only after confirm, given the hash the screen shows, when the person
+chooses `Build it`. Either way start refuses files, decisions or models changed since ready.
 start prints one JSON line per packet, with its packet, run and tree. A must that
 cannot be met stops the whole request (loop.on_block in config-orchestration.yaml); wait
 then prints why, for the lead to tell the person. Then merge, then verify, which commits
@@ -56,14 +58,14 @@ enum Action {
         /// The job number, the name of its folder under .super-code/jobs/
         job: String,
     },
-    /// Check every packet, fit its prompt, and print the confirmation screen
+    /// Check every packet, fit its prompt, decide its pattern, and print the screen
     Ready {
         job: String,
         /// The config to read the purposes from [default: default]
         #[arg(long, value_name = "NAME")]
         config: Option<String>,
     },
-    /// Record the person's yes to the screen whose hash is given
+    /// Record the person's yes to the screen whose hash is given (with `confirm: person`)
     Confirm {
         job: String,
         /// The hash the confirmation screen printed
@@ -73,7 +75,7 @@ enum Action {
         #[arg(long)]
         said: String,
     },
-    /// Start one orchestrator for each packet of a confirmed job, each as a detached run
+    /// Start one orchestrator for each packet of a job made ready, each as a detached run
     Start {
         job: String,
         /// The config to read the purposes from [default: default]
@@ -107,7 +109,7 @@ enum Action {
     Apply { job: String },
     /// Remove the job's worktrees, local branches and base
     Remove { job: String },
-    /// Print the confirmation screen, and each check's latest result
+    /// Print the screen of `ready`, and each check's latest result
     Show {
         job: String,
         /// Also print the negotiables
