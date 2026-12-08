@@ -158,15 +158,15 @@ Sometimes an agent needs a small decision, not a piece of work: which of three o
 Different models read a prompt in different ways. A prompt that suits one model can make another do worse.
 
 - `.super-code/config-prompt.yaml` holds short prompt-writing notes for each vendor, model and effort level: yes/no checks, a guide for the improver, and fixed texts. The lookup is fixed: the same vendor, model and effort always give the same notes. An effort's notes add to its model's, and a model's to its vendor's, so a model the file does not name still gets its vendor's notes. `super-code` writes the file when it is missing and never overwrites it.
-- When you type `/super-code <prompt>`, your prompt is checked before the orchestrator works on it. The `system-1` model reads the checks and your prompt and names the checks your prompt fails. If one of them is major, the answer is yes: the prompt needs improving. The yes or no is shown and recorded.
-- Then an improver agent rewrites it and the orchestrator receives the improved prompt. Otherwise your prompt goes through unchanged.
+- When you type `/super-code <prompt>`, your prompt is checked before the lead works on it. The `system-1` model reads the checks and your prompt and names the checks your prompt fails. If one of them is major, the answer is yes: the prompt needs improving. The yes or no is shown and recorded.
+- Then an improver agent rewrites it and the lead receives the improved prompt. Otherwise your prompt goes through unchanged.
 - The improver makes the goal, the evidence of done, the scope and the limits clear. It never changes your facts and never adds requirements: a rewrite that drops or adds a path, a command or a number is thrown away, and your prompt goes through as you wrote it.
 - A vendor the file has no entry for gets only the checks that apply to every model, and nothing appended. A check that fails leaves your prompt unchanged, and says so.
 - A sub-agent started with `super-code run` gets only the fixed texts that the notes name for its model, with no model call. `--fit-prompt improve` checks and rewrites its prompt as well.
 
-### 6. The orchestrator asks until the work is clear
+### 6. The lead asks until the work is clear
 
-The agent that receives your prompt is always an orchestrator. Before any work is planned, it must understand exactly what is wanted.
+The agent that receives your prompt is the lead. Before any work is planned, it must understand exactly what is wanted.
 
 - It asks you questions, one decision at a time, until you both agree on the work or you say stop.
 - You answer by picking an option, never by typing a sentence. The lead comes to you only for these questions and, later, for a stopped request (a must that cannot be met); each is a choice. The recommended option comes first and is marked, and one option is always your own words, for when none fits. Claude Code shows its question tool (AskUserQuestion), Antigravity its `ask_question` and Codex its `request_user_input` where the session offers it; a session without one ends its message with a short numbered list that one digit answers.
@@ -346,11 +346,11 @@ super-code halt show [--all] | raise <CODE> "<message>"
 
 | Vendor | File | Typed as | What happens before the model reads it |
 | --- | --- | --- | --- |
-| Claude Code | `.claude/commands/super-code.md` | `/super-code <request>` | The file runs `super-code start` itself, so the orchestrator receives the fitted request. |
+| Claude Code | `.claude/commands/super-code.md` | `/super-code <request>` | The file runs `super-code start` itself, so the lead receives the fitted request. |
 | Codex | `.agents/skills/super-code/SKILL.md` | `$super-code <request>` | Nothing: the skill tells the agent to run `super-code start` first and work from its output. |
 | Antigravity | the same file as Codex | `/super-code <request>` | As for Codex. |
 
-**Start.** `super-code start` takes the request as an argument or on stdin. The orchestrator's vendor is `--vendor`, else the vendor whose session runs the command. Its model and effort are `--model` and `--effort`, else what the session tells (Claude Code: the effort), else the `code-orchestration` entry of the config when that names the same vendor. It fits the request (rule 5), makes the job folder `.super-code/jobs/<N>/` with `prompt.md` (and `improved.md` when it was rewritten), fetches the skills of `code-orchestration`, and prints the skills note, the job folder and the task. Notes go to stderr; a check, improver or skill that fails is reported there and does not stop the job.
+**Start.** `super-code start` takes the request as an argument or on stdin. The lead's vendor is `--vendor`, else the vendor whose session runs the command. Its model and effort are `--model` and `--effort`, else what the session tells (Claude Code: the effort), else the `code-lead` entry of the config when that names the same vendor. It fits the request (rule 5), makes the job folder `.super-code/jobs/<N>/` with `prompt.md` (and `improved.md` when it was rewritten), fetches the skills of `code-lead`, and prints the skills note, the job folder and the task. Notes go to stderr; a check, improver or skill that fails is reported there and does not stop the job.
 
 **Orchestrators.** `super-code orchestrators` reads the brief from `--brief-file`, an argument or stdin, and prints one line for each orchestrator, `label=<label>`, and nothing else. A label is one line of at most 40 characters, and no two are the same.
 
