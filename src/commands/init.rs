@@ -15,11 +15,10 @@ use crate::packets::git::git_in;
 /// Make this project ready: write the configs and the `/super-code` command, then check them.
 #[derive(clap::Args)]
 #[command(after_help = "\
-Does what these three commands do, in this order:
-  super-code config init   the default config, the prompt notes and the orchestration table,
-                           in .super-code/; a file that is there is left as it is
-  super-code install       the /super-code command for each vendor's interactive session
-  super-code config check  every config: its keys, purposes, vendors, efforts and skill names
+In this order: writes the default config, the prompt notes and the orchestration table in
+.super-code/, leaving a file that is there as it is; writes the /super-code command for each
+vendor's interactive session (--vendor, --force); then checks every config as
+`super-code config check` does: its keys, purposes, vendors, efforts and skill names.
 
 It is safe to run again. stdout: one line for each file, wrote, unchanged or replaced, then
 one line for each config checked, then, after a blank line, where the default config is and

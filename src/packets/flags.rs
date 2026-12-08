@@ -22,6 +22,28 @@ pub(super) fn flag_of(line: &str) -> Option<&'static str> {
     FLAGS.into_iter().find(|flag| lower.contains(flag))
 }
 
+/// The flag a comment line opens with, `SMELL:` and its text, in capitals
+/// as the flags are written; `None` for a line that only mentions one.
+#[must_use]
+pub fn opening_flag(line: &str) -> Option<&str> {
+    if !is_comment(line) {
+        return None;
+    }
+    let text = line
+        .trim_start()
+        .trim_start_matches(['/', '#', '*', '-', ';', '!', '<'])
+        .trim_start();
+    FLAGS
+        .iter()
+        .any(|flag| text.starts_with(&flag.to_uppercase()))
+        .then(|| {
+            text.trim_end()
+                .trim_end_matches("*/")
+                .trim_end_matches("-->")
+                .trim_end()
+        })
+}
+
 /// One file's part of a `-U0` diff: the lines it removes and adds, each with
 /// its number in the old or the new file.
 #[derive(Default)]

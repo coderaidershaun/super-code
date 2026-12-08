@@ -12,8 +12,6 @@ pub(super) struct Recorder<'a> {
     /// Print each event. A command whose stdout is its own answer records
     /// the events without printing them.
     pub(super) prints_events: bool,
-    /// Also print each line of the vendor as a `raw` event.
-    pub(super) prints_raw: bool,
 }
 
 impl Recorder<'_> {
@@ -30,21 +28,13 @@ impl Recorder<'_> {
         print_line_to_stdout(&body)
     }
 
-    /// Stores a line of the vendor untouched. Raw lines are printed only on
-    /// request and are never among the stored events: the store keeps them
-    /// in their own table.
+    /// Stores a line of the vendor untouched, in its own table: never among
+    /// the stored events.
     ///
     /// # Errors
-    /// [`Error::Store`] and [`Error::Stdout`].
+    /// [`Error::Store`].
     pub(super) fn keep_raw(&self, stream: Stream, line: &str) -> Result<(), Error> {
-        self.store.add_raw_line(self.run, stream, line)?;
-        if !(self.prints_raw && self.prints_events) {
-            return Ok(());
-        }
-        print_line_to_stdout(&encode(&Event::Raw {
-            stream,
-            line: line.to_owned(),
-        }))
+        self.store.add_raw_line(self.run, stream, line)
     }
 }
 

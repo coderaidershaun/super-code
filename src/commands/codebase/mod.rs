@@ -3,7 +3,9 @@
 
 mod language;
 mod module_comment;
+mod smells;
 mod tree;
 mod walk;
 
+pub use smells::{SmellsOptions, run as smells};
 pub use tree::{CodebaseOptions, run};

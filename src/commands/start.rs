@@ -24,7 +24,7 @@ pub const LEAD: &str = "code-lead";
 /// Start a job from a person's request: fit it to the orchestrator's model, make a job folder, and print the orchestrator's task with its skill files.
 #[derive(clap::Args)]
 #[command(after_help = "\
-This is what `/super-code <request>` runs; `super-code install` writes that command for each
+This is what `/super-code <request>` runs; `super-code init` writes that command for each
 vendor. The orchestrator is the agent of the session the command runs in.
 
 Its vendor is --vendor, else the vendor whose session runs this command (found from the

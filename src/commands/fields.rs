@@ -1,6 +1,7 @@
 //! Provides the `key=value` form of a record line, to support the commands that
 //! print runs and vendors so that an agent splits every line the same way.
 
+use crate::store::RunRecord;
 use std::fmt::Display;
 
 /// One `key=value` pair. A value that is empty or holds a space, a quote or a
@@ -28,4 +29,32 @@ pub(super) fn list_or_dash(items: &[String]) -> String {
         return "-".to_owned();
     }
     items.join(",")
+}
+
+/// The one-line form of a run, also the first line of `super-code show`. What
+/// the agent is for comes first: it is what a reader looks for.
+pub(super) fn summary_line(run: &RunRecord) -> String {
+    [
+        identity_fields(run),
+        field("started_at", &run.started_at),
+        optional_field("duration_ms", run.duration_ms.as_ref()),
+        optional_field("cost_usd", run.cost_usd.as_ref()),
+        optional_field("session_id", run.session_id.as_ref()),
+    ]
+    .join(" ")
+}
+
+/// Purpose, label, number, status and the agent that ran: the start of every
+/// line that lists a run.
+pub(super) fn identity_fields(run: &RunRecord) -> String {
+    [
+        field("purpose", &run.purpose),
+        optional_field("label", run.label.as_ref()),
+        field("run", &run.run.to_string()),
+        field("status", &run.status),
+        field("vendor", &run.vendor),
+        field("model", &run.model),
+        field("effort", &run.effort),
+    ]
+    .join(" ")
 }

@@ -308,29 +308,3 @@ fn the_started_event_holds_the_command_without_the_prompt() {
     assert_eq!(started["command"][1], "--print=<prompt>");
     assert!(!stream.contains("nobody wants twice"));
 }
-
-#[test]
-fn raw_adds_each_vendor_line_to_the_stream() {
-    let fake = Fake::replaying("codex", "codex_tool.jsonl");
-    fake.set("stderr", "Reading additional input from stdin...\n");
-
-    let stream = fake.stdout_of(&["run", "--purpose", "ask-codex", "--raw", "x"]);
-
-    let events = events(&stream);
-    let raw: Vec<&Value> = events
-        .iter()
-        .filter(|event| event["type"] == "raw")
-        .collect();
-    assert_eq!(raw.len(), 8, "seven stdout lines and one stderr line");
-    assert!(raw.iter().any(|line| line["stream"] == "stderr"));
-    let first_stdout = raw
-        .iter()
-        .find(|line| line["stream"] == "stdout")
-        .expect("a stdout line");
-    assert!(
-        first_stdout["line"]
-            .as_str()
-            .expect("line")
-            .contains("thread.started")
-    );
-}

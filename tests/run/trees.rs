@@ -1,6 +1,6 @@
 //! Tests the worktrees of a job: each orchestrator works in its own copy made
 //! from a snapshot of the person's tree, the copies merge into one tree that is
-//! verified, and only `apply` changes the person's files.
+//! verified, and the person's files change only at the end.
 
 use std::fs;
 use std::path::PathBuf;
@@ -137,7 +137,7 @@ fn each_orchestrator_works_in_its_own_copy_of_the_persons_tree() {
 }
 
 #[test]
-fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
+fn merge_and_verify_keep_the_work_off_the_persons_branch_until_the_end() {
     let (fake, packets) = started();
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");
@@ -160,8 +160,7 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
             "its result exists only on the branch super-code/1/merged: it was neither committed onto your branch nor pushed, so removing would lose it; `super-code packets remove 1 --force` removes it anyway"
         )
     );
-    let applied = fake.stdout_of(&["packets", "apply", "1"]);
-    let removed = fake.stdout_of(&["packets", "remove", "1"]);
+    let removed = fake.stdout_of(&["packets", "remove", "1", "--force"]);
 
     assert!(merged.starts_with("merged job=1 tree=") && merged.ends_with("packets=o1,o2\n"));
     assert!(
@@ -200,12 +199,7 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
     );
     assert_eq!(parent, base, "one commit holds the whole validated change");
     assert_eq!(person, "base\n", "the person's branch is untouched");
-    assert!(!before, "nothing reaches the person's tree before apply");
-    assert_eq!(applied, "applied job=1 files=1\n");
-    assert_eq!(
-        fs::read_to_string(fake.project_file("out.txt")).expect("out"),
-        "hello\n"
-    );
+    assert!(!before, "nothing reaches the person's tree");
     assert_eq!(removed, "removed job=1 worktrees=3 branches=3\n");
     assert_eq!(git(&fake, &["branch", "--list", "super-code/*"]), "");
 }
@@ -245,8 +239,6 @@ fn a_conflict_stops_the_merge_until_it_is_resolved() {
         report.contains("M1 FAIL on the merged tree (passed in o1's tree): exit 1 (expected 0)"),
         "{report}"
     );
-    let refused = fake.super_code(&["packets", "apply", "1"]).assert().code(1);
-    assert!(stderr_of(refused.get_output()).contains("run `super-code packets verify 1` first"));
 }
 
 #[test]
@@ -353,7 +345,6 @@ fn a_hook_that_refuses_the_commit_fails_verify_and_commits_nothing() {
         .super_code(&["packets", "verify", "1"])
         .assert()
         .code(1);
-    let apply = fake.super_code(&["packets", "apply", "1"]).assert().code(1);
     fs::remove_file(&hook).expect("fix");
     let report = fake.stdout_of(&["packets", "verify", "1"]);
 
@@ -363,7 +354,6 @@ fn a_hook_that_refuses_the_commit_fails_verify_and_commits_nothing() {
         "{said}"
     );
     assert!(said.contains("lint: out.txt is not allowed"), "{said}");
-    assert!(stderr_of(apply.get_output()).contains("verify 1` first"));
     assert!(report.contains("Committed: "), "{report}");
     assert_ne!(git(&fake, &["rev-parse", "super-code/1/merged"]), head);
 }

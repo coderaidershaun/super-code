@@ -113,7 +113,7 @@ fn labels(cleanup: &Cleanup<'_>) -> Vec<String> {
         } else if let Some(added) = text.strip_prefix('+') {
             if added.contains("SMELL:") {
                 labels.push(format!(
-                    "Label left in the code: {file}:{line} {}",
+                    "Label left in the code (`super-code smells` lists them all): {file}:{line} {}",
                     added.trim()
                 ));
             }

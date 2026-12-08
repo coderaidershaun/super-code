@@ -34,8 +34,7 @@ cannot be met stops the whole request (loop.on_block in config-orchestration.yam
 then prints why, for the lead to tell the person. Then merge, then verify, which commits
 the validated work, runs the clean-up (`super-code clean`), pushes the job's branch, and
 commits the result onto the branch the person started on (apply: in the table). Its
-message lists first everything not done; the lead shows it and asks nothing. apply copies
-the result into the working tree uncommitted, for a job kept on its branch. remove
+message lists first everything not done; the lead shows it and asks nothing. remove
 removes the job's worktrees and local branches.
 
 Each orchestrator works in its own worktree, beside the repository in <repo>-super-code/<N>/
@@ -107,8 +106,6 @@ enum Action {
         #[arg(long, value_name = "NAME")]
         config: Option<String>,
     },
-    /// Copy the job's result into the person's working tree, uncommitted, when it was not committed onto their branch
-    Apply { job: String },
     /// Remove the job's worktrees, local branches and base; refused while its result exists nowhere else
     Remove {
         job: String,
@@ -193,7 +190,6 @@ pub fn run(cwd: &Path, options: &PacketsOptions) -> Result<(), Error> {
             &store,
             config.as_deref().unwrap_or(crate::config::DEFAULT_NAME),
         ),
-        Action::Apply { job } => merge::apply(&JobPlace::of(cwd, job)?, &store),
         Action::Remove { job, force } => merge::remove(&JobPlace::of(cwd, job)?, &store, *force),
         Action::Show { job, all } => screen::show(&JobPlace::of(cwd, job)?, &store, *all),
     }

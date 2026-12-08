@@ -54,7 +54,7 @@ fn every_command_that_starts_work_refuses_while_a_halt_is_open() {
     let fake = project();
     raise(&fake);
 
-    let commands: [&[&str]; 5] = [
+    let commands: [&[&str]; 4] = [
         &["run", "--purpose", "ask-claude", "x"],
         &[
             "decision",
@@ -63,7 +63,6 @@ fn every_command_that_starts_work_refuses_while_a_halt_is_open() {
             "--format",
             r#"{"type":"object"}"#,
         ],
-        &["prompt", "--vendor", "claude", "x"],
         &["start", "--vendor", "claude", "x"],
         &["orchestrators", "a brief"],
     ];
@@ -72,7 +71,11 @@ fn every_command_that_starts_work_refuses_while_a_halt_is_open() {
         assert_eq!(stderr_of(assert.get_output()), LINE, "{args:?}");
     }
     assert_eq!(fake.calls(), 0, "no vendor may start");
-    assert_eq!(fake.stdout_of(&["runs"]), "", "no run may be recorded");
+    assert_eq!(
+        crate::support::listed_runs(&fake),
+        "",
+        "no run may be recorded"
+    );
 }
 
 #[test]
@@ -81,7 +84,7 @@ fn a_halt_stops_a_live_run_within_seconds() {
     fake.set("sleep", "900");
     let mut child = fake.spawn_super_code(&["run", "--purpose", "ask-claude", "x"]);
     let deadline = Instant::now() + Duration::from_secs(300);
-    while !fake.stdout_of(&["runs"]).contains("status=running") {
+    while !crate::support::listed_runs(&fake).contains("status=running") {
         assert!(Instant::now() < deadline, "the run never started");
         thread::sleep(Duration::from_millis(50));
     }

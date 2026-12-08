@@ -317,7 +317,7 @@ fn confirm_takes_only_the_build_option_and_tells_the_lead_what_another_means() {
 fn ready_after_the_models_change_shows_the_new_models_and_a_new_hash() {
     let fake = written(VALIDATION);
     let before = fake.stdout_of(&["packets", "ready", "1"]);
-    let runs = fake.stdout_of(&["runs"]).lines().count();
+    let runs = crate::support::listed_runs(&fake).lines().count();
 
     fake.write_config(
         "default",
@@ -338,7 +338,7 @@ fn ready_after_the_models_change_shows_the_new_models_and_a_new_hash() {
     );
     assert_ne!(hash_of(&before), hash_of(&after));
     assert_eq!(
-        fake.stdout_of(&["runs"]).lines().count(),
+        crate::support::listed_runs(&fake).lines().count(),
         runs,
         "system-1 is not asked again"
     );

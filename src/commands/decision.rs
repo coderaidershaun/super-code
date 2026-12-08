@@ -27,7 +27,7 @@ pub mod step {
     pub const FIT_REQUEST: &str = "fit-request";
     /// Does an orchestrator's job need rewriting for its model, and the rewrite.
     pub const FIT_JOB: &str = "fit-job";
-    /// The same for a prompt given to `super-code prompt` or `run --fit-prompt improve`.
+    /// The same for a prompt given to `run --fit-prompt improve`.
     pub const FIT_PROMPT: &str = "fit-prompt";
     /// How many orchestrators the brief needs.
     pub const COUNT_ORCHESTRATORS: &str = "count-orchestrators";
@@ -238,7 +238,6 @@ pub(in crate::commands) fn decide(
             prompt,
             allow_inexact: false,
             prints_events: false,
-            prints_raw: false,
             timeout_seconds: ask.timeout_seconds,
             resumed_from: previous.as_ref().map(|run| run.run),
             answer_schema: Some(answer_schema),

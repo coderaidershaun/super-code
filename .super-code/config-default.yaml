@@ -136,7 +136,7 @@ challenger:
   effort: high
   skills: []
 
-# Rewrites a prompt that system-1 found needs improving for its model (`super-code prompt`).
+# Rewrites a prompt that system-1 found needs improving for its model (`run --fit-prompt improve`).
 prompt-improve:
   vendor: claude
   model: sonnet

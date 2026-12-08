@@ -65,7 +65,7 @@ fn a_fitting_answer_is_the_only_line_on_stdout_and_the_run_is_recorded() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{GOOD}\n"));
     assert_eq!(stderr_of(output), "");
     assert_eq!(fake.calls(), 1);
-    let runs = fake.stdout_of(&["runs"]);
+    let runs = crate::support::listed_runs(&fake);
     assert!(
         runs.starts_with("purpose=system-1 label=- run=1 status=completed"),
         "{runs}"
@@ -167,7 +167,7 @@ fn an_answer_that_does_not_fit_is_sent_back_to_the_same_session() {
          \"yes\" or \"no\". Answer again with one JSON value that fits it, and nothing else."
     );
     // Each attempt is a run of its own, newest first.
-    let runs = fake.stdout_of(&["runs"]);
+    let runs = crate::support::listed_runs(&fake);
     let lines: Vec<&str> = runs.lines().collect();
     assert!(
         lines[0].starts_with("purpose=system-1 label=\"retry 1\" run=2 status=completed"),
@@ -232,7 +232,11 @@ fn a_format_that_is_no_schema_is_refused_before_the_vendor_starts() {
         assert!(stderr.starts_with(error), "{stderr}");
         assert_eq!(stderr.lines().count(), 1);
         assert_eq!(fake.args(), None, "the vendor must not start");
-        assert_eq!(fake.stdout_of(&["runs"]), "", "no run may be recorded");
+        assert_eq!(
+            crate::support::listed_runs(&fake),
+            "",
+            "no run may be recorded"
+        );
     }
 }
 
@@ -296,7 +300,7 @@ fn a_labelled_question_keeps_its_words_on_a_retry_and_is_recorded_as_an_agents_o
         SCHEMA,
     ]);
 
-    let runs = fake.stdout_of(&["runs"]);
+    let runs = crate::support::listed_runs(&fake);
     assert!(
         runs.contains("label=\"is seventeen a prime number, b…, retry 1\" run=2"),
         "{runs}"
