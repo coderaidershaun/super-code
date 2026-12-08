@@ -270,6 +270,16 @@ When the validated commit exists, the orchestrators are finished, and `packets v
 - `super-code` checks what a program can: under 2,500 words, and every `` `super-code <command>` `` it names exists (`config check`, also run by `init`).
 - What `super-code` holds by program stays in `config-orchestration.yaml`: the loop limits, `skills_max`, `confirm`, `apply`, the clean-up and the never-commit list.
 
+The clean-up's cost, measured on one small change (a `median` function and its tests, about 30 changed lines), against the single clean-up run super-code made before the clean-up orchestrator:
+
+| Clean-up | Cost | Time |
+| --- | --- | --- |
+| One run, before the orchestrator (opus, medium) | $0.27 | 19s |
+| Orchestrator, with the default policy (`strong` agents) | $0.93 | 88s |
+| Orchestrator, with a policy that asks for `small` agents | $0.26 | 95s |
+
+The orchestrator itself costs about $0.25 a job; the tiers the policy picks decide the rest.
+
 ### Skills
 
 A skill is a folder of Markdown rules, such as `code-tdd`. Skills come from [super-skills](https://github.com/coderaidershaun/super-skills). A config lists the skills for each purpose by name. When a run starts, `super-code` fetches those skills and tells the agent where to read them. This works the same way for every vendor. While the run goes, it notes each skill file that a tool call of the agent names, so `show` and `watch` tell the skills given from the skills opened.

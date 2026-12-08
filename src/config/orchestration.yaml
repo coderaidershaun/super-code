@@ -56,9 +56,9 @@ clean:
         resolve it. Make the change when it is worth its size, else leave the code and say
         why; a move may update callers outside the job's diff, kept as a recorded exception.
     - title: tests
-      description: The tests are few and broad, each on behaviour a person relies on, through
-        the public surface. Remove, merge or rewrite tests that pin the implementation, and
-        lose no line of coverage.
+      description: As few tests as possible, with coverage as high as possible. Integration,
+        contract and fitness tests through the public surface; a unit test only for dense logic
+        that no broader test reaches. Merge or remove the rest, and lose no line of coverage.
     - title: commenting
       description: Comments match the final code and say why, not what. Every code file of the
         job opens with a comment of at most two lines that says what the file is for.
@@ -77,6 +77,11 @@ clean:
       - { when: Cargo.toml, run: 'cargo llvm-cov --lcov --output-path "$SUPER_CODE_COVERAGE"' }
       - { when: go.mod, run: 'go test ./... -coverprofile="$SUPER_CODE_COVERAGE"' }
       - { when: pyproject.toml, run: 'python3 -m coverage run -m pytest -q && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
+      - { when: setup.py, run: 'python3 -m coverage run -m pytest -q && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
+      - { when: setup.cfg, run: 'python3 -m coverage run -m pytest -q && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
+      - { when: pytest.ini, run: 'python3 -m coverage run -m pytest -q && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
+      - { when: requirements.txt, run: 'python3 -m coverage run -m pytest -q && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
+      - { when: tests/__init__.py, run: 'python3 -m coverage run -m unittest discover -s tests -t . && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
 
 # New files that work leaves in a worktree. One that git does not ignore is committed, by
 # the merge of the orchestrators' work and by `super-code clean keep`, unless it matches one

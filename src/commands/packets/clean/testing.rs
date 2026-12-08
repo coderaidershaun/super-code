@@ -177,8 +177,9 @@ pub(super) fn account(
         .find(|rule| project.join(&rule.when).exists());
     let Some(rule) = rule else {
         faults.push(format!(
-            "removes {removed_text}; no rule of clean.tests.coverage matches this project, so \
-             super-code cannot show that the lines they ran are still run"
+            "removes {removed_text}; no rule of clean.tests.coverage matches this project: add \
+             `- {{ when: <a file of the project>, run: '<the suite, writing LCOV to \
+             $SUPER_CODE_COVERAGE>' }}` there in config-orchestration.yaml"
         ));
         return Ok((faults, counted));
     };
