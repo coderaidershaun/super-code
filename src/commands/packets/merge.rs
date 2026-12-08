@@ -14,6 +14,9 @@ use crate::packets::git::{self, GitError, Merged};
 use crate::packets::scratch_path;
 use crate::store::{JobField, JobRecord, PacketRecord, Store};
 
+/// The new files the merge left out as cache or build output, one
+/// `left_out packet=<id> file=<path>` line each, in the job folder.
+pub(super) const LEFT_OUT_FILE: &str = "merge-left-out.txt";
 /// Packet statuses whose work goes into the merge.
 pub(super) const FINISHED: [&str; 2] = ["done", "done_with_shortfalls"];
 
@@ -109,6 +112,8 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
         (false, _) => {}
     }
     let mut taken = Vec::new();
+    let never = crate::config::orchestration::never_of(&place.project);
+    let mut left_out = String::new();
     for packet in packets
         .iter()
         .filter(|packet| FINISHED.contains(&packet.status.as_str()))
@@ -117,7 +122,10 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
             continue;
         };
         let message = format!("super-code: the work of {} {}", packet.id, packet.label);
-        git::commit_all(Path::new(tree), &message).map_err(failed)?;
+        let files = git::commit_all(Path::new(tree), &message, &never).map_err(failed)?;
+        for file in &files.left_out {
+            left_out.push_str(&format!("left_out packet={} file={file}\n", packet.id));
+        }
         taken.push(packet.id.clone());
         if git::is_merged(&merged, packet_branch) {
             continue;
@@ -147,8 +155,13 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
     } else {
         taken.join(",")
     };
+    let left_out_path = place.dir.join(LEFT_OUT_FILE);
+    fs::write(&left_out_path, &left_out).map_err(|source| Error::Io {
+        path: left_out_path,
+        source,
+    })?;
     print_to_stdout(&format!(
-        "merged job={} tree={merged_text} packets={taken}\n",
+        "merged job={} tree={merged_text} packets={taken}\n{left_out}",
         place.job
     ))
 }

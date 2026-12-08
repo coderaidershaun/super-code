@@ -26,7 +26,15 @@ pub fn git(fake: &Fake, args: &[&str]) -> String {
 /// A started job in a repository with one commit and one file not yet
 /// committed; returns each packet's orchestrator run and worktree.
 pub fn started() -> (Fake, Vec<(i64, PathBuf)>) {
+    started_with(&[])
+}
+
+/// As [`started`], with more files of the person's tree in the base.
+pub fn started_with(files: &[(&str, &str)]) -> (Fake, Vec<(i64, PathBuf)>) {
     let fake = confirmed(VALIDATION);
+    for (name, text) in files {
+        fs::write(fake.project_file(name), text).expect("a file of the base");
+    }
     git(&fake, &["init", "-q"]);
     fs::write(fake.project_file("kept.txt"), "kept\n").expect("kept");
     git(&fake, &["add", "kept.txt"]);
@@ -132,7 +140,7 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
     );
     assert!(
         report
-            .contains(" on super-code/1/merged.\n\nClean-up of job 1, from the validated commit "),
+            .contains(" on super-code/1/merged.\nNew files: out.txt.\n\nClean-up of job 1, from "),
         "{report}"
     );
     assert!(
@@ -147,7 +155,7 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
          o1 \"Hello file\": 1/1 musts proved by command, 0 by the orchestrator's word.\n  \
          N1 not met: no notes file\n\n\
          o2 \"Notes\": 1/1 musts proved by command, 0 by the orchestrator's word.\n  \
-         N1 not met: no notes file\n\n"
+         N1 not met: no notes file\n\nNew files: out.txt.\n\n"
     );
     assert_eq!(parent, base, "one commit holds the whole validated change");
     assert_eq!(person, "base\n", "the person's branch is untouched");
@@ -405,4 +413,36 @@ fn wait_and_merge_wait_for_a_run_that_outlives_check_done() {
         stderr_of(waited.get_output())
     );
     assert!(stderr_of(merged.get_output()).contains("o1 still at work"));
+}
+
+#[test]
+fn cache_output_of_a_worker_is_left_out_of_the_merge_and_listed() {
+    let (fake, packets) = started();
+    fs::create_dir_all(packets[0].1.join("__pycache__")).expect("cache folder");
+    fs::write(packets[0].1.join("__pycache__/out.cpython-314.pyc"), "x").expect("cache");
+    fs::write(packets[0].1.join("tool.py"), "print('hello')\n").expect("new work");
+    finish(&fake, "o1", &packets[0], "hello\n");
+    finish(&fake, "o2", &packets[1], "hello\n");
+
+    let merged = fake.stdout_of(&["packets", "merge", "1"]);
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+
+    assert!(
+        merged.ends_with("left_out packet=o1 file=__pycache__/out.cpython-314.pyc\n"),
+        "{merged}"
+    );
+    let files = git(
+        &fake,
+        &["ls-tree", "-r", "--name-only", "super-code/1/merged"],
+    );
+    assert!(
+        files.contains("tool.py") && !files.contains("__pycache__"),
+        "{files}"
+    );
+    assert!(
+        report.contains(
+            "New files: out.txt, tool.py.\nNew files left out: __pycache__/out.cpython-314.pyc.\n"
+        ),
+        "{report}"
+    );
 }

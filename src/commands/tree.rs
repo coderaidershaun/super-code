@@ -121,9 +121,14 @@ pub fn run(cwd: &Path, options: &TreeOptions) -> Result<(), Error> {
                     packet.id
                 )));
             }
-            git::commit_all(&path, &format!("super-code: the work of {branch}")).map_err(failed)?;
-            git::commit_all(&tree, "super-code: the orchestrator's work before a merge")
-                .map_err(failed)?;
+            let project = crate::packets::project_of_packet(Path::new(&packet.dir));
+            let never = project
+                .map(|project| crate::config::orchestration::never_of(&project))
+                .unwrap_or_default();
+            let message = format!("super-code: the work of {branch}");
+            git::commit_all(&path, &message, &never).map_err(failed)?;
+            let message = "super-code: the orchestrator's work before a merge";
+            git::commit_all(&tree, message, &never).map_err(failed)?;
             match git::merge(&tree, &branch, &format!("super-code: merge {branch}"))
                 .map_err(failed)?
             {

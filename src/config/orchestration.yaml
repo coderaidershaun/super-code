@@ -66,3 +66,14 @@ clean:
     - { lens: commenting, purpose: code-clean-commenting }
   audit: { purpose: code-clean-audit, fix: freehand }
   lens_timeout_s: 1800
+
+# New files that work leaves in a worktree. One that git does not ignore is committed, by
+# the merge of the orchestrators' work and by the architecture lens, unless it matches one
+# of these: a pattern ending in / names a folder anywhere in the path, any other a file
+# name; * stands for any run of characters. Every new file committed or left out is listed.
+new_files:
+  never: [__pycache__/, "*.pyc", "*.pyo", .pytest_cache/, .mypy_cache/, .ruff_cache/,
+    .tox/, .venv/, venv/, "*.egg-info/", node_modules/, .next/, .nuxt/, .parcel-cache/,
+    .turbo/, .cache/, coverage/, .coverage, .nyc_output/, target/, dist/, build/, out/,
+    .gradle/, "*.class", "*.o", "*.obj", "*.so", "*.dylib", "*.dll", "*.exe", "*.log",
+    .DS_Store, Thumbs.db, "*.swp", "*~", .idea/, .vscode/]

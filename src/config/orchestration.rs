@@ -31,6 +31,15 @@ pub struct Table {
     /// Left out by tables written before the clean-up existed; those get the
     /// clean-up of the built-in table.
     pub clean: Option<Clean>,
+    /// Left out by tables written before it existed, as `clean`.
+    pub new_files: Option<NewFilesRule>,
+}
+
+/// Which new files are never committed.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct NewFilesRule {
+    pub never: Vec<String>,
 }
 
 /// The names of the lenses super-code has a prompt for.
@@ -128,6 +137,17 @@ pub struct Choice {
     /// The facts that started every role on its step-up purpose.
     pub stepped_up_by: Vec<String>,
     pub roles: Vec<ChosenRole>,
+}
+
+/// The patterns of new files never committed in the project at `project`:
+/// its table's, or the built-in ones when the table cannot be read (`packets
+/// start` has refused a broken table before any work is committed).
+#[must_use]
+pub fn never_of(project: &Path) -> Vec<String> {
+    Table::load(project)
+        .or_else(|_| Table::built_in())
+        .map(|table| table.never())
+        .unwrap_or_default()
 }
 
 #[must_use]
@@ -253,6 +273,19 @@ impl Table {
     }
 
     /// The faults of the clean-up this table runs, its own or the built-in one.
+    /// The patterns of new files never committed, of this table or the built-in one.
+    #[must_use]
+    pub fn never(&self) -> Vec<String> {
+        match &self.new_files {
+            Some(rule) => rule.never.clone(),
+            None => Table::built_in()
+                .ok()
+                .and_then(|table| table.new_files)
+                .map(|rule| rule.never)
+                .unwrap_or_default(),
+        }
+    }
+
     fn clean_faults(&self, is_purpose: &dyn Fn(&str) -> bool) -> Vec<String> {
         let clean = match self.clean() {
             Ok(clean) => clean,
@@ -364,6 +397,7 @@ mod tests {
         let table = Table::built_in().expect("built in");
         assert_eq!(table.faults(&|_| true), Vec::<String>::new());
         assert_eq!(table.rounds.on_block, OnBlock::Request);
+        assert!(table.never().contains(&"__pycache__/".to_owned()));
         let clean = table.clean().expect("clean");
         let lenses: Vec<&str> = clean.lenses.iter().map(|lens| lens.lens.as_str()).collect();
         assert_eq!(lenses, LENSES);

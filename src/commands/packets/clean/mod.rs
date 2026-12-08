@@ -4,9 +4,11 @@
 //! also pruned, readable and well commented so that no agent decides whether the
 //! clean-up runs or whether its work is kept.
 
+mod audit;
 mod gate;
 mod lens;
 mod prompts;
+mod record;
 mod report;
 mod runs;
 
@@ -25,7 +27,8 @@ use crate::packets::git::{self, GitError};
 use crate::packets::scope::{self, JobChange};
 use crate::store::{JobField, NewCleanStep, Store};
 use gate::Gate;
-use lens::Done;
+use lens::Lens;
+use record::Done;
 
 /// Clean up a verified job: one lens agent after another on the job's branch, then push it.
 #[derive(clap::Args)]
@@ -69,6 +72,8 @@ pub(super) struct Cleanup<'a> {
     change: JobChange,
     gate: Gate,
     settings: Clean,
+    /// The patterns of new files never committed.
+    never: Vec<String>,
     /// The job's folder for the clean-up's prompts, logs and answers.
     folder: PathBuf,
 }
@@ -161,7 +166,9 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Str
         );
         return Err(halt::raise(store, "worktree-failed", &message));
     }
-    let settings = checked_table(&place.project, store)?.clean()?;
+    let table = checked_table(&place.project, store)?;
+    let settings = table.clean()?;
+    let never = table.never();
     let base = job.base.clone().unwrap_or_default();
     let change = scope::job_change(&tree, &base, &validated).map_err(failed)?;
     let gate = Gate::of(store, &packets_of(place, store)?, &base)?;
@@ -181,6 +188,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Str
         change,
         gate,
         settings,
+        never,
         folder,
     };
     store.set_job(&place.job, JobField::Status, &"cleaning")?;
@@ -193,18 +201,31 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Str
         }
         let (purpose, done) = match step {
             Step::Writer { lens, purpose } => {
-                let prompt = prompts::writer(&cleanup, lens);
-                (
-                    Some(purpose),
-                    lens::writer(&cleanup, name, purpose, &prompt)?,
-                )
+                let record = lens::record_path(&cleanup, name);
+                let lens = Lens {
+                    step: name,
+                    purpose,
+                    prompt: prompts::writer(&cleanup, lens, &record),
+                    moves: lens == "ergonomics",
+                    architecture: false,
+                };
+                (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
             Step::Architecture { purpose } => {
-                (Some(purpose), lens::architecture(&cleanup, purpose)?)
+                let record = lens::record_path(&cleanup, name);
+                let brief = cleanup.folder.join(lens::BRIEF_FILE);
+                let lens = Lens {
+                    step: name,
+                    purpose,
+                    prompt: prompts::architecture(&cleanup, &record, &brief),
+                    moves: true,
+                    architecture: true,
+                };
+                (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
-            Step::Audit { purpose } => (Some(purpose), lens::audit(&cleanup, purpose)?),
+            Step::Audit { purpose } => (Some(purpose), audit::audit(&cleanup, purpose)?),
             Step::Fix { purpose } => {
-                let blocking: Vec<String> = lens::findings(&cleanup)
+                let blocking: Vec<String> = audit::findings(&cleanup)
                     .map(|(kept, _)| kept)
                     .unwrap_or_default()
                     .into_iter()
@@ -214,11 +235,15 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Str
                 if blocking.is_empty() {
                     continue;
                 }
-                let prompt = prompts::fix(&cleanup, &blocking);
-                (
-                    Some(purpose),
-                    lens::writer(&cleanup, name, purpose, &prompt)?,
-                )
+                let record = lens::record_path(&cleanup, name);
+                let lens = Lens {
+                    step: name,
+                    purpose,
+                    prompt: prompts::fix(&cleanup, &blocking, &record),
+                    moves: false,
+                    architecture: false,
+                };
+                (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
             Step::Push => (None, push(&cleanup)?),
         };

@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use super::newfiles::{NewFiles, stage_new};
 use super::scratch_path;
 
 /// A git step that failed for a reason other than a merge conflict.
@@ -177,16 +178,26 @@ pub fn add_worktree(repo: &Path, path: &Path, branch: &str, commit: &str) -> Res
     .map(|_| ())
 }
 
-/// Commits everything in the worktree `dir` on its branch, when anything changed.
+/// Commits the work in the worktree `dir` on its branch, when anything
+/// changed: every change of a tracked file, and each new file that git does
+/// not ignore and that is not on `never` (cache or build output). The message
+/// lists the new files committed and left out.
 ///
 /// # Errors
 /// [`GitError`].
-pub fn commit_all(dir: &Path, message: &str) -> Result<(), GitError> {
-    git(dir, &["add", "-A"])?;
+pub fn commit_all(dir: &Path, message: &str, never: &[String]) -> Result<NewFiles, GitError> {
+    git(dir, &["add", "-u"])?;
+    let files = stage_new(dir, never, &|_| true)?;
     if git(dir, &["diff", "--cached", "--quiet"]).is_ok() {
-        return Ok(());
+        return Ok(files);
     }
-    git(dir, &["commit", "-q", "--no-verify", "-m", message]).map(|_| ())
+    let lines = files.message_lines();
+    let message = match lines.is_empty() {
+        true => message.to_owned(),
+        false => format!("{message}\n\n{lines}"),
+    };
+    git(dir, &["commit", "-q", "--no-verify", "-m", &message])?;
+    Ok(files)
 }
 
 /// How a merge ended.
@@ -393,8 +404,8 @@ mod tests {
         add_worktree(repo.path(), &two, "two", &base).expect("two");
         fs::write(one.join("a.txt"), "one\n").expect("write");
         fs::write(two.join("a.txt"), "two\n").expect("write");
-        commit_all(&one, "one").expect("commit");
-        commit_all(&two, "two").expect("commit");
+        commit_all(&one, "one", &[]).expect("commit");
+        commit_all(&two, "two", &[]).expect("commit");
 
         assert_eq!(
             merge(&one, "two", "merge").expect("merge"),

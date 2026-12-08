@@ -11,6 +11,7 @@ use super::JobPlace;
 use crate::error::Error;
 use crate::packets::BRIEF_FILE;
 use crate::packets::git::{self, Committed};
+use crate::packets::newfiles::NewFiles;
 use crate::store::Store;
 
 /// The longest first line of the message.
@@ -61,7 +62,7 @@ fn subject(place: &JobPlace) -> String {
 }
 
 /// The message, from recorded facts only.
-pub(super) fn message(place: &JobPlace, tallies: &[Tally]) -> String {
+pub(super) fn message(place: &JobPlace, tallies: &[Tally], files: &NewFiles) -> String {
     let mut text = format!(
         "{}\n\nValidated by super-code, job {}: every must passes on the merged tree.\n",
         subject(place),
@@ -80,7 +81,38 @@ pub(super) fn message(place: &JobPlace, tallies: &[Tally]) -> String {
             text.push_str(&format!("  {id} not met: {reason}\n"));
         }
     }
+    let lines = files.message_lines();
+    if !lines.is_empty() {
+        text.push('\n');
+        text.push_str(&lines);
+    }
     text
+}
+
+/// The new files of the job: those the merged branch adds to the base, and
+/// those the merge left out as cache or build output.
+pub(super) fn new_files(place: &JobPlace, merged: &Path, base: &str) -> NewFiles {
+    let added = git::git(
+        merged,
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=A",
+            base,
+            "HEAD",
+        ],
+    )
+    .unwrap_or_default();
+    let left_out =
+        fs::read_to_string(place.dir.join(super::merge::LEFT_OUT_FILE)).unwrap_or_default();
+    NewFiles {
+        kept: added.lines().map(str::to_owned).collect(),
+        left_out: left_out
+            .lines()
+            .filter_map(|line| line.split_once(" file=").map(|(_, file)| file.to_owned()))
+            .collect(),
+    }
 }
 
 /// Makes the commit on the job's merged branch and records it. A refusal by
@@ -98,7 +130,8 @@ pub(super) fn commit(
     tallies: &[Tally],
 ) -> Result<String, Error> {
     let branch = format!("super-code/{}/merged", place.job);
-    let committed = git::commit_change(merged, base, &message(place, tallies))
+    let text = message(place, tallies, &new_files(place, merged, base));
+    let committed = git::commit_change(merged, base, &text)
         .map_err(|error| super::merge::worktree_failed(store, &error))?;
     match committed {
         Committed::Done { hash, rewritten } => {

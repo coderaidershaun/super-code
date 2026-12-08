@@ -823,3 +823,58 @@ Real runs on Claude (haiku/low lenses with their real skills, sonnet/low audit),
 **Not seen in a real run:** a lens discarded after its retry (the models repaired or reverted), an audit with a blocking finding and its fix, an architecture yes with a brief, a push to a hosted remote, and lenses on Codex or Antigravity. These are covered by the fake tests only.
 
 **Found by the real runs and not fixed here:** a worker that runs Python in its worktree leaves `__pycache__` behind, and the worktree commit of `packets merge` adds every file git does not ignore, so the validated commit of clean2 holds a `.pyc` file. In a repository that ignores its caches this cannot happen. The fix belongs to the merge step (for example, commit only what the packet's workers changed on purpose), and is a decision for the owner.
+
+## 20. The clean-up resolves, and labels only as a fallback
+
+The owner's correction to section 19: "I want architecture, smells etc to be resolved then and there. Not just label things. If it can't resolve, or it isn't worth it for whatever reason, then label." This section replaces the parts of 19.3 and 19.5 that it contradicts: the rule that a lens never keeps a new file, "no exception for renames", and "this lens edits nothing".
+
+### 20.1 Resolve, then label
+
+- Every writing lens (prune, ergonomics, architecture, commenting, the small pass, the audit's fix) is told to resolve each problem it finds in the job's change in this run, and to leave a label only for what it cannot resolve here or what is not worth it: a comment `SMELL: <the problem, and why it is left>` at its place, in one or two sentences.
+- Each lens writes `jobs/<N>/clean/<lens>.json`: `{"resolved": ["file:line what"], "moves": [{"from", "to"}]}`, and for architecture also `answer` and `reasons`.
+- The report gives, per lens, `resolved K (its word); labelled L (from the diff)`, then each label as `file:line text`. The two counts are of different standing on purpose: a label is found by super-code in the lens's diff (a flag comment the diff adds that is not a rewording of a removed flag of the same kind in that file), so it cannot be invented or hidden; the resolved count is only the agent's claim. A lens that only lists findings shows as a high labelled count and a low resolved one.
+- **After a discard, a label run.** When a lens's change fails its limits or its gate after the one resume, the change is discarded and the lens is resumed once more, told why, and asked only to label what it could not resolve. That change must be comment lines only, in the job's files, and pass the gate; it is then committed with status `labelled`. Otherwise it too is discarded. Without this, a lens whose fix failed would leave no trace in the code of the problem it saw.
+- The audit keeps its read-only role and its one fix run. A confirmed finding that is not fixed is in the report; it needs no label in the code.
+
+### 20.2 Architecture acts
+
+- It still answers yes or no with reasons. On yes it makes the change in this run: a move, split, merge or rename, with the callers updated. It labels instead only when the change cannot be made safely or is not worth it (too large for the gain, too far from the changed code, or the commands cannot prove behaviour unchanged): a `SMELL:` label at the place, and the design brief in `architecture-brief.md`, named in the report.
+- super-code checks the answer against the diff: a yes with no change, or a change of comments only, needs the brief; otherwise it is a problem, and goes to the resume like a failed check. The report prints "yes, and made.", "yes. ... Labelled, not made: the design brief is ...", or "no.".
+- The prompt notes that its skill ends with a brief and builds nothing; in the clean-up, it builds.
+- **The strongest gate.** The lead asked for every must and every command negotiable. The gate already is every must with a command and every command negotiable that passed on the merged tree. A negotiable that failed at verify cannot gate anything: it would fail before the lens starts. So architecture's gate is the same as every lens's, and it is the strongest a program can run. A failed gate gets one resume with the failure, then the discard and the label run of 20.1.
+- The small path (below `clean.small_below`, 50 by default) still has no architecture lens: a change that fits on one screen does not reshape a repository. The README says so.
+
+### 20.3 Scope beyond the job's diff
+
+The line is drawn at **a recorded move of something the job changed**, and checked from the diff:
+
+- Only architecture (moves, splits, merges, renames) and ergonomics (renames) may change a file outside the job's diff. Prune, commenting, the small pass and the audit's fix may not: their work never needs it.
+- The lens records each move as `{"from", "to"}`. super-code keeps an outside file only when some recorded move's `from` appears in the job's diff (so the moved thing is the job's), and the file's diff removes a line containing `from` and adds a line containing `to` (so the file was updated for that move). Anything else is the old fault, "changes X, which the job did not change", and goes to the resume.
+- Every outside file is listed in the report and in the commit message, with the moves.
+- **What rests on the agent's word:** that the outside edit is only the update of a caller, and not other work in the same file. The rule proves the file names the moved thing before and after, not that nothing else changed. The gate proves the checked behaviour is unchanged.
+- *Why ergonomics too:* section 19.3 argued that a name the job added has no callers outside the job. That is true of a name the job added, but not of a name the job changed (a function whose signature the job altered may have older callers), so ergonomics needs the same narrow allowance.
+
+### 20.4 New files
+
+- The rule, for both `packets merge` and the clean-up: a new file is committed when git does not ignore it (`ls-files --others --exclude-standard`) and it does not match the never-list. The list is `new_files.never` in `config-orchestration.yaml`, with this built-in value: `__pycache__/`, `*.pyc`, `*.pyo`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `.tox/`, `.venv/`, `venv/`, `*.egg-info/`, `node_modules/`, `.next/`, `.nuxt/`, `.parcel-cache/`, `.turbo/`, `.cache/`, `coverage/`, `.coverage`, `.nyc_output/`, `target/`, `dist/`, `build/`, `out/`, `.gradle/`, `*.class`, `*.o`, `*.obj`, `*.so`, `*.dylib`, `*.dll`, `*.exe`, `*.log`, `.DS_Store`, `Thumbs.db`, `*.swp`, `*~`, `.idea/`, `.vscode/`. A pattern ending in `/` names a folder anywhere in the path; any other names the file name, with `*` for any run of characters.
+- In the clean-up, only architecture may add a file, and only in a folder of a job file or below it. Other lenses' new files are left out.
+- Every new file committed, and every one left out, is listed: the merge prints `left_out packet=<id> file=<path>` and keeps them in `jobs/<N>/merge-left-out.txt`; the validated commit's message and the verify report end with `New files: ...` and `New files left out: ...`; each lens's commit message and report line list its own.
+- **"Under a path the job plausibly owns", for the merge: not enforced.** Inside a packet's own worktree every new file was written by that packet's workers, so a path test would only guess at intent, and would drop real work placed in a new folder (a new `tests/` or `docs/`). The never-list and git's ignore rules are the reliable signals; the listing makes the rest visible.
+- **A more reliable rule than a list**, considered: snapshot the untracked files before each run and keep only those that are new and not ignored. That does not help here, since a cache is written by the same run as the work. A tool-aware rule (ask Python which folders are its caches) is per-language and fragile. The list, overridable per project, is the honest middle.
+- This settles the `__pycache__` problem of 19.9: the validated commit of a worker that ran Python no longer holds a `.pyc`.
+
+### 20.5 Flags
+
+- A lens that resolves a flag's problem removes the flag in the same change. The flag rule of 19.3 allows it when the first code line after the flag is removed or replaced. A fix in place, where the flagged line is rewritten rather than deleted, shows in a `-U0` diff as that line removed and its new form added, so the flag may go; a unit test covers it.
+
+### 20.6 Proof
+
+Tests with fake vendors: every lens resolving or labelled after a discard (a scope fault, a removed flag, a broken must), the resolved and labelled counts with each label's file and line; architecture moving code into a new file and updating a caller outside the job, with the caller and the new file in the report and the commit message, and a `__pycache__` file left out; architecture labelling with the brief; a worker's cache left out of the merge and listed; the scope, move, label and flag rules as unit tests.
+
+Real runs on Claude, the architecture lens alone (`claude/sonnet/medium` with its skill; the other lenses dropped from the table, `small_below: 1`), each in a fresh scratch repository with a bare `origin`. The job filled `mathutil.py` ("Arithmetic helpers") with five text functions; `app.py`, outside the job, imports `slugify` from it.
+
+- arch3: "yes, and made." It moved the five functions to a new `textutil.py`, left `mean` in `mathutil.py`, and updated `app.py`. The commit message lists `Outside the job's diff: app.py (moves: mathutil -> textutil)` and `New files: textutil.py`; all 3 gating checks passed; `__pycache__` stayed in the tree and out of the commit. 0m28s, $0.18.
+- arch4, the same job, with `plugins.ini` naming `mathutil.title_case` and others for a service outside the repository: "yes", not made, because no command here can prove that service still loads them. One `SMELL:` label in `mathutil.py` (`mathutil.py:11`), committed after the gate, and the brief in `jobs/1/clean/architecture-brief.md`, named in the report. 0m38s, $0.20.
+- arch1 and arch2 (sonnet/low, milder cases) answered "no" with reasons, and changed nothing.
+
+**Not seen in a real run:** the label run after a discard, the ergonomics rename allowance, and the full pipeline under the new prompts. These are covered by the fake tests only.

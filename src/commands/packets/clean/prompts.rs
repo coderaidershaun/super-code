@@ -1,6 +1,7 @@
 //! Provides the prompt of each clean-up lens, built by super-code from the job's own
 //! facts, to support freehand agents that each see one lens and its limits so that a
-//! lens is told what it may change and not how to do its work.
+//! lens is told what it may change and what it must leave behind, and not how to do its
+//! work.
 
 use std::path::Path;
 
@@ -49,85 +50,153 @@ fn the_change(cleanup: &Cleanup<'_>, to: &str) -> String {
     )
 }
 
+/// What a lens may do beyond the job's files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reach {
+    /// The job's files only, and no new file.
+    Job,
+    /// Also the callers of a name of the job's code that it renames.
+    Renames,
+    /// Also the callers of what it moves, splits, merges or renames, and new files.
+    Structure,
+}
+
+/// The rule that resolves first and labels only what is left.
+fn resolve_rule(record: &Path, reach: Reach) -> String {
+    let moves = match reach {
+        Reach::Job => "",
+        _ => ", \"moves\": [{\"from\": \"old name or path\", \"to\": \"new name or path\"}]",
+    };
+    format!(
+        "\
+## Resolve, then label
+
+Resolve each problem you find in the job's change now, in this run. Leave a label only for a \
+problem you cannot resolve here, or that is not worth resolving: a comment `SMELL: <the \
+problem, and why it is left>` at its place in the code, in one or two plain sentences. A pass \
+that finds problems and fixes none where a fix was possible has not done its job; the report \
+shows how many you resolved and how many you labelled.
+
+When you end, write to {record}:
+{{\"resolved\": [\"file:line what you fixed\"]{moves}}}
+",
+        record = record.display(),
+    )
+}
+
 /// The limits super-code checks when a writing agent ends.
-fn limits(cleanup: &Cleanup<'_>) -> String {
+fn limits(cleanup: &Cleanup<'_>, reach: Reach) -> String {
     let commands: String = cleanup
         .gate
         .commands()
         .iter()
         .map(|command| format!("  - `{command}`\n"))
         .collect();
+    let files = list(&cleanup.change.files);
+    let added = list(&cleanup.change.added);
+    let scope = match reach {
+        Reach::Job => format!(
+            "- Change only these files: {files}.\n- Make no new file: super-code never keeps \
+             one. You may delete a file only if the job added it: {added}.\n"
+        ),
+        Reach::Renames => format!(
+            "- Change only these files: {files}. One exception: when you rename a name of the \
+             job's change, change the callers in other files too, and record the rename in \
+             `moves`. super-code keeps a change to another file only when a recorded rename \
+             explains it: the file loses a line with the old name and gains one with the new.\n\
+             - Make no new file: super-code never keeps one. You may delete a file only if the \
+             job added it: {added}.\n"
+        ),
+        Reach::Structure => format!(
+            "- The job's files are: {files}. When you move, split, merge or rename a module, \
+             type or function of the job's change, change its callers in other files too, and \
+             record each in `moves` (a path or a name). super-code keeps a change to another \
+             file only when a recorded move explains it: the file loses a line with the old \
+             path or name and gains one with the new.\n- You may add files in the folders of \
+             the job's files. super-code never keeps cache or build output. You may delete a \
+             file only if the job added it: {added}.\n"
+        ),
+    };
     format!(
         "\
 ## Limits
 
-super-code checks these when you end. If you break one, it discards all your work.
-- Change only these files: {files}.
-- Make no new file: super-code never keeps one. You may delete a file only if the job \
-added it: {added}.
-- Do not change what the code does. When you end, super-code runs each of these commands \
-in this folder, and each must pass as it did before:
+super-code checks these when you end. If you break one, it gives you the problem once; then \
+it discards all your work.
+{scope}- Do not change what the code does. When you end, super-code runs each of these \
+commands in this folder, and each must pass as it did before:
 {commands}- Do not remove a comment flagged `SMELL:`, `SAFETY:`, `WARNING:` or `HAZARD:` while \
-the code it flags is there. You may reword it.
+its problem is in the code. When you resolve that problem, remove its flag in the same change.
 - Do not commit, and run no git command that changes the index, a branch or history. \
 super-code commits your work.
 - Work on the job's change. Leave older code alone, unless the change made it dead.
-- Changing nothing is a valid result.
 
-End with a short report: what you changed and why, or why you changed nothing.
-",
-        files = list(&cleanup.change.files),
-        added = list(&cleanup.change.added),
+End with a short report: what you resolved, what you labelled and why.
+"
     )
 }
 
 /// The prompt of a writing lens: prune, ergonomics, commenting or the small pass.
-pub(super) fn writer(cleanup: &Cleanup<'_>, lens: &str) -> String {
+pub(super) fn writer(cleanup: &Cleanup<'_>, lens: &str, record: &Path) -> String {
+    let reach = if lens == "ergonomics" {
+        Reach::Renames
+    } else {
+        Reach::Job
+    };
     format!(
-        "## Your task\n\n{}\n\n{}\n\n{}",
+        "## Your task\n\n{}\n\n{}\n\n{}\n{}",
         the_change(cleanup, &cleanup.validated),
         task(lens),
-        limits(cleanup)
+        resolve_rule(record, reach),
+        limits(cleanup, reach)
     )
 }
 
 /// The prompt of the fix of the audit's blocking findings.
-pub(super) fn fix(cleanup: &Cleanup<'_>, findings: &[String]) -> String {
+pub(super) fn fix(cleanup: &Cleanup<'_>, findings: &[String], record: &Path) -> String {
     let findings: String = findings
         .iter()
         .map(|finding| format!("- {finding}\n"))
         .collect();
     format!(
         "## Your task\n\n{}\n\nAn audit of the cleaned-up result found these blocking defects. \
-         Fix each one, and nothing else:\n{findings}\n{}",
+         Fix each one, and nothing else:\n{findings}\n{}\n{}",
         the_change(cleanup, "HEAD"),
-        limits(cleanup)
+        resolve_rule(record, Reach::Job),
+        limits(cleanup, Reach::Job)
     )
 }
 
-/// The prompt of the architecture lens, which answers and edits nothing.
-pub(super) fn architecture(cleanup: &Cleanup<'_>, answer: &Path, brief: &Path) -> String {
+/// The prompt of the architecture lens, which answers and then acts.
+pub(super) fn architecture(cleanup: &Cleanup<'_>, record: &Path, brief: &Path) -> String {
     format!(
         "\
 ## Your question
 
 {change}
 
-Answer one question about this change only: does it call for a material change to the \
-structure of the repository, its modules and their boundaries? Look at the changed code and \
-the modules it touches. This is not a review of the whole codebase. A fix inside one function \
-or file is not a change of structure. Use the architecture skill you were handed.
+Answer one question about this change: does it call for a material change to the structure \
+of the repository, its modules and their boundaries? Start from the changed code and the \
+modules it touches. This is not a review of the whole codebase. A fix inside one function is \
+not a change of structure. Use the architecture skill you were handed to find and design the \
+change; here you also make it.
 
-Edit no file of the repository. super-code discards every edit you make.
+IF the answer is yes, THEN make the change now: move, split, merge or rename what the change \
+needs, and update its callers. Make it only when it can be made safely in this run and is \
+worth it. IF it is too large for the gain, too far from the changed code, or the commands \
+below cannot prove that behaviour is unchanged, THEN do not make it: leave a `SMELL:` label \
+at its place, and write the design brief that the skill ends with to {brief}.
 
-Write your answer as JSON to {answer}:
-{{\"answer\": \"yes\" or \"no\", \"reasons\": [\"one sentence each\"]}}
-IF the answer is yes, THEN also write the design brief that the skill ends with to {brief}. \
-It starts a new piece of work, with its own validation.
-",
+When you end, write to {record}:
+{{\"answer\": \"yes\" or \"no\", \"reasons\": [\"one sentence each\"], \"resolved\": \
+[\"file:line what you changed\"], \"moves\": [{{\"from\": \"old path or name\", \"to\": \
+\"new path or name\"}}]}}
+
+{limits}",
         change = the_change(cleanup, &cleanup.validated),
-        answer = answer.display(),
+        record = record.display(),
         brief = brief.display(),
+        limits = limits(cleanup, Reach::Structure),
     )
 }
 

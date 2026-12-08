@@ -273,7 +273,10 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
         };
         store.set_job(&place.job, JobField::Status, &"verified")?;
         text.push_str(&line);
-        text.push_str("\n\n");
+        text.push('\n');
+        let files = validated::new_files(place, Path::new(&merged), &base);
+        text.push_str(&files.message_lines());
+        text.push('\n');
         // The validated commit stands whatever the clean-up meets; the lead
         // sees this report before the clean-up's halt, if one comes.
         let cleaned = super::clean::clean(place, store, config);

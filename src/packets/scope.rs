@@ -1,15 +1,13 @@
-//! Provides the scope of a job's clean-up — the files the job changed, and the
-//! flags no lens may remove — to support lenses that improve only the job's own code
-//! so that a clean-up never grows into a change nobody validated or asked for.
+//! Provides the scope of a job's clean-up — the files the job changed, the callers a
+//! recorded move of its code explains, and the flags no lens may remove — to support
+//! lenses that resolve problems in the job's own code so that a clean-up never grows
+//! into a change nobody validated or asked for.
 
 use std::path::Path;
 
+use super::flags::{FileDiff, added_flags, comments_only, flag_faults, parse_diff};
 use super::git::{GitError, git};
-
-/// The comment markers of flags that stay while their problem is in the code.
-const FLAGS: [&str; 4] = ["smell:", "safety:", "warning:", "hazard:"];
-/// How a comment line starts, in the languages a job is likely to touch.
-const COMMENT_STARTS: [&str; 7] = ["//", "#", "/*", "*", "--", ";", "<!--"];
+use super::newfiles::stage_new;
 
 /// What the job changed, from its base to the validated commit.
 #[derive(Debug, Clone, Default)]
@@ -20,17 +18,42 @@ pub struct JobChange {
     pub added: Vec<String>,
     /// Lines added plus lines removed.
     pub lines: u64,
+    /// The diff itself, in which a recorded move must name what it moved.
+    pub text: String,
 }
 
 /// One lens's change, staged in the worktree.
 #[derive(Debug, Clone, Default)]
 pub struct LensChange {
-    /// Each file with its status letter: M, D or T.
+    /// Each file with its status letter: A, M, D or T.
     pub files: Vec<(char, String)>,
     pub added: u64,
     pub removed: u64,
-    /// The files that are new in the worktree: never part of the change.
+    /// The new files of the worktree that are not part of the change.
     pub left_out: Vec<String>,
+}
+
+/// What a lens may do beyond the job's own files.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Allowance<'a> {
+    /// Each move, split, merge or rename the lens recorded, as (from, to).
+    pub moves: &'a [(String, String)],
+    /// It may change a file outside the job's diff that follows from a move.
+    pub outside: bool,
+    /// It may add files (the new-file rule chose which were staged).
+    pub new_files: bool,
+}
+
+/// A staged change judged by the scope and flag rules.
+#[derive(Debug, Clone, Default)]
+pub struct Checked {
+    pub faults: Vec<String>,
+    /// The files changed outside the job's diff, each explained by a move.
+    pub outside: Vec<String>,
+    /// Each flag the change adds, as `path:line text`: the labels it left.
+    pub labels: Vec<String>,
+    /// True when the change only adds comment or blank lines.
+    pub comments_only: bool,
 }
 
 impl LensChange {
@@ -70,7 +93,9 @@ pub fn job_change(dir: &Path, base: &str, validated: &str) -> Result<JobChange, 
     let files = name_status(&listed);
     let counted = git(dir, &["diff", "--numstat", "--no-renames", base, validated])?;
     let (added, removed) = numstat(&counted);
+    let text = git(dir, &["diff", "--no-renames", base, validated])?;
     Ok(JobChange {
+        text,
         added: files
             .iter()
             .filter(|(status, _)| *status == 'A')
@@ -81,15 +106,19 @@ pub fn job_change(dir: &Path, base: &str, validated: &str) -> Result<JobChange, 
     })
 }
 
-/// Stages what a lens changed in the files the worktree `dir` tracks, and
-/// describes it. A new file is never staged: a lens makes no file, and what
-/// its tools leave behind, such as a cache of compiled code, is not work.
+/// Stages what a lens changed: every change of a tracked file, and each new
+/// file that git does not ignore, is not on `never`, and that `allowed`
+/// accepts. Other new files, such as a cache its tools wrote, are left out.
 ///
 /// # Errors
 /// [`GitError`].
-pub fn stage_lens_change(dir: &Path) -> Result<LensChange, GitError> {
+pub fn stage_lens_change(
+    dir: &Path,
+    never: &[String],
+    allowed: &dyn Fn(&str) -> bool,
+) -> Result<LensChange, GitError> {
     git(dir, &["add", "-u"])?;
-    let left_out = git(dir, &["ls-files", "--others", "--exclude-standard"])?;
+    let new = stage_new(dir, never, allowed)?;
     let listed = git(
         dir,
         &["diff", "--cached", "--name-status", "--no-renames", "HEAD"],
@@ -103,164 +132,108 @@ pub fn stage_lens_change(dir: &Path) -> Result<LensChange, GitError> {
         files: name_status(&listed),
         added,
         removed,
-        left_out: left_out.lines().map(str::to_owned).collect(),
+        left_out: new.left_out,
     })
 }
 
-/// Each file of `lens` outside the job's scope: a lens may change a file the
-/// job changed, and delete a file the job added; nothing else.
-#[must_use]
-pub fn out_of_scope(job: &JobChange, lens: &LensChange) -> Vec<String> {
-    lens.files
-        .iter()
-        .filter_map(|(status, path)| {
-            let fault = match status {
-                'D' if job.added.contains(path) => return None,
-                'D' => format!("deletes {path}, which the job did not add"),
-                'A' => format!("adds {path}, a file the job did not make"),
-                _ if job.files.contains(path) => return None,
-                _ => format!("changes {path}, which the job did not change"),
-            };
-            Some(fault)
-        })
-        .collect()
-}
-
-fn is_comment(line: &str) -> bool {
-    let line = line.trim_start();
-    COMMENT_STARTS.iter().any(|start| line.starts_with(start))
-}
-
-/// The flag marker of a comment line, when it holds one.
-fn flag_of(line: &str) -> Option<&'static str> {
-    if !is_comment(line) {
-        return None;
-    }
-    let lower = line.to_lowercase();
-    FLAGS.into_iter().find(|flag| lower.contains(flag))
-}
-
-/// One file's part of a `-U0` diff: the old line numbers it removes with
-/// their text, and the lines it adds.
-#[derive(Default)]
-struct FileDiff {
-    path: String,
-    removed: Vec<(usize, String)>,
-    added: Vec<String>,
-}
-
-fn parse_diff(diff: &str) -> Vec<FileDiff> {
-    let mut files: Vec<FileDiff> = Vec::new();
-    let mut old_line = 0;
-    for line in diff.lines() {
-        if let Some(path) = line.strip_prefix("--- ") {
-            files.push(FileDiff {
-                path: path.strip_prefix("a/").unwrap_or(path).to_owned(),
-                ..FileDiff::default()
-            });
-        } else if line.starts_with("+++ ") {
-            continue;
-        } else if let Some(hunk) = line.strip_prefix("@@ -") {
-            let start = hunk.split([',', ' ']).next().unwrap_or("0");
-            old_line = start.parse().unwrap_or(0);
-        } else if let Some(file) = files.last_mut() {
-            if let Some(text) = line.strip_prefix('-') {
-                file.removed.push((old_line, text.to_owned()));
-                old_line += 1;
-            } else if let Some(text) = line.strip_prefix('+') {
-                file.added.push(text.to_owned());
-            }
-        }
-    }
-    files
-}
-
-/// Each flag that `diff` (a `-U0` diff from the last commit) removes while
-/// the code it flags stays. A flag may go with its code: when the first line
-/// of code after it in the old file is removed too. A flag that is reworded,
-/// or moved within its file, is kept: an added line holds the same marker.
-/// `old_text` gives the old file of a path.
-#[must_use]
-pub fn removed_flags(diff: &str, old_text: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
-    let mut faults = Vec::new();
-    for file in parse_diff(diff) {
-        let flagged: Vec<&(usize, String)> = file
-            .removed
-            .iter()
-            .filter(|(_, text)| flag_of(text).is_some())
-            .collect();
-        if flagged.is_empty() {
-            continue;
-        }
-        let old = old_text(&file.path).unwrap_or_default();
-        let old_lines: Vec<&str> = old.lines().collect();
-        let removed_numbers: Vec<usize> = file.removed.iter().map(|(number, _)| *number).collect();
-        let mut kept: Vec<&'static str> =
-            file.added.iter().filter_map(|text| flag_of(text)).collect();
-        for (number, text) in flagged {
-            let flagged_code = old_lines
+/// True when a recorded move explains the change of a file outside the job:
+/// the move names something of the job's diff, the file loses a line that
+/// names what moved, and gains a line that names where it went.
+fn follows_move(file: &FileDiff, job: &JobChange, moves: &[(String, String)]) -> bool {
+    moves.iter().any(|(from, to)| {
+        !from.trim().is_empty()
+            && !to.trim().is_empty()
+            && from != to
+            && job.text.contains(from.as_str())
+            && file
+                .removed
                 .iter()
-                .enumerate()
-                .skip(*number)
-                .find(|(_, line)| !line.trim().is_empty() && !is_comment(line))
-                .map(|(index, _)| index + 1);
-            if flagged_code.is_some_and(|code| removed_numbers.contains(&code)) {
-                continue;
-            }
-            let marker = flag_of(text).unwrap_or_default();
-            if let Some(found) = kept.iter().position(|flag| *flag == marker) {
-                kept.remove(found);
-                continue;
-            }
-            faults.push(format!(
-                "removes the flag `{}` at {}:{number} while the code it flags stays",
-                text.trim(),
-                file.path
-            ));
-        }
-    }
-    faults
+                .any(|(_, line)| line.contains(from.as_str()))
+            && file
+                .added
+                .iter()
+                .any(|(_, line)| line.contains(to.as_str()))
+    })
 }
 
-/// The faults of the staged change in `dir` by the scope rule and the flag
-/// rule; none when the lens kept to both.
+/// The faults of `lens` by the scope rule: a lens may change a file the job
+/// changed and delete a file the job added; with `allowance`, also add the
+/// new files that were staged, and change a file outside the job that a
+/// recorded move explains. Returns the faults and those outside files.
+fn scope(
+    job: &JobChange,
+    lens: &LensChange,
+    diffs: &[FileDiff],
+    allowance: Allowance<'_>,
+) -> (Vec<String>, Vec<String>) {
+    let mut faults = Vec::new();
+    let mut outside = Vec::new();
+    for (status, path) in &lens.files {
+        match status {
+            'D' if job.added.contains(path) => {}
+            'D' => faults.push(format!("deletes {path}, which the job did not add")),
+            'A' if allowance.new_files => {}
+            'A' => faults.push(format!("adds {path}, a file the job did not make")),
+            _ if job.files.contains(path) => {}
+            _ => {
+                let explained = allowance.outside
+                    && diffs
+                        .iter()
+                        .find(|diff| &diff.path == path)
+                        .is_some_and(|diff| follows_move(diff, job, allowance.moves));
+                match explained {
+                    true => outside.push(path.clone()),
+                    false if allowance.outside => faults.push(format!(
+                        "changes {path}, which the job did not change, and no recorded move \
+                         or rename of the job's code explains it"
+                    )),
+                    false => faults.push(format!("changes {path}, which the job did not change")),
+                }
+            }
+        }
+    }
+    (faults, outside)
+}
+
+/// Judges the staged change in `dir` by the scope rule and the flag rule,
+/// and finds the labels it leaves.
 ///
 /// # Errors
 /// [`GitError`].
-pub fn faults(dir: &Path, job: &JobChange, lens: &LensChange) -> Result<Vec<String>, GitError> {
-    let mut faults = out_of_scope(job, lens);
+pub fn check(
+    dir: &Path,
+    job: &JobChange,
+    lens: &LensChange,
+    allowance: Allowance<'_>,
+) -> Result<Checked, GitError> {
     let diff = git(dir, &["diff", "--cached", "-U0", "--no-renames", "HEAD"])?;
+    let diffs = parse_diff(&diff);
+    let (mut faults, outside) = scope(job, lens, &diffs, allowance);
     let old_text = |path: &str| git(dir, &["show", &format!("HEAD:{path}")]).ok();
-    faults.extend(removed_flags(&diff, &old_text));
-    Ok(faults)
+    faults.extend(flag_faults(&diffs, &old_text));
+    Ok(Checked {
+        faults,
+        outside,
+        labels: added_flags(&diffs),
+        comments_only: comments_only(&diffs),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const OLD: &str = "\
-fn keep() {}
-
-// SMELL: this reads the viewer's fields directly.
-fn reads_fields() {}
-
-// SAFETY: the index is checked above.
-fn unsafe_bit() {}
-";
-
-    fn old(_: &str) -> Option<String> {
-        Some(OLD.to_owned())
-    }
-
-    #[test]
-    fn a_lens_keeps_to_the_jobs_files() {
-        let job = JobChange {
+    fn job() -> JobChange {
+        JobChange {
             files: vec!["a.rs".to_owned(), "new.rs".to_owned()],
             added: vec!["new.rs".to_owned()],
             lines: 10,
-        };
-        let lens = LensChange {
+            text: "+pub fn helper() {}\n".to_owned(),
+        }
+    }
+
+    fn lens() -> LensChange {
+        LensChange {
             files: vec![
                 ('M', "a.rs".to_owned()),
                 ('D', "new.rs".to_owned()),
@@ -268,37 +241,47 @@ fn unsafe_bit() {}
                 ('A', "c.rs".to_owned()),
             ],
             ..LensChange::default()
-        };
+        }
+    }
+
+    const CALLER: &str =
+        "--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-use crate::a::helper;\n+use crate::a::assist;\n";
+
+    #[test]
+    fn a_lens_keeps_to_the_jobs_files() {
+        let (faults, outside) = scope(&job(), &lens(), &parse_diff(CALLER), Allowance::default());
         assert_eq!(
-            out_of_scope(&job, &lens),
+            faults,
             vec![
                 "changes b.rs, which the job did not change",
                 "adds c.rs, a file the job did not make"
             ]
         );
+        assert!(outside.is_empty());
     }
 
     #[test]
-    fn a_flag_may_go_only_with_its_code() {
-        let only_flag = "--- a/a.rs\n+++ b/a.rs\n@@ -3 +2,0 @@\n-// SMELL: this reads the viewer's fields directly.\n";
-        let faults = removed_flags(only_flag, &old);
+    fn a_recorded_move_of_the_jobs_code_explains_a_caller_outside_the_job() {
+        let renamed = [("helper".to_owned(), "assist".to_owned())];
+        let allowance = Allowance {
+            moves: &renamed,
+            outside: true,
+            new_files: true,
+        };
+        let (faults, outside) = scope(&job(), &lens(), &parse_diff(CALLER), allowance);
+        assert!(faults.is_empty(), "{faults:?}");
+        assert_eq!(outside, vec!["b.rs"]);
+        let older = [("main".to_owned(), "start".to_owned())];
+        let allowance = Allowance {
+            moves: &older,
+            ..allowance
+        };
+        let (faults, _) = scope(&job(), &lens(), &parse_diff(CALLER), allowance);
         assert_eq!(
-            faults,
-            vec![
-                "removes the flag `// SMELL: this reads the viewer's fields directly.` at a.rs:3 \
-                 while the code it flags stays"
-            ]
+            faults.len(),
+            1,
+            "a name the job did not touch explains nothing"
         );
-        let with_code = "--- a/a.rs\n+++ b/a.rs\n@@ -3,2 +2,0 @@\n-// SMELL: this reads the viewer's fields directly.\n-fn reads_fields() {}\n";
-        assert_eq!(removed_flags(with_code, &old), Vec::<String>::new());
-        let reworded = "--- a/a.rs\n+++ b/a.rs\n@@ -6 +6 @@\n-// SAFETY: the index is checked above.\n+// SAFETY: `check` proves the index is in bounds.\n";
-        assert_eq!(removed_flags(reworded, &old), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_string_that_says_warning_is_no_flag() {
-        assert_eq!(flag_of("    eprintln!(\"warning: {reason}\");"), None);
-        assert_eq!(flag_of("    # Hazard: deletes the cache"), Some("hazard:"));
     }
 
     #[test]
