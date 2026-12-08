@@ -5,7 +5,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::*;
-use crate::commands::watch::data::{JobData, WatchData};
+use crate::commands::watch::data::{Decided, JobData, PacketData, WatchData};
 use crate::commands::watch::view::RowText;
 use crate::store::RunRecord;
 
@@ -313,5 +313,79 @@ fn a_row_of_a_run_with_no_count_says_so_with_a_dash() {
     assert_eq!(
         (lens.tokens.as_str(), lens.spend.as_str(), lens.hit.as_str()),
         ("-", "-", "-")
+    );
+}
+
+/// The sample with its orchestrator, run 3, as the packet o1 of job 1, whose
+/// pattern is fan-out with a critic.
+fn with_pattern() -> WatchData {
+    let mut runs = sample().runs;
+    runs.iter_mut()
+        .filter(|run| run.run == 3)
+        .for_each(|run| run.label = Some("Billing".to_owned()));
+    let mut job = job("1");
+    job.packets = vec![PacketData {
+        id: "o1".to_owned(),
+        label: "Billing".to_owned(),
+        status: "running".to_owned(),
+        pattern: Some("fan-out".to_owned()),
+        decided: Some(Decided {
+            tag: "fan-out+critic".to_owned(),
+            reasons: "fan-out (decomposable, not sequential) + critic (hard_to_judge)".to_owned(),
+            roles: "worker: worker = claude/sonnet/medium; critic: critic = claude/opus/high"
+                .to_owned(),
+            stepped_up_by: None,
+        }),
+        run: Some(3),
+        musts: Some((0, 2)),
+        round: 0,
+    }];
+    WatchData::new(runs, vec![job], Vec::new(), String::new())
+}
+
+#[test]
+fn an_orchestrator_shows_its_pattern_in_its_row_and_its_reasons_when_opened() {
+    let data = with_pattern();
+    let in_job = Nav {
+        at: vec![Node::Job("1".into())],
+        selected: vec![Node::Job("1".into()), Node::Run(3)],
+        is_help_shown: false,
+    };
+    // Wide, the whole pattern after its word; narrower, the kind is
+    // shortened, then the value is cut.
+    for (width, shown) in [
+        (140, "orchestrator Billing pattern fan-out+critic "),
+        (100, "orch Billing pattern fan-out+cri… "),
+        (80, "orch Billing pattern fan… "),
+    ] {
+        let lines = screen(&data, &in_job, width, 30);
+        let row = lines
+            .iter()
+            .find(|line| line.contains(" Billing ") && line.contains("orch"))
+            .unwrap_or_else(|| panic!("an orchestrator row at {width}"));
+        assert!(row.contains(shown), "{width}: {row}");
+    }
+    assert_eq!(data.row_text(&Node::Run(4)).expect("worker").pattern, None);
+
+    let opened = Nav {
+        at: vec![Node::Job("1".into()), Node::Run(3)],
+        selected: vec![Node::Job("1".into()), Node::Run(3), Node::Run(4)],
+        is_help_shown: false,
+    };
+    let text = screen(&data, &opened, 140, 30).join("\n");
+    assert!(
+        text.contains(
+            "pattern        fan-out (decomposable, not sequential) + critic (hard_to_judge)"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("roles          worker: worker = claude/sonnet/medium; critic: critic"),
+        "{text}"
+    );
+    let job_text = screen(&data, &in_job, 140, 30).join("\n");
+    assert!(
+        job_text.contains("o1 Billing  running  pattern fan-out+critic  musts 0/2"),
+        "{job_text}"
     );
 }

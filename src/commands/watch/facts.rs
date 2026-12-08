@@ -65,10 +65,11 @@ fn counted_from(run: &RunRecord) -> String {
     }
 }
 
-/// `o1 Billing export  running  pattern loop  musts 2/3  round 1`.
+/// `o1 Billing export  running  pattern fan-out+critic  musts 2/3  round 1`.
 fn packet_text(packet: &PacketData) -> String {
     let mut text = format!("{} {}  {}", packet.id, packet.label, packet.status);
-    if let Some(pattern) = &packet.pattern {
+    let tag = packet.decided.as_ref().map(|decided| &decided.tag);
+    if let Some(pattern) = tag.or(packet.pattern.as_ref()) {
         text.push_str(&format!("  pattern {pattern}"));
     }
     if let Some((passing, all)) = packet.musts {
@@ -165,10 +166,22 @@ impl WatchData {
                     started_text(&run.started_at)
                 ),
             ),
+        ];
+        if let Some(decided) = self
+            .packet_of_run(run.run)
+            .and_then(|packet| packet.decided.as_ref())
+        {
+            facts.push(("pattern", decided.reasons.clone()));
+            if let Some(by) = &decided.stepped_up_by {
+                facts.push(("stepped up", format!("from the start, by {by}")));
+            }
+            facts.push(("roles", decided.roles.clone()));
+        }
+        facts.extend([
             ("tokens", tokens_text(&own)),
             ("counted", counted_from(run)),
             ("spend", spend_text(&own)),
-        ];
+        ]);
         if !self.below(node).is_empty() {
             let all = self.spent(node);
             facts.push((
