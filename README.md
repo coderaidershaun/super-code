@@ -105,7 +105,7 @@ Because runs have all permissions, start them only in a folder you are happy for
 
 ### 2. Every run says what it is for
 
-Each run carries a purpose, such as `code-clean-prune`. `super-code watch` shows live runs, and the purpose is the first thing on each line. A run may also carry a very short label, so that several runs with the same purpose can be told apart.
+Each run carries a purpose, such as `code-clean-prune`. A run may also carry a very short label, so that several runs with the same purpose can be told apart. `super-code watch` shows every run under the job or the run that started it, by its label, else its purpose, with what it is (an orchestrator, a worker, a decision, a lens), the skills it was given and opened, and the tokens it spends as it goes. Its plain lines for agents put the purpose first.
 
 ### 3. A config file decides who does what
 
@@ -251,7 +251,7 @@ When the validated commit exists, the orchestrators are finished, and `packets v
 
 ### Skills
 
-A skill is a folder of Markdown rules, such as `code-tdd`. Skills come from [super-skills](https://github.com/coderaidershaun/super-skills). A config lists the skills for each purpose by name. When a run starts, `super-code` fetches those skills and tells the agent where to read them. This works the same way for every vendor.
+A skill is a folder of Markdown rules, such as `code-tdd`. Skills come from [super-skills](https://github.com/coderaidershaun/super-skills). A config lists the skills for each purpose by name. When a run starts, `super-code` fetches those skills and tells the agent where to read them. This works the same way for every vendor. While the run goes, it notes each skill file that a tool call of the agent names, so `show` and `watch` tell the skills given from the skills opened.
 
 ## What happens when a run starts
 
@@ -260,7 +260,7 @@ A skill is a folder of Markdown rules, such as `code-tdd`. Skills come from [sup
 3. It checks them. A vendor it does not know or an effort the vendor cannot run stops the run before anything starts. A skill that does not exist raises a halt (rule 8).
 4. It fetches the skills and adds a short note to the top of the prompt that says where they are.
 5. It starts the vendor's CLI and streams the events.
-6. It saves the run and its events to the store as they arrive.
+6. It saves the run and its events to the store as they arrive, and the tokens of each model call where the vendor reports them as it goes.
 
 The same purpose and the same config always give the same vendor call.
 
@@ -278,7 +278,7 @@ super-code run --purpose <purpose> [--config NAME] [--label "<few words>"] [--cw
 super-code run ... --prompt-file FILE        # or pipe the prompt on stdin
 super-code run --resume <RUN> "<prompt>"     # continue the vendor session of a recorded run
 super-code decision --prompt "<text>" --format '<JSON Schema>' [--config NAME]
-super-code watch [--once]                    # the runs in progress, one line each, purpose first
+super-code watch [--once]                    # a live tree of jobs and agents; --once: one line per run in progress
 super-code runs [--vendor V] [--status S] [--limit N]
 super-code show [RUN] [--json | --events | --raw]
 super-code follow [RUN]                      # one run's events, live until it ends
@@ -299,7 +299,7 @@ super-code tree new [--label L] | merge <PATH>              # the orchestrator: 
 
 **Init.** Run `super-code init` once in a project, from its root. It writes the default config, the prompt notes and the orchestration table into `.super-code/`, writes the `/super-code` command for each vendor, and checks every config, skill names included. A file that is there is left as it is, so it is safe to run again. It is the same as `config init`, `install` and `config check`, in that order. The models in the default config are examples: edit `.super-code/config-default.yaml` before the first job. After the lines for machines, `init` ends with a plain statement: the full path of the default config, whether this run created it, and that you should check its models. A folder that is not in a git repository gets a note, since a job needs one.
 
-**Watch.** Run `super-code watch` from the root of the project that runs the job: the store of runs is `.super-code/` in the folder where `super-code` was started. A line shows only while an agent that `super-code` started is at work. The session you talk to is not such a run, so the view has no runs while it asks you questions; the short `system-1` runs come and go in seconds, and the orchestrators and their workers show from `packets start` on. On a terminal the first line names the store and counts its runs, and an idle view says why it is empty and lists the last runs that ended.
+**Watch.** Run `super-code watch` from the root of the project that runs the job: the store of runs is `.super-code/` in the folder where `super-code` was started, and the footer of the view names it. On a terminal the view is live and is read again every two seconds. The home screen lists every job, and every run that hangs under no job, newest first, with a `●` while it or a run below it is at work; an empty store says so and why. Enter opens a row: its facts on top, and every run below it as a tree. A run hangs under the run whose agent started it, else under its job: the orchestrators of `packets start`, the lenses of the clean-up and the `system-1` decisions of `start`, `orchestrators` and `packets ready` hang under their job, and the workers an orchestrator starts hang under it. The session you talk to is not a run, so a job is the top of its tree. A row shows what the run is (orchestrator, worker, helper, decision, lens, audit or agent), its label else its purpose, its state, model, time, tokens, spend, cache hit and how many of its skills it opened; the facts list the skills it was given and each skill file it opened, and add up the tokens of every run below. Claude Code and Antigravity report the tokens of each model call, so their tokens show as the run goes, marked `≈` until the vendor's own total replaces them at the end; Claude tells a call's output only at the end, so `out` stays low until then. Codex and Cursor report tokens only at the end, and Copilot not at all. An open halt takes the line under the top bar. `?` lists the keys and `q` quits. Elsewhere, or with `--once`, it prints one plain `key=value` line for each run in progress, for agents and scripts: an open halt first as a `HALT` line, and a stopped request keeps a line with what was blocked and why.
 
 **Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default, and `none` for the purpose `freehand`. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run; `--raw` adds the vendor's own lines to the stream. `--allow-inexact` runs a model and effort that would be refused, and records why.
 
@@ -381,6 +381,6 @@ ask-copilot: { vendor: copilot, model: claude-haiku-5.5,  effort: low }
 
 **Exit status:** 0 when the run completed or the decision was given; 1 when it failed, was killed or was refused; 2 for a wrong command line; 3 for a halt. Errors and warnings are on stderr, one line each.
 
-**The store** is `.super-code/runs.db`; the folder's own `.gitignore` keeps everything but the configs out of Git. `--store DIR` or `SUPER_CODE_STORE` moves the store.
+**The store** is `.super-code/runs.db`; the folder's own `.gitignore` keeps everything but the configs out of Git. `--store DIR` or `SUPER_CODE_STORE` moves the store. A store made by an older `super-code` keeps its runs and gains what is new when it is first opened.
 
 Claude Code, Codex and Antigravity are proven by real runs. Cursor and Copilot are built from their documentation and not yet proven; `super-code vendors` shows this as `proof=documentation`.

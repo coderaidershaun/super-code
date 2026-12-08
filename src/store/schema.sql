@@ -49,9 +49,16 @@ CREATE TABLE IF NOT EXISTS run (
     tokens_cache_read  INTEGER,
     tokens_cache_write INTEGER,
     tokens_reasoning   INTEGER,
+    -- Where the token counts come from: 'turns' while they are summed from the
+    -- vendor's report of each model call as the run goes, 'end' once the
+    -- vendor's own total at the end replaced them. NULL = no count yet.
+    tokens_from    TEXT,
     cost_usd       REAL,
     duration_ms    INTEGER,
-    final_message  TEXT
+    final_message  TEXT,
+    -- The skill files, as a JSON array of `<skill>/<file>`, that a tool call
+    -- of the agent named: the skills it was given and opened. NULL = none.
+    skills_read    TEXT
 );
 
 -- The normalised stream of a run: each row is one printed JSON line.

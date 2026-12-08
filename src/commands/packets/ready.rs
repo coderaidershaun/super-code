@@ -107,6 +107,7 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         cwd: &place.project,
         store,
         config,
+        job: Some(&place.job),
     };
     for packet in &packets {
         fit_packet(store, &calls, &receiver, packet)?;

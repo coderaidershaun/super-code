@@ -1,0 +1,151 @@
+//! Provides the colours and glyphs of `super-code watch`, to support a screen read at
+//! a glance so that every screen colours the same value the same way.
+
+use ratatui::style::{Color, Modifier, Style};
+
+use super::nav::Kind;
+
+// Colours from the 256-colour palette, which nearly every terminal shows the
+// same way. Full RGB colour is not used: some terminals, such as older macOS
+// Terminal, turn it into the nearest wrong colour.
+const BLUE: Color = Color::Indexed(75);
+const SKY: Color = Color::Indexed(111);
+const LAVENDER: Color = Color::Indexed(147);
+const PURPLE: Color = Color::Indexed(141);
+const ORCHID: Color = Color::Indexed(176);
+const TEAL: Color = Color::Indexed(80);
+const GREEN: Color = Color::Indexed(114);
+const MINT: Color = Color::Indexed(78);
+const AMBER: Color = Color::Indexed(214);
+const PEACH: Color = Color::Indexed(215);
+const ORANGE: Color = Color::Indexed(209);
+const RED: Color = Color::Indexed(203);
+const SLATE: Color = Color::Indexed(110);
+const GREY: Color = Color::Indexed(245);
+const DARK_GREY: Color = Color::Indexed(240);
+const MUTED_BORDER: Color = Color::Indexed(60);
+const SELECTED_BACKGROUND: Color = Color::Indexed(237);
+const BRIGHT: Color = Color::Indexed(255);
+const INK: Color = Color::Indexed(16);
+
+fn fg(color: Color) -> Style {
+    Style::new().fg(color)
+}
+
+pub fn accent() -> Style {
+    fg(SKY).add_modifier(Modifier::BOLD)
+}
+
+pub fn border() -> Style {
+    fg(MUTED_BORDER)
+}
+
+pub fn dim() -> Style {
+    fg(GREY)
+}
+
+pub fn faint() -> Style {
+    fg(DARK_GREY)
+}
+
+pub fn header() -> Style {
+    fg(LAVENDER).add_modifier(Modifier::BOLD)
+}
+
+pub fn id() -> Style {
+    fg(SKY)
+}
+
+/// The badge at the left of the top bar.
+pub fn badge() -> Style {
+    Style::new().fg(INK).bg(SKY).add_modifier(Modifier::BOLD)
+}
+
+/// A key name in the footer.
+pub fn key() -> Style {
+    fg(SKY).add_modifier(Modifier::BOLD)
+}
+
+/// An open halt: no work goes on until a person clears it.
+pub fn halt() -> Style {
+    fg(RED).add_modifier(Modifier::BOLD)
+}
+
+/// The selected row gets a background only, so the colours of its cells stay.
+pub fn selected_row() -> Style {
+    Style::new()
+        .bg(SELECTED_BACKGROUND)
+        .add_modifier(Modifier::BOLD)
+}
+
+/// Plain text on the selected row. Without it, a light terminal theme would
+/// draw dark text on the dark selection background.
+pub fn selected_text() -> Style {
+    fg(BRIGHT)
+}
+
+/// The glyph and style of a job's status, from its folder to its clean-up.
+pub fn job_status(status: &str) -> (&'static str, Style) {
+    match status {
+        "running" | "cleaning" => ("▶", fg(AMBER).add_modifier(Modifier::BOLD)),
+        "created" => ("○", fg(SLATE)),
+        "confirmed" => ("◇", fg(PURPLE)),
+        "merged" | "applied" => ("◆", fg(ORCHID)),
+        "verified" | "ended" => ("✓", fg(GREEN)),
+        "finished" => ("★", fg(MINT).add_modifier(Modifier::BOLD)),
+        "stopped" | "blocked" => ("■", fg(ORANGE).add_modifier(Modifier::BOLD)),
+        "removed" => ("–", dim()),
+        _ => ("·", dim()),
+    }
+}
+
+/// The glyph and style of a run's status.
+pub fn run_status(status: &str) -> (&'static str, Style) {
+    match status {
+        "running" => ("▶", fg(AMBER).add_modifier(Modifier::BOLD)),
+        "completed" => ("✓", fg(GREEN)),
+        "failed" => ("✗", fg(RED).add_modifier(Modifier::BOLD)),
+        "killed" => ("✗", fg(RED)),
+        _ => ("?", dim()),
+    }
+}
+
+/// One colour for each model family, whatever the version or vendor.
+pub fn model(model: &str) -> Style {
+    if model.contains("opus") {
+        fg(ORCHID)
+    } else if model.contains("sonnet") {
+        fg(BLUE)
+    } else if model.contains("haiku") {
+        fg(GREEN)
+    } else if model.contains("fable") {
+        fg(PEACH)
+    } else if model.contains("gpt") {
+        fg(TEAL)
+    } else if model.contains("gemini") {
+        fg(AMBER)
+    } else {
+        faint()
+    }
+}
+
+/// The mark in front of a row: filled while it or a run below it is at work.
+pub fn live(is_live: bool) -> (&'static str, Style) {
+    if is_live {
+        ("●", fg(MINT))
+    } else {
+        (" ", dim())
+    }
+}
+
+/// One colour for each kind, from the job down to a helper.
+pub fn kind(kind: Kind) -> Style {
+    match kind {
+        Kind::Job => fg(PURPLE).add_modifier(Modifier::BOLD),
+        Kind::Orchestrator => fg(BLUE),
+        Kind::Worker => fg(TEAL),
+        Kind::Helper | Kind::Agent => fg(SLATE),
+        Kind::Decision => fg(ORCHID),
+        Kind::Lens | Kind::Audit => fg(PEACH),
+    }
+}

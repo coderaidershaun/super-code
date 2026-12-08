@@ -1,0 +1,276 @@
+//! Provides the jobs, runs and halts of the store and what each run hangs under, to
+//! support one view of every agent so that a person sees who started whom.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use super::nav::Node;
+use crate::error::Error;
+use crate::packets::{VALIDATION_FILE, read_validation};
+use crate::store::{RunRecord, Store};
+
+/// Older runs than the newest this many fall out of the view.
+const NEWEST_RUNS: u32 = 2_000;
+
+/// Token counts in the common meaning of the store: `input` leaves out cached
+/// tokens, and `reasoning` is part of `output`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub reasoning: u64,
+}
+
+impl Tokens {
+    /// Every token the vendor was sent or wrote: reasoning is in the output.
+    pub fn total(&self) -> u64 {
+        self.input
+            .saturating_add(self.output)
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
+    }
+
+    /// The share of the prompt that was read from the cache, `None` with no prompt.
+    pub fn hit_percent(&self) -> Option<u64> {
+        let prompt =
+            u128::from(self.input) + u128::from(self.cache_read) + u128::from(self.cache_write);
+        (prompt > 0)
+            .then(|| u64::try_from(u128::from(self.cache_read) * 100 / prompt).unwrap_or(100))
+    }
+
+    pub fn plus(self, other: Tokens) -> Tokens {
+        Tokens {
+            input: self.input.saturating_add(other.input),
+            output: self.output.saturating_add(other.output),
+            cache_read: self.cache_read.saturating_add(other.cache_read),
+            cache_write: self.cache_write.saturating_add(other.cache_write),
+            reasoning: self.reasoning.saturating_add(other.reasoning),
+        }
+    }
+}
+
+/// A run's counts, `None` while the store holds none.
+pub fn tokens_of(run: &RunRecord) -> Option<Tokens> {
+    let counts = [
+        run.tokens_input,
+        run.tokens_output,
+        run.tokens_cache_read,
+        run.tokens_cache_write,
+        run.tokens_reasoning,
+    ];
+    if counts.iter().all(Option::is_none) {
+        return None;
+    }
+    let count = |count: Option<i64>| {
+        count
+            .and_then(|count| u64::try_from(count).ok())
+            .unwrap_or(0)
+    };
+    Some(Tokens {
+        input: count(run.tokens_input),
+        output: count(run.tokens_output),
+        cache_read: count(run.tokens_cache_read),
+        cache_write: count(run.tokens_cache_write),
+        reasoning: count(run.tokens_reasoning),
+    })
+}
+
+/// True while a run's counts are a tally of its model calls so far, not the
+/// vendor's own total: a view marks them `≈`.
+pub fn is_tally(run: &RunRecord) -> bool {
+    run.tokens_from.as_deref() == Some("turns")
+}
+
+/// One orchestrator's packet of a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PacketData {
+    pub id: String,
+    pub label: String,
+    pub status: String,
+    pub pattern: Option<String>,
+    /// The musts that pass now, and how many there are, when the validation reads.
+    pub musts: Option<(usize, usize)>,
+    pub round: i64,
+}
+
+/// One request of a person, as the job table and its folder hold it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobData {
+    pub id: String,
+    /// `None` for a job that runs name but the store has no row of.
+    pub status: Option<String>,
+    /// The first line of the request the job folder holds.
+    pub request: Option<String>,
+    pub said: Option<String>,
+    pub base: Option<String>,
+    /// Why the request stopped, when it did.
+    pub stop_reason: Option<String>,
+    pub packets: Vec<PacketData>,
+}
+
+/// Everything the view shows, read at one moment.
+#[derive(Debug, Default)]
+pub struct WatchData {
+    /// Newest first.
+    pub runs: Vec<RunRecord>,
+    pub jobs: Vec<JobData>,
+    /// Each open halt as `code: message`.
+    pub halts: Vec<String>,
+    /// The file of the store, so a view opened in the wrong folder shows it.
+    pub store: String,
+    index: HashMap<i64, usize>,
+    /// The nodes right below each node, and below home under `None`, in the
+    /// order a screen lists them.
+    pub(super) kids: HashMap<Option<Node>, Vec<Node>>,
+}
+
+impl WatchData {
+    /// The data of `runs` (newest first) and `jobs`, ready to be asked about.
+    pub fn new(
+        runs: Vec<RunRecord>,
+        jobs: Vec<JobData>,
+        halts: Vec<String>,
+        store: String,
+    ) -> WatchData {
+        let index = runs
+            .iter()
+            .enumerate()
+            .map(|(at, run)| (run.run, at))
+            .collect();
+        let mut data = WatchData {
+            runs,
+            jobs,
+            halts,
+            store,
+            index,
+            kids: HashMap::new(),
+        };
+        // A job that only runs name, such as one whose folder was made by
+        // hand, is still a job of the view.
+        let mut named: Vec<String> = data.runs.iter().filter_map(|run| run.job.clone()).collect();
+        named.sort();
+        named.dedup();
+        for id in named {
+            if data.job(&id).is_none() {
+                data.jobs.push(JobData {
+                    id,
+                    status: None,
+                    request: None,
+                    said: None,
+                    base: None,
+                    stop_reason: None,
+                    packets: Vec::new(),
+                });
+            }
+        }
+        data.kids = data.children_of_every_node();
+        data
+    }
+
+    /// Reads the store: runs abandoned by a killed recorder are closed first.
+    ///
+    /// # Errors
+    /// The errors of the store.
+    pub fn load(store: &Store) -> Result<WatchData, Error> {
+        store.close_abandoned_runs()?;
+        let runs = store.newest_runs_in_brief(NEWEST_RUNS)?;
+        let mut jobs = Vec::new();
+        for job in store.jobs()? {
+            let packets = store
+                .packets(&job.id)?
+                .into_iter()
+                .map(|packet| packet_data(store, packet))
+                .collect::<Result<Vec<_>, Error>>()?;
+            jobs.push(JobData {
+                request: first_line_of(&Path::new(&job.dir).join("prompt.md")),
+                id: job.id,
+                status: Some(job.status),
+                said: job.said,
+                base: job.base,
+                stop_reason: job.stop_reason.as_deref().map(stop_text),
+                packets,
+            });
+        }
+        let halts = store
+            .halts(false)?
+            .iter()
+            .map(|halt| format!("{}: {}", halt.code, halt.message))
+            .collect();
+        let mut data = WatchData::new(runs, jobs, halts, store.path().display().to_string());
+        // A job that `start` made and no packet has yet has only its folder.
+        let folder = store.path().parent().unwrap_or(Path::new("."));
+        for job in data.jobs.iter_mut().filter(|job| job.status.is_none()) {
+            job.request = first_line_of(&folder.join("jobs").join(&job.id).join("prompt.md"));
+        }
+        Ok(data)
+    }
+
+    pub fn run(&self, id: i64) -> Option<&RunRecord> {
+        self.index.get(&id).map(|at| &self.runs[*at])
+    }
+
+    pub fn job(&self, id: &str) -> Option<&JobData> {
+        self.jobs.iter().find(|job| job.id == id)
+    }
+
+    pub fn running_count(&self) -> usize {
+        self.runs
+            .iter()
+            .filter(|run| run.status == "running")
+            .count()
+    }
+}
+
+/// `the reason (o1/m2)` from the JSON a stopped job keeps.
+fn stop_text(stop: &str) -> String {
+    let stop: serde_json::Value = serde_json::from_str(stop).unwrap_or_default();
+    let reason = stop["reason"].as_str().unwrap_or("-").to_owned();
+    match (stop["packet"].as_str(), stop["check"].as_str()) {
+        (Some(packet), Some(check)) => format!("{reason} ({packet}/{check})"),
+        _ => reason,
+    }
+}
+
+fn first_line_of(file: &Path) -> Option<String> {
+    let text = fs::read_to_string(file).ok()?;
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+/// A packet with its pattern, the musts that pass by the latest record of
+/// each, and the round its loop is in.
+fn packet_data(store: &Store, packet: crate::store::PacketRecord) -> Result<PacketData, Error> {
+    let records = store.checks(&packet.job, &packet.id)?;
+    let validation = read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)).ok();
+    let musts = validation.map(|validation| {
+        let passing = validation.must.iter().filter(|check| {
+            records
+                .iter()
+                .rev()
+                .find(|record| record.check_id == check.id)
+                .is_some_and(|record| record.result == "pass")
+        });
+        (passing.count(), validation.must.len())
+    });
+    let pattern = packet
+        .decision
+        .as_ref()
+        .and_then(|decision| decision["choice"]["pattern"].as_str().map(str::to_owned));
+    Ok(PacketData {
+        round: records
+            .iter()
+            .map(|record| record.counted)
+            .max()
+            .unwrap_or(0),
+        id: packet.id,
+        label: packet.label,
+        status: packet.status,
+        pattern,
+        musts,
+    })
+}

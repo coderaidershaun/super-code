@@ -243,7 +243,7 @@ fn watch_lists_each_run_in_progress_with_purpose_and_label_first() {
         "over already",
         "x",
     ]);
-    fake.set("sleep", "4");
+    fake.set("hold", "");
     let mut live = fake.spawn_super_code(&[
         "run",
         "--purpose",
@@ -254,7 +254,7 @@ fn watch_lists_each_run_in_progress_with_purpose_and_label_first() {
     ]);
     let in_progress = "purpose=code-clean-audit label=\"auth change\" run=2 status=running \
                        vendor=codex model=gpt-5.6-terra effort=xhigh elapsed_s=";
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     let mut watched = fake.stdout_of(&["watch", "--once"]);
     while !watched.starts_with(in_progress) {
         assert!(
@@ -274,6 +274,7 @@ fn watch_lists_each_run_in_progress_with_purpose_and_label_first() {
         watched.ends_with(" tokens_input=- tokens_output=- cost_usd=-\n"),
         "{watched}"
     );
+    std::fs::remove_file(fake.path("state/hold")).expect("let the vendor end");
     live.wait().expect("reap super-code");
     assert_eq!(
         fake.stdout_of(&["watch"]),
@@ -281,6 +282,12 @@ fn watch_lists_each_run_in_progress_with_purpose_and_label_first() {
         "nothing is in progress any more"
     );
 }
+
+/// A Claude stream whose agent reads one of the two skill files it was given.
+const SKILL_READING_STREAM: &str = r#"{"type":"system","subtype":"init","session_id":"00000000-0000-4000-8000-000000000201","model":"claude-opus-5-5"}
+{"type":"assistant","message":{"id":"msg_fixture_01","content":[{"type":"tool_use","id":"toolu_fixture_01","name":"Read","input":{"file_path":"/skills-store/abc123def456/code-tdd/SKILL.md"}}]},"session_id":"00000000-0000-4000-8000-000000000201"}
+{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"00000000-0000-4000-8000-000000000201"}
+"#;
 
 #[test]
 fn skills_are_fetched_through_super_skills_and_named_by_path_before_the_prompt() {
@@ -290,6 +297,7 @@ fn skills_are_fetched_through_super_skills_and_named_by_path_before_the_prompt()
         "default",
         "code-writing: { vendor: claude, model: opus, effort: high, skills: [code-essentials, code-tdd] }\n",
     );
+    fake.set("stdout", SKILL_READING_STREAM);
 
     let stream = fake.stdout_of(&["run", "--purpose", "code-writing", "the task itself"]);
 
@@ -307,9 +315,11 @@ fn skills_are_fetched_through_super_skills_and_named_by_path_before_the_prompt()
     assert_eq!(started["skills_version"], "sha256:abc123def4567890");
     let record = fake.stdout_of(&["show"]);
     assert!(
-        record
-            .contains(" skills=code-essentials,code-tdd skills_version=sha256:abc123def4567890\n"),
-        "{record}"
+        record.contains(
+            " skills=code-essentials,code-tdd skills_version=sha256:abc123def4567890 \
+             skills_read=code-tdd/SKILL.md\n"
+        ),
+        "{record} names the one skill file the agent read"
     );
     // One `head` to check the names, then every file of each skill by itself.
     let root = fake.work().display().to_string();

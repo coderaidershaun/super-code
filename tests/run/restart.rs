@@ -51,7 +51,7 @@ fn a_start_that_failed_is_run_again_once_its_cause_is_gone() {
 #[test]
 fn ready_and_confirm_are_refused_once_the_job_has_started() {
     let (fake, hash) = confirmed_in_git();
-    fake.set("sleep", "20");
+    fake.set("sleep", "900");
     fake.stdout_of(&["packets", "start", "1"]);
 
     let ready = fake.super_code(&["packets", "ready", "1"]).assert().code(1);

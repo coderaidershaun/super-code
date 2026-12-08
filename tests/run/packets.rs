@@ -340,6 +340,9 @@ fn orchestrators_saves_its_list_beside_a_brief_in_a_job_folder() {
         .expect("saved");
     assert_eq!(saved, printed);
     assert_eq!(saved, "label=One\nlabel=\"Two words\"\n");
+    let decision: serde_json::Value =
+        serde_json::from_str(&fake.stdout_of(&["show", "--json"])).expect("json");
+    assert_eq!(decision["job"], "1", "the decision shows under its job");
 }
 
 #[test]

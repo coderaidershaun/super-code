@@ -13,10 +13,14 @@ use tempfile::{TempDir, tempdir};
 /// the stream, stderr and exit status that the test laid out. `stdout-2` is the
 /// stream of its second call, where a test lays one out. `act`, where a test
 /// lays one out, is a shell script run in the vendor's directory with the
-/// prompt on its stdin: the agent's work.
+/// prompt on its stdin: the agent's work. After its stream it sleeps for
+/// `sleep` seconds, and then stays for as long as the file `hold` exists, so
+/// a test decides when a run ends and does not guess how long it takes.
+/// Each call notes its process id, for [`Fake`] to end what is left of it.
 const FAKE_VENDOR: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "fake-cli 9.8.7 (test)"; exit 0; fi
 if [ "$1" = "models" ]; then cat "$FAKE_STATE/models"; exit 0; fi
+echo $$ >> "$FAKE_STATE/pids"
 call=$(( $(cat "$FAKE_STATE/calls" 2>/dev/null || echo 0) + 1 ))
 echo "$call" > "$FAKE_STATE/calls"
 printf '%s\n' "$@" > "$FAKE_STATE/args"
@@ -29,6 +33,7 @@ if [ -f "$FAKE_STATE/act" ]; then sh "$FAKE_STATE/act" < "$FAKE_STATE/stdin"; fi
 if [ -f "$FAKE_STATE/stdout-$call" ]; then cat "$FAKE_STATE/stdout-$call"; else cat "$FAKE_STATE/stdout"; fi
 if [ -f "$FAKE_STATE/stderr" ]; then cat "$FAKE_STATE/stderr" >&2; fi
 if [ -f "$FAKE_STATE/sleep" ]; then sleep "$(cat "$FAKE_STATE/sleep")"; fi
+while [ -f "$FAKE_STATE/hold" ]; do sleep 0.2; done
 if [ -f "$FAKE_STATE/exit" ]; then exit "$(cat "$FAKE_STATE/exit")"; fi
 exit 0
 "#;
@@ -91,6 +96,22 @@ const HARNESS_VARIABLES: [&str; 5] = [
 
 pub struct Fake {
     dir: TempDir,
+}
+
+impl Drop for Fake {
+    /// Ends each fake vendor that is still there, with the processes it
+    /// started: one that a test left hanging, or whose `super-code` the test
+    /// killed. A vendor is the leader of its own process group.
+    fn drop(&mut self) {
+        let noted = self.noted("pids").unwrap_or_default();
+        for pid in noted.lines().filter(|pid| !pid.is_empty()) {
+            let group = format!("-{pid}");
+            let _ = std::process::Command::new("kill")
+                .args(["-s", "KILL", "--", &group])
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
 }
 
 impl Fake {

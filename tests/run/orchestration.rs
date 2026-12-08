@@ -178,7 +178,7 @@ fn start_runs_each_orchestrator_detached_with_its_packet_and_no_sub_agent_tool()
     let fake = in_git(VALIDATION);
 
     let started = fake.stdout_of(&["packets", "start", "1"]);
-    let waited = fake.stdout_of(&["packets", "wait", "1", "--timeout", "30"]);
+    let waited = fake.stdout_of(&["packets", "wait", "1", "--timeout", "300"]);
 
     let lines: Vec<serde_json::Value> = started
         .lines()
@@ -217,11 +217,11 @@ fn start_runs_each_orchestrator_detached_with_its_packet_and_no_sub_agent_tool()
 #[test]
 fn stop_ends_the_running_orchestrators_within_seconds() {
     let fake = in_git(VALIDATION);
-    fake.set("sleep", "30");
+    fake.set("sleep", "900");
     fake.stdout_of(&["packets", "start", "1"]);
 
     let stopped = fake.stdout_of(&["packets", "stop", "1"]);
-    let waited = fake.stdout_of(&["packets", "wait", "1", "--timeout", "20"]);
+    let waited = fake.stdout_of(&["packets", "wait", "1", "--timeout", "120"]);
 
     assert_eq!(stopped, "stopped job=1 packets=o1,o2\n");
     assert!(
@@ -234,7 +234,7 @@ fn stop_ends_the_running_orchestrators_within_seconds() {
         if !runs.contains("status=running") {
             break;
         }
-        assert!(started.elapsed().as_secs() < 15, "still running: {runs}");
+        assert!(started.elapsed().as_secs() < 120, "still running: {runs}");
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
 }

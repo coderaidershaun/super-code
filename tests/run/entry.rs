@@ -133,6 +133,13 @@ fn start_in_a_claude_session_fits_the_request_and_prints_skills_job_and_task() {
         "Add a --json flag to show.\n"
     );
     assert!(!job.join("improved.md").exists());
+    let check: serde_json::Value =
+        serde_json::from_str(&fake.stdout_of(&["show", "1", "--json"])).expect("json");
+    assert_eq!(check["label"], "prompt check");
+    assert_eq!(
+        check["job"], "1",
+        "the check of a job's request shows under the job"
+    );
 }
 
 #[test]

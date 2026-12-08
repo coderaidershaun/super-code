@@ -86,10 +86,13 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
     let orchestration = configs_of(cwd)?.resolve(config, LEAD);
     let receiver = receiver(&options, orchestration.as_ref().ok())?;
 
+    // The folder first, so that the runs that check the request show under its job.
+    let job = create_job(cwd)?;
     let calls = Calls {
         cwd,
         store: &store,
         config,
+        job: job.file_name().and_then(|name| name.to_str()),
     };
     let fitted = fit::improve(&calls, &receiver, request);
     warn(&format!("note: {}", fitted.note));
@@ -97,7 +100,6 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
         warn(&format!("advice: {advice}"));
     }
 
-    let job = create_job(cwd)?;
     write(&job.join("prompt.md"), request)?;
     if !had_default {
         // The confirmation screen tells the person the file is new to this job.
