@@ -78,11 +78,16 @@ fn counted(mut run: RunRecord, output: i64, from: &str, status: &str) -> RunReco
 /// started a helper, and a lens. Run 7 started on its own, outside any job.
 fn sample() -> WatchData {
     let mut worker = run(4, "code-writing", Some(3), Some("1"));
-    worker.skills = vec!["code-tdd".to_owned(), "code-essentials".to_owned()];
+    worker.skills = ["code-essentials", "code-tdd", "code-philosophy"]
+        .map(str::to_owned)
+        .to_vec();
     worker.skills_read = vec!["code-tdd/SKILL.md".to_owned()];
+    let mut lens = run(6, "code-clean-prune", None, Some("1"));
+    lens.skills = vec!["code-smells".to_owned()];
+    lens.skills_read = vec!["code-smells/SKILL.md".to_owned()];
     let runs = vec![
         run(7, "freehand", None, None),
-        run(6, "code-clean-prune", None, Some("1")),
+        lens,
         counted(
             run(5, "freehand", Some(4), Some("1")),
             500,
@@ -184,7 +189,16 @@ fn a_job_adds_up_the_tokens_below_it_and_marks_a_tally() {
     assert_eq!(row.tokens, "≈2.7k");
     assert!(row.is_live, "a run below it is at work");
     assert_eq!(worker.tokens, "1.2k");
-    assert_eq!(worker.detail, "run 4  code-writing  skills 1/2 opened");
+    assert_eq!(worker.detail, "run 4  code-writing");
+    let opened = |name: &str, opened| (name.to_owned(), opened);
+    assert_eq!(
+        worker.skills,
+        [
+            opened("code-essentials", false),
+            opened("code-tdd", true),
+            opened("code-philosophy", false)
+        ]
+    );
     assert_eq!(worker.model, "haiku-5-5");
 }
 
@@ -263,6 +277,33 @@ fn the_screen_of_a_job_shows_its_facts_and_the_tree_of_its_agents() {
         .expect("a worker row");
     assert!(worker.contains("└─ worker code-writing 4"), "{text}");
     assert!(worker.contains("✓ completed"), "{worker}");
+    // Under a run with skills, one line names each in full, the opened ones
+    // marked, inside the tree and joined to its child; it wraps only when the
+    // width forces it.
+    let at = |text: &str| lines.iter().position(|line| line.contains(text));
+    let worker_at = at("└─ worker code-writing 4").expect("a worker row");
+    assert!(
+        lines[worker_at + 1].contains("   │ skills code-essentials  ✓code-tdd  code-philosophy "),
+        "{text}"
+    );
+    let lens_at = at("code-clean-prune").expect("a lens row");
+    assert!(
+        lines[lens_at + 1].contains("  skills ✓code-smells "),
+        "{text}"
+    );
+    let narrow = screen(&data, &nav, 50, 30);
+    let worker_at = narrow
+        .iter()
+        .position(|line| line.contains("worker"))
+        .expect("a narrow worker row");
+    assert!(
+        narrow[worker_at + 1].contains("skills code-essentials  ✓code-tdd")
+            && narrow[worker_at + 2]
+                .trim_end_matches([' ', '│'])
+                .ends_with("code-philosophy"),
+        "{}",
+        narrow.join("\n")
+    );
     let helper = lines
         .iter()
         .find(|line| line.contains("helper"))

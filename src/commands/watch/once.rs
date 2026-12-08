@@ -6,6 +6,7 @@ use std::path::Path;
 use super::super::fields::identity_fields;
 use super::super::fields::{field, list_or_dash, optional_field};
 use super::super::halt::halt_line;
+use super::view::{OPENED, skills_of};
 use crate::error::Error;
 use crate::packets::{VALIDATION_FILE, read_validation};
 use crate::store::{RunRecord, Store};
@@ -115,6 +116,17 @@ fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
     Ok(fields)
 }
 
+/// Each given skill, with the mark of the screen in front of one it opened.
+fn marked_skills(run: &RunRecord) -> Vec<String> {
+    skills_of(run)
+        .into_iter()
+        .map(|(name, opened)| match opened {
+            true => format!("{OPENED}{name}"),
+            false => name,
+        })
+        .collect()
+}
+
 /// What the agent is for first, then where it sits, then what it spent so far:
 /// `tokens_from=turns` while the counts are a tally of its model calls.
 fn run_line(store: &Store, run: &RunRecord) -> Result<String, Error> {
@@ -124,7 +136,7 @@ fn run_line(store: &Store, run: &RunRecord) -> Result<String, Error> {
     fields.extend([
         format!("elapsed_s={elapsed_s}"),
         optional_field("parent", run.parent.as_ref()),
-        field("skills", &list_or_dash(&run.skills)),
+        field("skills", &list_or_dash(&marked_skills(run))),
         optional_field("tokens_from", run.tokens_from.as_ref()),
         optional_field("tokens_input", run.tokens_input.as_ref()),
         optional_field("tokens_output", run.tokens_output.as_ref()),
