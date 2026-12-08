@@ -38,6 +38,10 @@ prune, ergonomics, architecture, **tests**, commenting, audit.
 - After ergonomics and architecture: names and modules are final, so a merged test lands in its final place (a new seam is a new `tests/contract/` file), and the coverage baseline is taken on the final code.
 - Before commenting: the merged and promoted tests get their doc comments (the fitness skill asks for the why) from the last writer.
 
+## The writers after it
+
+The commenting lens and the audit's fix run come after the tests lens and are not told to touch tests, so the musts alone would not notice one of them deleting or gutting a test. Each writer that runs after `tests` in the pipeline is held by the two checks that need no word of its own: the count, by name, of the tests in the files of the job and of its change (a test whose name is gone fails it: it may change a test that is wrong, never remove one), and, where a coverage rule matches, line coverage before and after it, as for the lens. A failure is a failed gate: the writer is resumed once with it, then its work is discarded. It records no breaks; it has no reason to remove a test. Each guarded step costs two more coverage runs where coverage is measured.
+
 ## Scope
 
 The lens works on the job's diff. It may change only test code in the job's files, delete a file only if the job added it, add new files only as test files, and, outside the job's diff, only *add lines* to a test file: to merge a job's test into an older one that checks the same behaviour, or to register a new test file (`mod` lines in `tests/fitness/main.rs`). It removes nothing outside the diff; an older test that should go is named in `left` and shown in the report. Each outside file is listed in the report and commit, like the other lenses' exceptions; that it only added lines is checked from the diff.
