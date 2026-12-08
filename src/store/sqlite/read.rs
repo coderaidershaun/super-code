@@ -58,6 +58,7 @@ fn run_of(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
         prompt: row.get("prompt")?,
         final_message: row.get("final_message")?,
         parent: row.get("parent")?,
+        recorder_pid: row.get("recorder_pid")?,
         job: row.get("job")?,
         packet: row.get("packet")?,
         step: row.get("step")?,
@@ -124,8 +125,8 @@ impl Sqlite {
              resumed_from, exit_code, started_at, ended_at, duration_ms, tokens_input, \
              tokens_output, tokens_cache_read, tokens_cache_write, tokens_reasoning, \
              tokens_from, cost_usd, cwd, command, '' AS prompt, \
-             substr(final_message, 1, {BRIEF_MESSAGE}) AS final_message, parent, job, packet, \
-             skills_read, step, {} FROM run ORDER BY id DESC LIMIT ?1",
+             substr(final_message, 1, {BRIEF_MESSAGE}) AS final_message, parent, \
+             recorder_pid, job, packet, skills_read, step, {} FROM run ORDER BY id DESC LIMIT ?1",
             elapsed_ms!()
         );
         let runs = self.connection.prepare(&query).and_then(|mut statement| {

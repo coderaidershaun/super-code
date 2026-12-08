@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::super::run::ORCHESTRATION;
 use super::super::stdout::print_to_stdout;
+use super::mend::{Failure, Mending};
 use super::merge::{FINISHED, started};
 use super::validated::{self, Tally};
 use super::{JobPlace, job_error, packets_of};
@@ -109,44 +110,33 @@ fn outside_lines(store: &Store, packets: &[PacketRecord]) -> Result<String, Erro
     Ok(text)
 }
 
+/// What one pass of every check over the merged tree found.
+struct Checked {
+    /// The lines of the report: each packet, then each of its checks.
+    text: String,
+    failures: Vec<Failure>,
+    /// Each packet whose orchestrator did not finish, as `o2 (unfinished)`.
+    unfinished: Vec<String>,
+    tallies: Vec<Tally>,
+}
+
+/// Runs every command check of every finished packet on the merged tree, and
+/// reads each check that rests on an orchestrator's word.
+///
 /// # Errors
-/// [`Error::Job`] before `merge`, [`Error::NotDone`] when a must fails on the
-/// merged tree, the halt `check-cannot-run`, and the errors of the store.
-pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
-    halt::refuse_if_open(store)?;
-    if store.validated_commit(&place.job)?.is_some() {
-        // A second commit from the base would fold the clean-up's commits into it.
-        return Err(job_error(
-            &place.job,
-            &format!(
-                "it is verified and committed already; run `super-code clean {}` to resume its \
-                 clean-up",
-                place.job
-            ),
-        ));
-    }
-    let packets = packets_of(place, store)?;
-    let (job, top) = started(place, store)?;
-    let Some(merged) = job.merged_tree.clone() else {
-        return Err(job_error(
-            &place.job,
-            &format!(
-                "it is not merged; run `super-code packets merge {}`",
-                place.job
-            ),
-        ));
-    };
-    let mut env = vec![(
-        "SUPER_CODE_BASE".to_owned(),
-        job.base.clone().unwrap_or_default(),
-    )];
-    let checked_in = super::merge::project_in(Path::new(&merged), place, &top);
-    let mut text = format!("Job {}, merged tree {merged}\n", place.job);
-    text.push_str(&super::screen::recorded_setup(place));
+/// The halts `packet-missing` and `check-cannot-run`, and the errors of the store.
+fn check_all(
+    store: &Store,
+    packets: &[PacketRecord],
+    checked_in: &Path,
+    base: &str,
+) -> Result<Checked, Error> {
+    let mut env = vec![("SUPER_CODE_BASE".to_owned(), base.to_owned())];
+    let mut text = String::new();
     let mut failures = Vec::new();
     let mut unfinished = Vec::new();
     let mut tallies = Vec::new();
-    for packet in &packets {
+    for packet in packets {
         let runs = store.runs_of_packet(&packet.dir)?;
         text.push_str(&format!(
             "{} {}: {}. {}\n",
@@ -175,11 +165,17 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
         env.retain(|(name, _)| name != "SUPER_CODE_PACKET");
         env.push(("SUPER_CODE_PACKET".to_owned(), packet.dir.clone()));
         let place_of = Place {
-            tree: &checked_in,
+            tree: checked_in,
             env: &env,
         };
         for (level, check) in validation.checks() {
             let own = own_result(&records, &check.id);
+            let failure = |said: String| Failure {
+                packet: packet.id.clone(),
+                check: check.id.clone(),
+                command: check.run.clone(),
+                said,
+            };
             if check.run.is_none() {
                 let line = match own {
                     Some(record) if record.result == "pass" => {
@@ -193,7 +189,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
                 };
                 match (level, own.map(|record| record.result.as_str())) {
                     (Level::Must, Some("pass")) => tally.by_word += 1,
-                    (Level::Must, _) => failures.push(format!("{} {}", packet.id, check.id)),
+                    (Level::Must, _) => failures.push(failure(line.clone())),
                     (Level::Negotiable, Some("pass")) => {}
                     (Level::Negotiable, _) => tally.not_met.push((
                         check.id.clone(),
@@ -244,7 +240,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
             };
             match (outcome.passed, level) {
                 (true, Level::Must) => tally.by_command += 1,
-                (false, Level::Must) => failures.push(format!("{} {}", packet.id, check.id)),
+                (false, Level::Must) => failures.push(failure(outcome.evidence())),
                 (true, Level::Negotiable) => {}
                 (false, Level::Negotiable) => tally
                     .not_met
@@ -254,37 +250,114 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
         }
         tallies.push(tally);
     }
-    text.push_str(&outside_lines(store, &packets)?);
-    text.push('\n');
-    if failures.is_empty() && unfinished.is_empty() {
-        let base = job.base.clone().unwrap_or_default();
-        let committed = validated::commit(place, store, Path::new(&merged), &base, &tallies);
-        let line = match committed {
-            Ok(line) => line,
-            Err(error) => {
-                print_to_stdout(&text)?;
-                return Err(error);
-            }
-        };
-        store.set_job(&place.job, JobField::Status, &"verified")?;
-        text.push_str(&line);
-        text.push('\n');
-        let files = validated::new_files(place, Path::new(&merged), &base);
-        text.push_str(&files.message_lines());
-        text.push('\n');
-        // The validated commit stands whatever the clean-up meets; the lead
-        // sees this report before the clean-up's halt, if one comes.
-        let cleaned = super::clean::clean(place, store, config);
-        let cleaned = match cleaned {
-            Ok(cleaned) => cleaned,
-            Err(error) => {
-                print_to_stdout(&text)?;
-                return Err(error);
-            }
-        };
-        // What was not done comes first: the person reads it before anything else.
-        return print_to_stdout(&(cleaned.undone + &text + &cleaned.report));
+    Ok(Checked {
+        text,
+        failures,
+        unfinished,
+        tallies,
+    })
+}
+
+/// # Errors
+/// [`Error::Job`] before `merge`, [`Error::NotDone`] when a must still fails on
+/// the merged tree after the agents that were given it, the halt
+/// `check-cannot-run`, and the errors of the store.
+pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
+    halt::refuse_if_open(store)?;
+    if store.validated_commit(&place.job)?.is_some() {
+        // A second commit from the base would fold the clean-up's commits into it.
+        return Err(job_error(
+            &place.job,
+            &format!(
+                "it is verified and committed already; run `super-code clean {}` to resume its \
+                 clean-up",
+                place.job
+            ),
+        ));
     }
+    let packets = packets_of(place, store)?;
+    let (job, top) = started(place, store)?;
+    let Some(merged) = job.merged_tree.clone() else {
+        return Err(job_error(
+            &place.job,
+            &format!(
+                "it is not merged; run `super-code packets merge {}`",
+                place.job
+            ),
+        ));
+    };
+    let base = job.base.clone().unwrap_or_default();
+    let checked_in = super::merge::project_in(Path::new(&merged), place, &top);
+    let head = format!("Job {}, merged tree {merged}\n", place.job)
+        + &super::screen::recorded_setup(place);
+    let mending = Mending::of(place, store, config, (Path::new(&merged), &top, &base))?;
+    // Each agent that was given a failure, in order.
+    let mut mended: Vec<String> = Vec::new();
+    loop {
+        let checked = check_all(store, &packets, &checked_in, &base)?;
+        let mut text = format!("{head}{}", checked.text);
+        text.push_str(&outside_lines(store, &packets)?);
+        text.push('\n');
+        text.push_str(&mended.concat());
+        let mut failures = checked.failures;
+        if failures.is_empty() && checked.unfinished.is_empty() {
+            let merged = Path::new(&merged);
+            match validated::commit(place, store, merged, &base, &checked.tallies)? {
+                Ok(line) => {
+                    store.set_job(&place.job, JobField::Status, &"verified")?;
+                    text.push_str(&line);
+                    text.push('\n');
+                    let files = validated::new_files(place, merged, &base);
+                    text.push_str(&files.message_lines());
+                    text.push('\n');
+                    // The validated commit stands whatever the clean-up meets; the lead
+                    // sees this report before the clean-up's halt, if one comes.
+                    let cleaned = super::clean::clean(place, store, config);
+                    let cleaned = match cleaned {
+                        Ok(cleaned) => cleaned,
+                        Err(error) => {
+                            print_to_stdout(&text)?;
+                            return Err(error);
+                        }
+                    };
+                    // What was not done comes first: the person reads it before anything else.
+                    return print_to_stdout(&(cleaned.undone + &text + &cleaned.report));
+                }
+                Err(hooks) => failures.push(Failure::of_hooks(hooks)),
+            }
+        }
+        // A failure that a change to the files can end goes to one agent on the merged tree.
+        if checked.unfinished.is_empty() && mending.may_try(&failures, mended.len()) {
+            let line = match mending.mend(&failures, mended.len()) {
+                Ok(line) => line,
+                Err(error) => {
+                    print_to_stdout(&text)?;
+                    return Err(error);
+                }
+            };
+            mended.push(line);
+            continue;
+        }
+        return not_done(
+            place,
+            &merged,
+            &text,
+            &checked.unfinished,
+            &failures,
+            mended.len(),
+        );
+    }
+}
+
+/// The loud end: what failed, that nothing is committed, and where the work is.
+fn not_done(
+    place: &JobPlace,
+    merged: &str,
+    text: &str,
+    unfinished: &[String],
+    failures: &[Failure],
+    tried: usize,
+) -> Result<(), Error> {
     let mut head = String::new();
     if !unfinished.is_empty() {
         head.push_str(&format!(
@@ -292,20 +365,49 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
             unfinished.join(", ")
         ));
     }
-    if !failures.is_empty() {
+    let musts: Vec<String> = (failures.iter())
+        .filter(|failure| !failure.is_hooks())
+        .map(Failure::name)
+        .collect();
+    if !musts.is_empty() {
         head.push_str(&format!(
             "A must fails on the merged tree: {}. ",
-            failures.join(", ")
+            musts.join(", ")
         ));
     }
-    print_to_stdout(&format!("{head}Nothing is committed.\n{text}"))?;
+    let hooks = failures.iter().find(|failure| failure.is_hooks());
+    if hooks.is_some() {
+        head.push_str("The repository's hooks refused the commit of the validated work. ");
+    }
+    if tried > 0 {
+        head.push_str(&format!(
+            "{tried} agent(s) were given it on the merged tree, and it still fails. "
+        ));
+    }
+    let kept = format!(
+        "The work is kept: the merged tree {merged} on the branch super-code/{}/merged, and \
+         each orchestrator's worktree beside it.",
+        place.job
+    );
+    print_to_stdout(&format!("{head}Nothing is committed. {kept}\n{text}"))?;
+    let said = match hooks {
+        Some(hooks) => format!(
+            "the repository's hooks refused the commit of the validated work:\n{}\n",
+            hooks.said
+        ),
+        None => String::new(),
+    };
     Err(Error::NotDone {
         text: format!(
-            "job {}: {} orchestrator(s) unfinished and {} must(s) failing on the merged tree; \
+            "{said}job {}: {} orchestrator(s) unfinished, {} must(s) failing on the merged tree{}; \
              nothing is committed, so tell the person",
             place.job,
             unfinished.len(),
-            failures.len()
+            musts.len(),
+            match hooks {
+                Some(_) => ", and the hooks refuse the commit",
+                None => "",
+            }
         ),
     })
 }

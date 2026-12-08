@@ -32,6 +32,7 @@ use crate::store::{JobField, NewCleanStep, Store};
 use gate::Gate;
 pub(in crate::commands) use orchestrate::CLEAN_ORCHESTRATION;
 pub(super) use report::{minutes, spend};
+pub(super) use runs::{Setting, run_in};
 
 /// Clean up a verified job: one clean-up orchestrator on the job's branch, then push it.
 #[derive(clap::Args)]
@@ -152,7 +153,6 @@ pub(super) struct Cleanup<'a> {
 pub(super) struct Done {
     pub(super) status: &'static str,
     pub(super) runs: Vec<i64>,
-    pub(super) commit: Option<String>,
     pub(super) detail: String,
 }
 
@@ -161,7 +161,6 @@ impl Done {
         Done {
             status,
             runs: runs.to_vec(),
-            commit: None,
             detail,
         }
     }
@@ -171,6 +170,7 @@ impl Done {
 pub(super) mod position {
     pub(in super::super) const ORCHESTRATE: i64 = 0;
     pub(in super::super) const PLAN: i64 = 1;
+    pub(in super::super) const STOPPED: i64 = 2;
     pub(in super::super) const KEEP: i64 = 100;
     pub(in super::super) const CONCERN: i64 = 1000;
     pub(in super::super) const PUSH: i64 = 9000;
@@ -292,7 +292,6 @@ impl<'a> Cleanup<'a> {
             status: done.status,
             purpose: concern,
             runs: &done.runs,
-            commit_hash: done.commit.as_deref(),
             detail: &done.detail,
         })
     }

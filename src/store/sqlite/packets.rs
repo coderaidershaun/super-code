@@ -47,7 +47,6 @@ fn job_of(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
         dir: row.get("dir")?,
         status: row.get("status")?,
         confirmed_hash: row.get("confirmed_hash")?,
-        confirmed_at: row.get("confirmed_at")?,
         said: row.get("said")?,
         base: row.get("base")?,
         merged_tree: row.get("merged_tree")?,
@@ -173,11 +172,9 @@ impl Sqlite {
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
     pub fn confirm_job(&self, id: &str, hash: &str, said: &str) -> Result<(), Error> {
-        let sql = format!(
-            "UPDATE job SET status = 'confirmed', confirmed_hash = ?2, said = ?3, \
-             confirmed_at = {NOW} WHERE id = ?1"
-        );
-        self.change(&sql, params![id, hash, said]).map(|_| ())
+        let sql =
+            "UPDATE job SET status = 'confirmed', confirmed_hash = ?2, said = ?3 WHERE id = ?1";
+        self.change(sql, params![id, hash, said]).map(|_| ())
     }
 
     /// # Errors

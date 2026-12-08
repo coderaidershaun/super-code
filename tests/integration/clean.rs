@@ -38,6 +38,8 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
         r#"
     keep() {{ super-code clean keep "$@" >> '{log}' 2>&1 || echo "exit $?" >> '{log}'; }}
     super-code clean plan "prune, ergonomics, smells, tests; freehand; prune by one tier-small agent"
+    super-code run --tier small --label lingers "Linger." > /dev/null 2>&1 &
+    until super-code watch --once | grep -q 'label=lingers .*status=running'; do sleep 0.2; done
     super-code run --tier small "Remove the unused function of lib.sh." > /dev/null
     keep --concern prune --message "Remove the unused function."
     super-code clean outcome prune done
@@ -54,22 +56,32 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     for concern in architecture commenting review; do super-code clean outcome $concern nothing; done"#,
         log = log.display()
     );
-    let agent = "    grep -v unused lib.sh > lib.tmp; mv lib.tmp lib.sh";
+    // One agent is still at work when its orchestrator ends.
+    let agent = "    case \"$prompt\" in *Linger.*) sleep 300 ;; esac
+    grep -v unused lib.sh > lib.tmp; mv lib.tmp lib.sh";
     act(&fake, &orchestrator, agent);
     with_remote(&fake);
 
     let report = fake.stdout_of(&["packets", "verify", "1"]);
 
     let has = |text: &str| assert!(report.contains(text), "no `{text}` in:\n{report}");
-    has(" and cost not reported over 2 run(s).\n");
-    assert!(report.starts_with("NOT DONE: 7 thing(s)"), "{report}");
+    has(" and cost not reported over 3 run(s).\n");
+    assert!(report.starts_with("NOT DONE: 8 thing(s)"), "{report}");
+    has(
+        "  - Stopped: 1 agent run(s) were still at work when the clean-up orchestrator ended (run ",
+    );
+    assert_eq!(
+        fake.stdout_of(&["watch", "--once"]),
+        "",
+        "the run left at work is stopped"
+    );
     has("  - Concern not done: tests. Reason: no outcome recorded\n");
     has("  - Concern not done: smells. Reason: the flagged code must stay\n");
     has(
         "  - Change not kept (smells): removes the flag `# SMELL: reads a global that the caller sets.` at lib.sh:4 while the code it flags stays",
     );
     has("  - Change not kept (tests): o1 M1 (`grep -q hello out.txt`): exit 1 (expected 0)");
-    has("; it started 1 agent run(s)\n");
+    has("; it started 2 agent run(s)\n");
     has("plan: prune, ergonomics, smells, tests; freehand; prune by one tier-small agent\n");
     has("keep-1 (prune): committed ");
     has(

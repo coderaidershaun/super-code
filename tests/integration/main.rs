@@ -22,3 +22,4 @@ mod smells;
 mod support;
 mod tokens;
 mod trees;
+mod watch;

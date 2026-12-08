@@ -146,20 +146,19 @@ pub(super) fn new_files(place: &JobPlace, merged: &Path, base: &str) -> NewFiles
     }
 }
 
-/// Makes the commit on the job's merged branch and records it. A refusal by
-/// the repository's hooks is a failure of the work, like a must that fails on
-/// the merged tree: the lead is told, and `verify` is run again after the fix.
+/// Makes the commit on the job's merged branch and records it: its line for
+/// the report, or what the repository's hooks printed when they refused it. A
+/// refusal is a failure of the work, like a must that fails on the merged tree.
 ///
 /// # Errors
-/// [`Error::NotDone`] with the hooks' output, the halt `worktree-failed`, and
-/// the errors of the store.
+/// The halt `worktree-failed`, and the errors of the store.
 pub(super) fn commit(
     place: &JobPlace,
     store: &Store,
     merged: &Path,
     base: &str,
     tallies: &[Tally],
-) -> Result<String, Error> {
+) -> Result<Result<String, String>, Error> {
     let branch = format!("super-code/{}/merged", place.job);
     let text = message(place, tallies, &new_files(place, merged, base));
     let committed = git::commit_change(merged, base, &text)
@@ -174,17 +173,8 @@ pub(super) fn commit(
                     rewritten.join(", ")
                 ));
             }
-            Ok(line)
+            Ok(Ok(line))
         }
-        Committed::Refused(output) => Err(Error::NotDone {
-            text: format!(
-                "job {}: the repository's hooks refused the commit of the validated work. Fix \
-                 what they report through the orchestrators' loop, then run `super-code \
-                 packets verify {}` again. The hooks said: {}",
-                place.job,
-                place.job,
-                output.replace('\n', " | ")
-            ),
-        }),
+        Committed::Refused(output) => Ok(Err(output)),
     }
 }

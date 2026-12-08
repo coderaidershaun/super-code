@@ -4,6 +4,7 @@
 
 pub(super) mod choice;
 pub mod clean;
+mod mend;
 mod merge;
 mod new;
 mod ready;
@@ -24,16 +25,19 @@ use crate::store::Store;
 /// Give each orchestrator of a job its packet — job, fitted prompt and validation — and start it.
 #[derive(clap::Args)]
 #[command(after_help = "\
-The lead runs these in order: new, then ready, which checks the packets, fits each prompt
-and prints the screen the person reads; then start, then wait.
+The lead runs these in order: new, then ready, which checks the packets and that the skills
+of the orchestrators and tiers can be had, fits each prompt and prints the screen the
+person reads; then start, then wait.
 With `confirm: person` in config-orchestration.yaml the screen ends with a choice instead,
 and start runs only after confirm, given the hash the screen shows, when the person
 chooses `Build it`. Either way start refuses files, models or a policy changed since ready.
 start prints one JSON line per packet, with its packet, run and tree. A must that
 cannot be met stops the whole request (loop.on_block in config-orchestration.yaml); wait
-then prints why, for the lead to tell the person. Then merge, then verify, which commits
-the validated work, runs the clean-up (`super-code clean`), pushes the job's branch, and
-commits the result onto the branch the person started on (apply: in the table). Its
+then prints why, for the lead to tell the person. Then merge, then verify: a must that
+fails only on the merged tree goes to one agent there, within the table's loop limits;
+when all pass, verify commits the validated work, runs the clean-up (`super-code clean`),
+pushes the job's branch, and commits the result onto the branch the person started on
+(apply: in the table). Its
 message lists first everything not done; the lead shows it and asks nothing. Once the
 result is on the person's branch, the job's worktrees and local branches are removed;
 when it is not, they stay, and remove removes them.

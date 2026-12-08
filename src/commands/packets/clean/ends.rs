@@ -43,9 +43,7 @@ pub(super) fn push(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
             ),
         ),
     };
-    let mut done = Done::new(status, &[], detail);
-    done.commit = Some(hash);
-    Ok(done)
+    Ok(Done::new(status, &[], detail))
 }
 
 /// The last step: the job's worktrees and local branches are removed once

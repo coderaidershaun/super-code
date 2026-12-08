@@ -46,6 +46,10 @@ pub struct RunRecord {
     pub prompt: String,
     pub final_message: Option<String>,
     pub parent: Option<i64>,
+    /// The `super-code run` process that records the run, on the machine it
+    /// runs on: what a signal to stop the run is sent to.
+    #[serde(skip)]
+    pub recorder_pid: i64,
     pub job: Option<String>,
     pub packet: Option<String>,
     /// The skill files a tool call of the agent named, as `<skill>/<file>`.
@@ -84,7 +88,6 @@ pub struct CleanStep {
     /// The concern the step belongs to, when it has one.
     pub purpose: Option<String>,
     pub runs: Vec<i64>,
-    pub commit_hash: Option<String>,
     pub detail: String,
 }
 
@@ -96,7 +99,6 @@ pub struct NewCleanStep<'a> {
     pub status: &'a str,
     pub purpose: Option<&'a str>,
     pub runs: &'a [i64],
-    pub commit_hash: Option<&'a str>,
     pub detail: &'a str,
 }
 
@@ -107,7 +109,6 @@ pub struct JobRecord {
     pub dir: String,
     pub status: String,
     pub confirmed_hash: Option<String>,
-    pub confirmed_at: Option<String>,
     pub said: Option<String>,
     pub base: Option<String>,
     pub merged_tree: Option<String>,
