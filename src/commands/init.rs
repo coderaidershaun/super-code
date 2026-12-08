@@ -63,6 +63,7 @@ pub fn run(cwd: &Path, options: &InitOptions) -> Result<(), Error> {
     }
 
     let installed = install::run(cwd, &options.install);
+    super::codebase::agents_md::write(cwd)?;
     let checked = config::check_all(cwd);
 
     if !inside_git(cwd) {

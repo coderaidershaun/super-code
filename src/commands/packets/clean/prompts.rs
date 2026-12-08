@@ -7,6 +7,19 @@ use std::path::Path;
 
 use super::Cleanup;
 
+/// The harness's rule for the comment that opens each code file, which the
+/// commenting skill leaves to super-code; the lens's gate checks it is there.
+macro_rules! opening_rule {
+    () => {
+        "Every code file of the job's change opens with a comment of at most two lines, in \
+         the file's own comment syntax, that says what the file is for, along the lines of: \
+         used for what, by doing what, so that what outcome, connecting to which modules (leave \
+         out the connection when the file has none). It comes first, after only a shebang or \
+         a line the language requires there. super-code checks that each such file opens with \
+         one."
+    };
+}
+
 /// What each writing lens is for; the method is the agent's, by its skills.
 fn task(lens: &str) -> &'static str {
     match lens {
@@ -21,18 +34,21 @@ fn task(lens: &str) -> &'static str {
              read, call and change, by the skills you were handed: names, signatures, and the \
              shape of each function."
         }
-        "commenting" => {
+        "commenting" => concat!(
             "Your lens is commenting. Make the comments of the job's changed code right, by the \
              skill you were handed: delete comments that restate the code, write the \
              non-obvious why, and keep every flag. Earlier lenses have run, so the comments \
-             must describe the code as it is now."
-        }
-        _ => {
+             must describe the code as it is now. ",
+            opening_rule!()
+        ),
+        _ => concat!(
             "This change is small, so you are its only clean-up pass. By the skills you were \
-             handed: remove dead code, fix poor names and smells, and make the comments right. \
-             Remove and merge no test: a change this small gets no tests lens, and no program \
+             handed: remove dead code, fix poor names and smells, and make the comments \
+             right. ",
+            opening_rule!(),
+            " Remove and merge no test: a change this small gets no tests lens, and no program \
              would check what a removed test caught."
-        }
+        ),
     }
 }
 
