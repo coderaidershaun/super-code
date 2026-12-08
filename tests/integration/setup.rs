@@ -224,6 +224,17 @@ fn init_sets_a_project_up_once_and_never_overwrites_a_persons_file() {
         "init says the config still holds the defaults:\n{second}"
     );
 
+    // A codebase map that cannot be written fails init, after the configs are checked.
+    let fake = Fake::without_vendor();
+    fs::create_dir(fake.project_file("AGENTS.md")).expect("a folder where the map goes");
+    let output = fake.super_code(&["init"]).output().expect("run init");
+    assert!(
+        output.status.code() == Some(1)
+            && String::from_utf8_lossy(&output.stdout).contains("ok config-default.yaml")
+            && stderr_of(&output).contains("AGENTS.md"),
+        "init checks the configs and then names the map: {output:?}"
+    );
+
     // The codebase map stays on top of AGENTS.md, CLAUDE.md imports it, and a
     // stale map is replaced while the person's own text is kept.
     let fake = Fake::without_vendor();
