@@ -73,9 +73,10 @@ pub fn stage_new(
     never: &[String],
     allowed: &dyn Fn(&str) -> bool,
 ) -> Result<NewFiles, GitError> {
-    let listed = git(dir, &["ls-files", "--others", "--exclude-standard"])?;
+    // `-z` gives each name as it is, also one with a quote or a line end.
+    let listed = git(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     let mut files = NewFiles::default();
-    for path in listed.lines().filter(|line| !line.is_empty()) {
+    for path in listed.split('\0').filter(|path| !path.is_empty()) {
         if !is_never(path, never) && allowed(path) {
             files.kept.push(path.to_owned());
         } else {

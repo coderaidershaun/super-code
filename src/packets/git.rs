@@ -31,6 +31,9 @@ const IDENTITY: [(&str, &str); 4] = [
 fn command(dir: &Path, args: &[&str], index: Option<&Path>) -> Command {
     let mut command = Command::new("git");
     command
+        // Git prints a file name that is not ASCII as an escaped, quoted
+        // string unless told otherwise; such a name names no file.
+        .args(["-c", "core.quotePath=false"])
         .args(args)
         .current_dir(dir)
         .envs(IDENTITY)
@@ -97,19 +100,38 @@ pub fn is_repository(dir: &Path) -> bool {
     git(dir, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|answer| answer == "true")
 }
 
-/// A commit of everything in `dir` that git does not ignore, tracked or not,
-/// made through a temporary index so that the index of `dir` is untouched.
-/// Its parent is `HEAD`, when there is one.
+/// The git tree of everything in `dir` that git tracks or does not ignore,
+/// written through a temporary index so that the index of `dir` is untouched.
 ///
 /// # Errors
 /// [`GitError`].
-pub fn snapshot(dir: &Path, message: &str) -> Result<String, GitError> {
+pub fn work_tree(dir: &Path) -> Result<String, GitError> {
     let index = scratch_path("index");
+    // A copy of the index of `dir` is the start: with an empty one, `add -A`
+    // would leave out every tracked file that an ignore rule matches, and a
+    // snapshot would delete it from the job's branch.
+    if let Ok(own) = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    ) {
+        // A repository with no index yet has nothing tracked to keep.
+        let _ = fs::copy(own, &index);
+    }
     let tree = checked(dir, &["add", "-A"], Some(&index))
         .and_then(|_| checked(dir, &["write-tree"], Some(&index)));
     // A file left in the system's temporary folder harms nothing.
     let _ = fs::remove_file(&index);
-    let tree = tree?;
+    tree
+}
+
+/// A commit of everything in `dir` that git tracks or does not ignore, made
+/// through a temporary index so that the index of `dir` is untouched. Its
+/// parent is `HEAD`, when there is one.
+///
+/// # Errors
+/// [`GitError`].
+pub fn snapshot(dir: &Path, message: &str) -> Result<String, GitError> {
+    let tree = work_tree(dir)?;
     match git(dir, &["rev-parse", "--verify", "-q", "HEAD"]) {
         Ok(head) => git(dir, &["commit-tree", &tree, "-p", &head, "-m", message]),
         Err(_) => git(dir, &["commit-tree", &tree, "-m", message]),

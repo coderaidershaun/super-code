@@ -2,16 +2,13 @@
 //! the cap and the stop of the request — and the meter, to support a loop that
 //! super-code counts so that no agent's stamina decides when work stops.
 
-use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
 use super::PacketPlace;
 use super::run::Ran;
 use crate::error::Error;
-use crate::packets::scratch_path;
 use crate::packets::validation::Level;
 use crate::store::{CheckRecord, JobField, PacketField};
 
@@ -43,23 +40,9 @@ fn stops_request(decision: Option<&Value>) -> bool {
 /// The git tree of the work in `tree`, written through a temporary index so
 /// that nothing of the person's is touched; `None` outside git.
 pub(super) fn tree_hash(tree: &Path) -> Option<String> {
-    let git = |args: &[&str], index: &Path| {
-        Command::new("git")
-            .args(args)
-            .current_dir(tree)
-            .env("GIT_INDEX_FILE", index)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-    };
-    let index = scratch_path("index");
-    let written = git(&["add", "-A"], &index).and_then(|_| git(&["write-tree"], &index));
-    // A file left in the system's temporary folder harms nothing.
-    let _ = fs::remove_file(&index);
-    let hash = String::from_utf8_lossy(&written?.stdout).trim().to_owned();
-    (!hash.is_empty()).then_some(hash)
+    crate::packets::git::work_tree(tree)
+        .ok()
+        .filter(|hash| !hash.is_empty())
 }
 
 /// The counted rounds in a row, newest first, in which `check` failed; a pass
@@ -290,6 +273,8 @@ pub(super) fn meter(place: &PacketPlace) -> Result<String, Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
