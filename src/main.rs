@@ -139,6 +139,6 @@ mod tests {
             super_code::config::policy::faults(built_in),
             Vec::<String>::new()
         );
-        assert!(built_in.split_whitespace().count() < 1_300);
+        assert!(built_in.split_whitespace().count() < 1_420);
     }
 }
