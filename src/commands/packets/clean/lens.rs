@@ -12,6 +12,7 @@ use super::Cleanup;
 use super::record::{Done, Record, read_record, remove_old};
 use super::runs::{Turn, run_agent};
 use super::testing;
+use crate::commands::codebase::{MAX_OPENING_LINES, opening_fault};
 use crate::error::Error;
 use crate::packets::git::{self, Committed, GitError};
 use crate::packets::scope::{self, Allowance, Checked, LensChange};
@@ -36,6 +37,19 @@ pub(super) struct Lens<'a> {
     /// It runs after the tests lens: it may change a test but not remove one,
     /// and no line a test ran may lose its test.
     pub(super) keeps_tests: bool,
+    /// Which code files must open with a short comment when it ends.
+    pub(super) openings: Openings,
+}
+
+/// The files whose opening comment super-code checks after a lens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Openings {
+    None,
+    /// Every file of the job's change: the commenting lens and the small pass.
+    Job,
+    /// The files this lens changed, so that a later lens keeps what
+    /// commenting left.
+    Changed,
 }
 
 /// The record file of a step.
@@ -180,6 +194,33 @@ fn tally(record: &Record, labels: &[String]) -> String {
     text
 }
 
+/// The code files of `openings` that do not open with a comment of at most
+/// two lines saying what the file is for, as one problem that names them.
+fn opening_faults(
+    cleanup: &Cleanup<'_>,
+    openings: Openings,
+    change: &LensChange,
+) -> Option<String> {
+    let files = match openings {
+        Openings::None => return None,
+        Openings::Job => cleanup.change.files.clone(),
+        Openings::Changed => names(change, None),
+    };
+    let faults: Vec<String> = files
+        .iter()
+        .filter_map(|file| {
+            opening_fault(&cleanup.tree.join(file)).map(|fault| format!("{file} ({fault})"))
+        })
+        .collect();
+    (!faults.is_empty()).then(|| {
+        format!(
+            "these code files do not open with a comment of at most {MAX_OPENING_LINES} lines \
+             that says what the file is for: {}",
+            faults.join(", ")
+        )
+    })
+}
+
 /// The architecture answer as the report's first words, or why it is not
 /// usable: a yes must be made in the change, or labelled with the brief.
 fn answer(
@@ -255,6 +296,9 @@ pub(super) fn writer(cleanup: &Cleanup<'_>, lens: &Lens<'_>) -> Result<Done, Err
                 Ok(text) => said = format!("{text}\n  "),
                 Err(problem) => problems.push(problem),
             }
+        }
+        if problems.is_empty() {
+            problems.extend(opening_faults(cleanup, lens.openings, &change));
         }
         if change.is_empty() && problems.is_empty() {
             git::discard(tree).map_err(failed)?;
@@ -381,6 +425,7 @@ fn label_only(
         architecture: false,
         tests: false,
         keeps_tests: false,
+        openings: Openings::None,
     };
     let (message, _) = described(cleanup, &label_lens, &runs, &change, &checked, &record);
     match git::commit_staged(tree, &message).map_err(failed)? {
