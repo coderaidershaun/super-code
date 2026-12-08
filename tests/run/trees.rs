@@ -4,13 +4,12 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use crate::packets::{VALIDATION, confirmed};
 use crate::support::{Fake, stderr_of};
 
 pub fn git(fake: &Fake, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = crate::support::test_git()
         .args(args)
         .current_dir(fake.project_file(""))
         .env("GIT_AUTHOR_NAME", "test")

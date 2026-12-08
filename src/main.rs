@@ -8,8 +8,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use super_code::commands::{
-    check, codebase, config, decision, follow, halt, install, orchestrators, packets, prompt, run,
-    runs, show, start, tree, vendors, watch,
+    check, codebase, config, decision, follow, halt, init, install, orchestrators, packets, prompt,
+    run, runs, show, start, tree, vendors, watch,
 };
 use super_code::error::{Error, HALT_EXIT};
 
@@ -40,6 +40,7 @@ enum Command {
     Start(start::StartOptions),
     Prompt(prompt::PromptOptions),
     Orchestrators(orchestrators::OrchestratorsOptions),
+    Init(init::InitOptions),
     Install(install::InstallOptions),
     Halt(halt::HaltOptions),
     Packets(packets::PacketsOptions),
@@ -65,6 +66,7 @@ fn main() -> ExitCode {
         Command::Start(options) => finish(start::run(&cwd, options)),
         Command::Prompt(options) => finish(prompt::run(&cwd, options)),
         Command::Orchestrators(options) => finish(orchestrators::run(&cwd, &options)),
+        Command::Init(options) => finish(init::run(&cwd, &options)),
         Command::Install(options) => finish(install::run(&cwd, &options)),
         Command::Halt(options) => finish(halt::run(&cwd, &options)),
         Command::Packets(options) => finish(packets::run(&cwd, &options)),
