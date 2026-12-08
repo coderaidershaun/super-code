@@ -64,6 +64,11 @@ impl VendorProcess {
         for variable in env_remove {
             command.env_remove(variable);
         }
+        // Under a git hook these name the hook's repository: the agent's git
+        // must act on the folder it works in.
+        for variable in crate::packets::git::REPOSITORY_VARIABLES {
+            command.env_remove(variable);
+        }
         command.envs(env_set.iter().map(|(name, value)| (name, value)));
         let mut child = command.spawn()?;
 

@@ -61,3 +61,20 @@ fn a_run_ends_when_its_vendor_ends_though_a_tool_holds_its_output_open() {
     );
     assert_eq!(only(&events(&stream), "result")["status"], "completed");
 }
+
+#[test]
+fn a_vendor_is_not_told_the_repository_of_a_hook_that_super_code_runs_under() {
+    let fake = Fake::replaying("codex", "codex_tool.jsonl");
+
+    fake.super_code(&["run", "--purpose", "ask-codex", "x"])
+        .env("GIT_DIR", fake.path("elsewhere/.git"))
+        .env("GIT_WORK_TREE", fake.path("elsewhere"))
+        .assert()
+        .success();
+
+    let environment = fake.environment();
+    assert!(
+        !environment.contains("GIT_DIR=") && !environment.contains("GIT_WORK_TREE="),
+        "the agent's git would act on another repository: {environment}"
+    );
+}

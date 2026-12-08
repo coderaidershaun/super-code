@@ -103,3 +103,27 @@ fn what_a_check_left_in_the_merged_tree_is_not_taken_for_a_hooks_rewrite() {
         "what a check command left behind is not part of the validated commit"
     );
 }
+
+#[test]
+fn a_check_command_is_not_told_the_repository_of_a_hook_that_super_code_runs_under() {
+    let asking = VALIDATION.replace(
+        "run: grep -q hello out.txt",
+        "run: test -z \"$GIT_DIR\" && grep -q hello out.txt",
+    );
+    let (fake, packets) = started_job(&asking, &[]);
+    finish(&fake, "o1", &packets[0], "hello\n");
+    finish(&fake, "o2", &packets[1], "hello\n");
+    fake.stdout_of(&["packets", "merge", "1"]);
+
+    let verified = fake
+        .super_code(&["packets", "verify", "1"])
+        .env("GIT_DIR", fake.path("elsewhere/.git"))
+        .assert()
+        .success();
+
+    let report = String::from_utf8_lossy(&verified.get_output().stdout).into_owned();
+    assert!(
+        report.contains("   M1 pass  run by super-code on the merged tree\n"),
+        "{report}"
+    );
+}
