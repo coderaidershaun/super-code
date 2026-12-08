@@ -54,6 +54,13 @@ fn a_claude_run_shows_the_tokens_of_each_model_call_before_it_ends() {
     assert_eq!(counting["tokens_output"], 47);
     assert_eq!(counting["tokens_cache_read"], 5000);
     assert_eq!(counting["tokens_cache_write"], 3100);
+    let watched = fake.stdout_of(&["watch", "--once"]);
+    assert!(
+        watched.contains(
+            " parent=- skills=- tokens_from=turns tokens_input=7 tokens_output=47 cost_usd=-\n"
+        ),
+        "{watched}"
+    );
     live.wait().expect("reap super-code");
 }
 
