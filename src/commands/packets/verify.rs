@@ -320,6 +320,16 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
                             return Err(error);
                         }
                     };
+                    if cleaned.replayed.is_removed() {
+                        // The merged tree and the job's branch are gone: the report
+                        // names neither, and each commit as the person's branch holds it.
+                        let tree = format!(", merged tree {}", merged.display());
+                        let branch = format!(" on super-code/{}/merged.", place.job);
+                        text = cleaned
+                            .replayed
+                            .named(&text.replacen(&tree, "", 1))
+                            .replacen(&branch, ", now on your branch.", 1);
+                    }
                     // What was not done comes first: the person reads it before anything else.
                     return print_to_stdout(&(cleaned.undone + &text + &cleaned.report));
                 }

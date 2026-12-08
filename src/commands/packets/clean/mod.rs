@@ -310,8 +310,12 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
         && let Ok(report) = fs::read_to_string(&report_file)
     {
         // The job's branch and worktree are gone, so its last report is shown as it was.
-        let undone = String::new();
-        return Ok(Cleaned { undone, report });
+        let (undone, replayed) = (String::new(), ends::Replayed::none());
+        return Ok(Cleaned {
+            undone,
+            report,
+            replayed,
+        });
     }
     let cleanup = Cleanup::open(place, store, config)?;
     let recorded = store.clean_steps(&place.job)?;
@@ -342,13 +346,31 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
     cleanup.record("remove", position::REMOVE, None, &ends::remove(&cleanup)?)?;
     store.set_job(&place.job, JobField::Status, &"finished")?;
     let undone = undone::section(&cleanup, in_the_result)?;
-    let report = report::report(&cleanup)?;
+    let mut report = report::report(&cleanup)?;
+    let replayed = match removed(store, &place.job)? {
+        true => ends::Replayed::of(&cleanup),
+        false => ends::Replayed::none(),
+    };
+    if replayed.is_removed() {
+        // The pushed branch keeps the job's own commits, so its line keeps their names.
+        let lines = report
+            .split_inclusive('\n')
+            .map(|line| match line.starts_with("Pushed: ") {
+                true => line.to_owned(),
+                false => replayed.named(line),
+            });
+        report = lines.collect();
+    }
     let saved = format!("{undone}{report}");
     fs::write(&report_file, saved).map_err(|source| Error::Io {
         path: report_file,
         source,
     })?;
-    Ok(Cleaned { undone, report })
+    Ok(Cleaned {
+        undone,
+        report,
+        replayed,
+    })
 }
 
 /// What a command is told once the job's worktrees are gone.
@@ -370,6 +392,9 @@ const REPORT_FILE: &str = "clean-report.md";
 pub(super) struct Cleaned {
     pub(super) undone: String,
     pub(super) report: String,
+    /// The job's commits as the person's branch holds them, when the job's own
+    /// branch and worktrees were removed.
+    pub(super) replayed: ends::Replayed,
 }
 
 /// The apply step, or the note that the table keeps the result on the job's branch.

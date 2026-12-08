@@ -87,10 +87,25 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     has(
         "keep-2 (ergonomics): discarded changes kept.txt, which the job did not change; name it with --outside to keep it\n",
     );
-    has("keep-3 (ergonomics): committed ");
     has("concern review: nothing\n");
-    has("Pushed: super-code/1/merged to origin as super-code/1-");
+    has("Pushed: the job's branch to origin as super-code/1-");
     has("Applied: 3 commit(s) on your branch ");
+    // The job's tree and branch are removed at its end, so the report names neither,
+    // and names each commit as the person's branch holds it.
+    let on_branch = |commit: &str| git(&fake, &["rev-parse", commit]).trim().to_owned();
+    has(&format!(
+        "keep-3 (ergonomics): committed {}: ",
+        &on_branch("HEAD")[..10]
+    ));
+    has(&format!(
+        "\nCommitted: {}, now on your branch.\n",
+        on_branch("HEAD~2")
+    ));
+    has("\nJob 1\nOrchestrators: ");
+    assert!(
+        !report.contains("super-code/1/merged") && !report.contains("-super-code/1"),
+        "{report}"
+    );
     let kept = fs::read_to_string(&log).expect("the keeps' output");
     assert!(
         kept.contains(

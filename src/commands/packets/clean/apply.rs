@@ -126,8 +126,10 @@ pub(super) fn apply(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
     };
     match bring(cleanup, &branch, &before, &tip) {
         Ok(kept) => {
+            super::ends::note_replayed(cleanup, &picked, &before, &tip);
             let detail = format!(
-                "Applied: {picked} commit(s) on your branch {name}, {} to {}{note}. {first}{kept}",
+                "Applied: {} commit(s) on your branch {name}, {} to {}{note}. {first}{kept}",
+                picked.len(),
                 short(&before),
                 short(&tip)
             );
@@ -150,16 +152,19 @@ fn not_applied(cleanup: &Cleanup<'_>, reason: &str) -> Done {
     )
 }
 
+/// The new tip, the commits of the job that were replayed, and a note.
+type Replay = (String, Vec<String>, String);
+
 /// Replays every commit of the job after its base on `before`, in a scratch
 /// worktree; a conflict, or a gating check that fails once the person's
 /// branch has moved, goes to one resolving agent. Returns the new tip, the
-/// number of commits and a note.
+/// commits that were replayed and a note.
 fn replay(
     cleanup: &Cleanup<'_>,
     scratch: &Path,
     before: &str,
     local: &str,
-) -> Result<Result<(String, usize, String), NotApplied>, Error> {
+) -> Result<Result<Replay, NotApplied>, Error> {
     let top = &cleanup.top;
     let range = format!("{}..{local}", cleanup.base);
     let listed = match git::git(top, &["rev-list", "--reverse", &range]) {
@@ -251,7 +256,8 @@ fn replay(
         true => String::new(),
         false => format!(" ({})", notes.join("; ")),
     };
-    Ok(Ok((tip, commits.len(), note)))
+    let commits = commits.into_iter().map(str::to_owned).collect();
+    Ok(Ok((tip, commits, note)))
 }
 
 /// One agent run resolves `problem` in the scratch worktree; its work is
