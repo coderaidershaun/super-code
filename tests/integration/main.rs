@@ -20,6 +20,5 @@ mod smells;
 #[allow(dead_code)]
 #[path = "../support/mod.rs"]
 mod support;
-mod tests_lens;
 mod tokens;
 mod trees;

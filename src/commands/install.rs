@@ -29,7 +29,7 @@ pub struct InstallOptions {
 
     /// Replace a file that differs from what this super-code writes
     #[arg(long)]
-    force: bool,
+    pub(super) force: bool,
 }
 
 /// # Errors

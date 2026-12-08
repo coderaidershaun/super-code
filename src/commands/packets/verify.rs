@@ -58,35 +58,13 @@ fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
     let decision = packet.decision.as_ref();
     let pattern = decision
         .and_then(super::super::orchestration::pattern_tag)
-        .unwrap_or_else(|| "-".to_owned());
+        .unwrap_or_else(|| "not recorded".to_owned());
     let workers = if workers.is_empty() {
         "none".to_owned()
     } else {
         workers.join(", ")
     };
-    let skipped = skipped_additions(decision, runs);
-    format!("Pattern {pattern}; workers: {workers}{skipped}. {minutes}m, ${cost:.2}.")
-}
-
-/// `; not run: critic (purpose critic)` for each addition the decision
-/// recommended whose roles no run took: tracked, not enforced, since the
-/// orchestrator may judge it needless.
-fn skipped_additions(decision: Option<&Value>, runs: &[RunRecord]) -> String {
-    let Some(choice) = decision.and_then(super::super::orchestration::choice_of) else {
-        return String::new();
-    };
-    let ran = |purpose: &str| runs.iter().any(|run| run.purpose == purpose);
-    let skipped: Vec<String> = choice
-        .roles
-        .iter()
-        .filter(|role| role.of != choice.pattern)
-        .filter(|role| !ran(&role.purpose) && !role.step_up.as_deref().is_some_and(ran))
-        .map(|role| format!("{} (purpose {})", role.of, role.purpose))
-        .collect();
-    match skipped.is_empty() {
-        true => String::new(),
-        false => format!("; not run: {}", skipped.join(", ")),
-    }
+    format!("Pattern {pattern}; workers: {workers}. {minutes}m, ${cost:.2}.")
 }
 
 /// Each orchestrator run's use of its vendor's own sub-agent tool, and the
@@ -168,6 +146,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
     )];
     let checked_in = super::merge::project_in(Path::new(&merged), place, &top);
     let mut text = format!("Job {}, merged tree {merged}\n", place.job);
+    text.push_str(&super::screen::recorded_setup(place));
     let mut failures = Vec::new();
     let mut tallies = Vec::new();
     for packet in &packets {

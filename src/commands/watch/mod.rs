@@ -31,7 +31,7 @@ use crate::store::{Place, Store};
 #[command(after_help = "\
 On a terminal: every job and every run of the store, newest first, each run under the run
 whose agent started it, else under its job. A row shows the run's kind (orchestrator,
-worker, helper, decision, lens, audit, agent), its label else its purpose, state, model,
+worker, helper, decision, clean-up, agent), its label else its purpose, state, model,
 time, tokens, spend and cache hit, and a run given skills has a line under its row that
 names each, ✓ before each it opened; the panel above the rows gives the facts of
 the job or run in view, the skills it was given and the skill files it opened. Tokens

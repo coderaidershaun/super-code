@@ -19,7 +19,8 @@ sequenceDiagram
     participant S as system-1
     participant O as Orchestrators
     participant W as Workers
-    participant K as Clean-up lenses
+    participant K as Clean-up orchestrator
+    participant A as Clean-up agents
     participant G as Git
 
     P->>L: /super-code and your request
@@ -38,18 +39,16 @@ sequenceDiagram
 
     L->>C: packets new, then a job and a validation file for each
     L->>C: packets ready
-    C->>S: eight yes/no questions about each job
-    S-->>C: answers
-    Note over C: The table and the config turn the answers into<br/>a pattern and the vendor, model and effort of each role (rule 10)
-    C-->>L: one screen and its hash
-    L->>P: every job, its musts, its pattern and models, the config file, and how to watch and stop the build
+    C-->>L: one screen and its hash: each job and its musts, the models of each tier, the policy's hash
+    L->>P: every job, its musts, the models, the config file, and how to watch and stop the build
     L->>C: packets start, with no approval asked (rule 9)
 
     C->>G: snapshot of your tree, one worktree for each orchestrator (rule 12)
-    C->>O: a run for each: fitted job, validation, pattern
+    C->>O: a run for each: fitted job, validation, the policy
 
+    O->>C: check pattern: the pattern it chose by the policy, and why (rule 10)
     loop until check done accepts the job (rule 11)
-        O->>C: run (a worker, by purpose)
+        O->>C: run --tier, with the skills it chose (an agent)
         C->>W: the vendor's agent, in the worktree
         W-->>O: the work
         O->>C: check run
@@ -67,15 +66,20 @@ sequenceDiagram
     Note over C: Every command check is run again on the merged tree
     C->>G: the validated commit, on the job's branch (rule 12)
 
-    loop prune, ergonomics, architecture, commenting, audit (rule 13)
-        C->>K: one freehand agent with one lens, on the job's diff
-        K-->>C: fixes, and labels for what it left
-        Note over C: Every check is run again
-        alt all pass
-            C->>G: the lens's own commit
-        else still failing after one retry
-            Note over C: The lens's work is discarded
+    C->>K: the diff, the concerns, the limits and the policy (rule 13)
+    K->>C: clean plan: concerns, order, pattern, agents
+    loop each concern in its plan
+        K->>C: run agents on tiers
+        C->>A: a recorded run
+        A-->>K: work in the job's worktree
+        K->>C: clean keep
+        Note over C: Every must, the scope, the flags and the tests are checked
+        alt all hold
+            C->>G: a commit for the concern
+        else
+            Note over C: The change is discarded, and why is told
         end
+        K->>C: clean outcome: done, nothing, or not done and why
     end
 
     C->>G: push the job's branch
@@ -105,7 +109,7 @@ Because runs have all permissions, start them only in a folder you are happy for
 
 ### 2. Every run says what it is for
 
-Each run carries a purpose, such as `code-clean-prune`. A run may also carry a very short label, so that several runs with the same purpose can be told apart. `super-code watch` shows every run under the job or the run that started it, by its label, else its purpose, with what it is (an orchestrator, a worker, a decision, a lens), the skills it was given and opened, and the tokens it spends as it goes. Its plain lines for agents put the purpose first.
+Each run carries a purpose, such as `code-lead`. A run may also carry a very short label, so that several runs with the same purpose can be told apart. `super-code watch` shows every run under the job or the run that started it, by its label, else its purpose, with what it is (an orchestrator, a worker, a decision, the clean-up), the skills it was given and opened, and the tokens it spends as it goes. Its plain lines for agents put the purpose first.
 
 ### 3. A config file decides who does what
 
@@ -121,19 +125,12 @@ The default config has these purposes:
 | Purpose | What the agent does |
 | --- | --- |
 | `code-lead` | The lead: receives your request, agrees the brief with you, and writes each orchestrator's packet. `super-code start` uses it. |
-| `code-orchestration` | One orchestrator for each feature: starts workers, reads their work, records the checks. It never writes the work itself. |
-| `code-clean-prune` | Clean-up lens: removes dead and old code, smells and rot in the job's change (rule 13). |
-| `code-clean-ergonomics` | Clean-up lens: names, signatures and the shape of the changed code. |
-| `code-clean-architecture` | Clean-up lens: answers whether the change calls for a new structure of the repository, and on yes makes it, or labels it and writes a design brief. |
-| `code-clean-tests` | Clean-up lens, after architecture: leaves the fewest tests that still catch what the job's tests caught, held by coverage and breaks that `super-code` runs. |
-| `code-clean-commenting` | Clean-up lens, last of the writers: makes the comments match the final code, and keeps every flag. |
-| `code-clean-small` | The one clean-up run of a change too small for every lens. |
-| `code-clean-audit` | Reads the cleaned-up result in a fresh context and reports findings with file and line. Point it at a frontier model of another vendor when one is available. |
-| `freehand` | Does the work with no skills and no added instructions: the worker of the freehand pattern (rule 10). |
-| `freehand-hard` | The step-up of `freehand`, for hard work or a must that keeps failing. |
-| `worker` | The worker of the harnessed and fan-out patterns: many like jobs that a command checks. |
-| `critic` | Reviews work whose errors its author could miss and no command can show. |
-| `challenger` | Argues against work whose mistakes cannot be undone. |
+| `code-orchestration` | One orchestrator for each feature: starts agents by the policy (rule 10), reads their work, records the checks. It never writes the work itself. |
+| `code-clean-orchestration` | The clean-up orchestrator: plans the concerns by the policy, starts agents on tiers, and keeps their work only through `clean keep` (rule 13). It never writes the work. |
+| `tier-small` | The tier for one small job: search, read logs, classify, extract (rule 10). |
+| `tier-standard` | The tier for a well-specified change in known files, or a fan-out worker. |
+| `tier-strong` | The tier for complex code, review, or an unclear job: the default. |
+| `tier-frontier` | The tier for architecture, a large migration, the hardest logic, or a challenger. |
 | `prompt-improve` | Rewrites a prompt that needs improving for its model (rule 5). |
 | `system-1` | Answers quick decisions in a fixed format (rule 4). |
 
@@ -152,7 +149,6 @@ Sometimes an agent needs a small decision, not a piece of work: which of three o
   |---|---|---|
   | `/super-code`, before the lead reads the request | `does the request need rewriting?`, then `rewrite the request for <model>` | `fit request` |
   | `orchestrators`, after the brief | `how many orchestrators?` | `sizing` |
-  | `packets ready`, for each packet | `which pattern for o1 <its label>?` | `choosing` |
   | `packets ready`, for each orchestrator's job | `does o1 <its label> need rewriting?`, then `rewrite o1 <its label> for <model>` | `fit job` |
   | `run --fit-prompt improve` | `does the prompt need rewriting?`, then `rewrite the prompt for <model>` | `fit prompt` |
   | an agent's `super-code decision` | its `--label` | `question` |
@@ -208,26 +204,27 @@ Before an orchestrator starts, the lead writes it a **packet**: a folder in the 
 - **Validation says what correct output looks like**, never how to do the work. Each check is one fact, shown by a command where one can show it, or else by a concrete observation that a reader who did not do the work could confirm.
 - Each check is a **must** or a **negotiable**. A must that fails is fixed; a must that cannot be met stops the work. A negotiable is tried; when it cannot be met, the reason is recorded and the work goes on.
 - `super-code` refuses a validation file that breaks its rules: no must, no must with a command, a check written as a step ("Add ...") or as an opinion ("the code is clean"), a command that cannot fail, an observation that names no place to look.
-- **You see it once, as the build starts.** `super-code` prints one screen with every orchestrator, its job and its musts with their commands, and a hash. It ends by naming the config file that gives each role its model, saying whether this job created it, and asking you to check it; then it says the build starts now, and how to watch it (`super-code watch`) and stop it (`super-code packets stop <N>`). No approval is asked. The hash binds what starts to what the screen showed: a file, a decision or a model in the config changed after the screen needs a new screen before anything starts.
+- **You see it once, as the build starts.** `super-code` prints one screen with every orchestrator, its job and its musts with their commands, and a hash. It names the models of the orchestrators and of each tier, and the hash of the policy they work by. It ends by naming the config file that gives each model, saying whether this job created it, and asking you to check it; then it says the build starts now, and how to watch it (`super-code watch`) and stop it (`super-code packets stop <N>`). No approval is asked. The hash binds what starts to what the screen showed: a file, a model in the config or the policy changed after the screen needs a new screen before anything starts.
 - **Approval can be turned back on.** With `confirm: person` in `.super-code/config-orchestration.yaml`, the screen ends instead with a choice: *Build it*, *Change something*, *Check the models first* or *Stop*, and nothing starts until you choose *Build it*. The default is `confirm: none`, and a table written before the setting existed has none.
 - **Commands are run by `super-code`, not reported by an agent.** An agent saying the tests passed is not proof; an exit status is. Only the orchestrator records the other checks, with evidence that names a place.
 - An orchestrator's job is done only when every must has passed and every negotiable has a result. A validation file changed after the screen showed it raises a halt.
 
-### 10. The pattern and the models are decided, not guessed
+### 10. The orchestrator works by the policy
 
-When the packets are ready, `system-1` reads each job and its checks and answers eight yes/no questions: can the work be split, must its steps go in order, can a command judge it, can a mistake do damage that reverting does not undo, could its author miss its own error, is it too big for one agent, is it many like jobs, does it need the strongest judgement.
+How an orchestrator uses agents is in one file you edit: `.super-code/policy.md` (see Policy below). `super-code` puts it in every orchestrator's prompt.
 
-- The model never names a pattern or a model. A table, `.super-code/config-orchestration.yaml`, turns the answers into a pattern (freehand, harnessed or fan-out), any additions (a critic or a challenger), and a purpose for each role. The purposes then come from the config as for any run.
-- The screen of `packets ready` shows each orchestrator's pattern, why, and the vendor, model and effort of each role. `super-code watch` shows `pattern <pattern>` after each orchestrator's name, and, opened, a `pattern` fact with its additions and reasons, and a `roles` fact with its models.
-- The pattern and its additions are a recommendation: the orchestrator may judge a critic or a challenger needless and skip it, and nothing stops it. The final report says so instead: each orchestrator's line gives its pattern and additions, the runs it started with their purposes, and `not run: critic (purpose critic)` for an addition no run took.
-- `super-code` writes the table when it is missing and never overwrites it. `super-code config check` refuses a table that names an unknown question or purpose.
+- The orchestrator picks its pattern by the policy (freehand by default; fan-out, harnessed, best-of-n, a critic or a challenger for a reason the policy names) and records it with `super-code check pattern <pattern> [--add critic] --reason "<why>"`. Only the orchestrator of the packet can record it.
+- It starts each agent with `super-code run --tier <tier> [--effort <effort>] [--skills a,b] --label "<few words>" "<brief>"`. The config maps each tier to a vendor and model, so the policy never names one.
+- `super-code` holds two limits on skills: a skill the library does not hold refuses the run, and `skills_max` in `config-orchestration.yaml` (3 unless set) caps the skills one agent is given.
+- `super-code watch` shows `pattern <pattern>` after each orchestrator's name, and, opened, a `pattern` fact with its reason. The final report gives each orchestrator's pattern, the runs it started, and the policy's hash.
+- A table written before the policy may still hold `questions`, `patterns`, `adds`, `step_up` and `roles`; they are ignored, and `config check` says so in one line.
 
 ### 11. The loop is counted, and a must that cannot be met stops the request
 
-Each orchestrator works in a loop: start a worker, run the checks, give the failures back, until `super-code check done` accepts the job. `super-code` counts the loop; the agent does not.
+Each orchestrator works in a loop: start agents, run the checks, give the failures back, until `super-code check done` accepts the job. `super-code` counts the loop; the agent does not.
 
 - A **round** is a `check run` or `check done` with a failure, on work that changed since the last round. Asking again on unchanged work does not count, and what the check commands themselves write (a log, a cache) is not a change of the work.
-- After a must fails 2 rounds in a row, `super-code` says to step up to the role's stronger purpose. After 4, it blocks the must itself. After 8 rounds with any failed must, it blocks the must that failed most.
+- After a must fails 2 rounds in a row, `super-code` says to step up a tier, or the effort, as the policy says. After 4, it blocks the must itself. After 8 rounds with any failed must, it blocks the must that failed most.
 - **A blocked must stops the whole request**: every other orchestrator of the job is stopped within about a second, and the blocking one a minute later, so it can end with the reason. `packets wait` prints why, and the lead tells you. (`loop.on_block: packet` in the table stops only the blocking orchestrator instead.)
 - Orchestrators are told to start other agents only with `super-code run`. Only Claude Code can be made to hold to it: its orchestrators run with `--disallowedTools Agent,Task`, and a real run showed the tool gone. Codex and Antigravity have no switch that works: Codex keeps its collaboration tools with `features.multi_agent` and `multi_agent_v2` off, and Antigravity has no option for it. On those vendors it rests on the instruction.
 - Every `check` command ends with a meter: time, runs, tokens, cost and round so far.
@@ -242,35 +239,46 @@ No agent writes into your working tree.
 - A writer that works in parallel with another gets its own worktree (`super-code tree new`, then `tree merge`). `super-code run` refuses a second writer in one worktree of a packet.
 - At the end, `packets merge` merges every finished orchestrator's branch into one tree, and `packets verify` runs every command check again on it. The report says which checks super-code ran and which rest on the orchestrator's word.
 - **Once validation has passed, the work is committed.** When every must passes on the merged tree, `packets verify` itself commits the whole change as one commit on the job's branch `super-code/<N>/merged`, never on your branch. The validation was on the screen before the build started, so no yes is asked here. The message comes from recorded facts: the goal from the brief, then for each orchestrator how many musts a command proved and how many rest on its word, and each negotiable not met with its reason. Your repository's hooks run as usual. A hook that rewrites files has them added and the commit is tried once more; a hook that refuses is treated like a failed must: verify fails with the hook's output, nothing is committed, and the work goes back through the loop. The commit's hash is printed and recorded, and the steps that follow carry on from it.
-- **The result is committed onto your branch, with no question.** When the clean-up ends, `super-code` replays the job's commits (the validated commit and each lens's) on the branch you had checked out at `packets start`, in a scratch worktree, and moves your branch to them. Your uncommitted work that was in the snapshot is yours, not the job's: it is not in these commits and stays uncommitted in your tree. Your branch is not pushed; merging into your default branch is a separate decision. Case by case:
+- **The result is committed onto your branch, with no question.** When the clean-up ends, `super-code` replays the job's commits (the validated commit and each clean-up commit) on the branch you had checked out at `packets start`, in a scratch worktree, and moves your branch to them. Your uncommitted work that was in the snapshot is yours, not the job's: it is not in these commits and stays uncommitted in your tree. Your branch is not pushed; merging into your default branch is a separate decision. Case by case:
   - *Nothing changed since the start*, or only uncommitted files the job did not touch: your branch fast-forwards, the job's files appear in your tree, and your uncommitted changes stay as they are.
-  - *You committed since*: the job's commits go on top of yours. When they conflict, or a gating check fails on the combination, one `freehand` agent resolves it in the scratch worktree; its work is kept only with no conflict marker left and every gating check passing.
+  - *You committed since*: the job's commits go on top of yours. When they conflict, or a gating check fails on the combination, one `tier-strong` agent resolves it in the scratch worktree; its work is kept only with no conflict marker left and every gating check passing.
   - *You switched to another branch*: the branch you started on gets the commits; your tree, on the other branch, is not touched.
   - *Your uncommitted changes touch files the job changed*: they are set aside in a stash, tried on the result in a scratch worktree, and, when they fit, put back on top, uncommitted. When they do not fit, they are put back at once and nothing is applied.
   - *No branch was checked out, or it is gone, or the agent cannot resolve a conflict*: nothing of yours changes. The job's branch stands, committed and pushed where there is a remote, and the final message says it was not applied, why, and that `super-code clean <N>` tries again.
   - `apply: none` in `config-orchestration.yaml` keeps the old behaviour: the result stays on the job's branch.
 - `packets remove` removes the job's worktrees and local branches; nothing is removed on its own. It refuses while the job's branch is the only copy of its result (not committed onto your branch, not copied into your tree, not pushed), and says so; `--force` removes it anyway.
 
-### 13. Validated work is cleaned up, one lens at a time, then pushed
+### 13. Validated work is cleaned up by one orchestrator, then pushed
 
 When the validated commit exists, the orchestrators are finished, and `packets verify` goes straight on to the clean-up. No agent decides whether it runs. `super-code clean <N>` runs it alone, or resumes it after an interruption.
 
 - The clean-up looks only at the job's change: the diff from the base to the validated commit.
-- `super-code` runs a fixed pipeline of freehand agents, one lens each, one after another, on the job's branch: prune, ergonomics, architecture, tests, commenting, then an audit. Each lens is a purpose, so its vendor, model and skills are yours to set. The order, and which lenses run, are in `config-orchestration.yaml` (`clean:`); a table written before the clean-up existed gets the built-in one, and `packets start` halts when a clean-up purpose is in no config.
-- A change of fewer than 50 changed lines gets one run of `code-clean-small` instead (`clean.small_below`). A one-line fix does not pay for five agents. That run has no architecture lens and no audit: a change that small does not reshape a repository.
-- **Each lens resolves what it finds, now.** It labels only what it cannot resolve here, or what is not worth it: a comment `SMELL: <the problem, and why it is left>` at its place in the code. It writes what it resolved to `jobs/<N>/clean/<lens>.json`. The report gives each lens's count of resolved findings, marked as its word, and its labels, found by `super-code` in the diff, each with file, line and reason. A lens that labels much and resolves little shows in the report.
-- A lens may change only the files the job changed, and delete only files the job added. Two narrow exceptions, each checked from the diff: the ergonomics lens may update a caller in another file when it renames a name of the job's change, and the architecture lens may when it moves, splits, merges or renames something of the job's change. Each such move must be recorded, must name something in the job's diff, and the other file must lose a line with the old name and gain one with the new. Every such file is listed in the report and the commit message. Whether the edit in that file is only the move rests on the gate and on the agent's word.
-- **Every code file opens with a comment that says what it is for.** The commenting lens and the small pass are told the form: at most two lines, in the file's own comment syntax, along the lines of "used for what, by doing what, so that what outcome, connecting to which modules". It is the harness's rule, so the commenting skill leaves it out. After either one, `super-code` checks each code file of the job's change (every language `codebase` knows) for an opening comment that `codebase --with-context` can read, of at most two lines, and a file without one fails the gate like a failed check, with the files named. The audit's fix run is held to the same check for the files it changes, so the comments are there at the end. The wording is not checked. Allowed: a shebang, an encoding line or another line the language requires before the comment; a licence header before it; a file marked generated (`@generated`, `DO NOT EDIT`) in its first lines; an empty file; and a file in no language `codebase` knows, such as JSON or Markdown. Files the job did not change are left alone.
-- A lens may not remove a comment flagged `SMELL:`, `SAFETY:`, `WARNING:` or `HAZARD:` while the code after it stays. When it resolves the problem by changing or removing that code, the flag goes in the same change. `super-code` checks this from the diff.
-- **New files.** A new file is committed when git does not ignore it and it does not match the never-list in `config-orchestration.yaml` (`new_files.never`): caches and build output such as `__pycache__/`, `*.pyc`, `node_modules/`, `target/`, `dist/`, `build/`, `.DS_Store`. This holds for `packets merge` too. In the clean-up, only the architecture lens may add files, and only in a folder of a job file or below it; and the tests lens, only test files. A new file a lens may not add is removed before its checks run, so the checks judge exactly what would be committed. Every new file committed, and every one left out, is listed in the commit message and the report.
-- After each lens, `super-code` runs every must's command again, and every negotiable's command that passed. When all pass, the lens's work is its own commit, with a message built from facts: the lens, its files, its lines, files outside the job's diff, new files, and the number of labels. When a check or a limit fails, the lens is resumed once with the failure. If it still fails, its work is discarded, and it is resumed once more to label what it could not resolve: comment lines only, in the job's files, gated again. A lens that changes nothing is a valid result.
-- **The tests lens leaves the fewest tests that still catch what the job's tests caught** (docs/tests-lens.md). By the test skills it merges small tests into broad ones through the public surface, deletes tests that restate the code, repeat another or cannot fail, moves a lasting rule into a fitness test, and keeps a unit test only for dense logic an outer test cannot reach cheaply, saying why. The musts cannot judge a removed test, so `super-code` holds this lens itself: it runs the project's coverage command (`clean.tests.coverage`) before and after, and a line a test ran before that no test runs now fails the lens like a failed must; each removed test needs a break, one line of the code under test made wrong, that `super-code` applies and the remaining tests must catch; a test a must's command names keeps its name and file. It may add test files, and outside the job's diff only add lines to a test file. Where coverage cannot be measured the report says so, and that the claim rests on the lens's word and its breaks. The report counts tests and their lanes before and after, gives coverage before and after, each break, each unit test kept with its reason, and what it left. The small pass touches no test.
-- The architecture lens answers yes or no, with reasons: does this change call for a material change to the repository's structure? On yes it makes the change in this run. It labels instead only when the change cannot be made safely or is not worth it: then a `SMELL:` label, and a design brief in the job folder, which the report names with how to start it as a new `/super-code` job.
-- The audit only reads. Each finding must name a file and a line that exist, or it is dropped. Every finding then goes to one fix run of `freehand` (`clean.audit.fix`), never the audit's author, which decides finding by finding to fix it or leave it, and records a reason for each one left. Its work is gated like any lens, with one resume on a failed check; work that still fails is discarded. It and the commenting lens, which also run after the tests lens, may change a test but never remove one: super-code counts the tests by name, and checks line coverage where it can, after each of them (docs/tests-lens.md). You are never asked: each finding not fixed is in the final message with its reason.
-- The clean-up never undoes the validated commit, and never blocks the job.
+- `super-code` starts one clean-up orchestrator (`code-clean-orchestration`) on the job's branch. It is given how to read the diff, the concerns, the limits and the policy. The concerns are `clean.concerns` in `config-orchestration.yaml`, each a title and a short goal: prune, ergonomics, architecture, tests, commenting, smells, and a last independent review. Add, drop or rewrite them there.
+- By the policy, the orchestrator decides which concerns apply, their order, the pattern, and each agent's tier, effort and skills, and records that plan (`clean plan`). `watch` shows the plan and each concern's outcome.
+- **Only `super-code clean keep` commits.** It stages the change and holds it to every must and negotiable that passed, the job's files (a file outside them needs `--outside <path>`, listed in the commit message), the flags (`SMELL:`, `SAFETY:`, `WARNING:`, `HAZARD:` go only with the code they flag), the never-commit list, an opening comment of at most two lines on every code file the change touches, and, when tests are removed, the tests a must names and line coverage measured before and after (`clean.tests.coverage`). It commits, or discards the change and says why.
+- **Every concern ends with an outcome** (`clean outcome`): done, nothing to do, or not done with a reason. A concern with none is not done, "no outcome recorded".
+- The orchestrator has a time limit and a cap on the agents it starts (`clean.minutes`, `clean.max_runs`). The clean-up never undoes the validated commit, and never blocks the job.
 - At the end, the job's branch is pushed to `origin` (or the only remote) as `super-code/<N>-<base>`, where `<base>` is 7 hex digits of the job's base commit so that two clones of one remote do not push the same name, never by force, with your hooks. With no remote, or a refused push, the report says so and the branch stays local; `super-code clean <N>` tries the push again. No pull request is opened.
-- The report gives each lens with what it changed, or why it changed nothing or was discarded, its resolved and labelled counts, the architecture answer, the audit's findings, the time and cost of each run, the pushed branch and the commits on your branch. The lead shows it unchanged and asks nothing.
-- **Everything not done comes first.** The final message opens with `NOT DONE: <n> thing(s) were left undone. Read these first.` and one line for each: a flaw found and not fixed with its reason, a negotiable not met, a lens whose work was not kept, a `SMELL:` label left in the code, a push or an apply that did not happen. When there is none, one line says so.
+- The report gives the plan, each kept or discarded change and why, each concern's outcome, the orchestrator's time and cost and the agents it started, the pushed branch and the commits on your branch. The lead shows it unchanged and asks nothing.
+- **Everything not done comes first.** The final message opens with `NOT DONE: <n> thing(s) were left undone. Read these first.` and one line for each: a negotiable not met, a concern not done with its reason, a change discarded for a concern not done, a code file without an opening comment, a `SMELL:` label left in the code, a push or an apply that did not happen. When there is none, one line says so.
+
+### Policy
+
+`.super-code/policy.md` is the one place that says how work is orchestrated: a decision tree, walked from the top, that gives the pattern, its additions, the tier and the effort, where agents run (`super-code run`, a writer in its own worktree), the tiers and efforts, how to brief each tier, how to find skills and how few to give, and how to judge work and when to step up. Each rule cites its source in a short marker, and a list at the end names them; agents are told not to open a source unless two rules conflict on their task. `super-code init` writes it from the built-in default, and leaves an edited one as it is unless given `--force`. It is committed with the configs.
+
+- Edit it in plain words to change how orchestrators work; the next `packets ready` shows its new hash.
+- `super-code` checks what a program can: under 2,500 words, and every `` `super-code <command>` `` it names exists (`config check`, also run by `init`).
+- What `super-code` holds by program stays in `config-orchestration.yaml`: the loop limits, `skills_max`, `confirm`, `apply`, the clean-up and the never-commit list.
+
+The clean-up's cost, measured on one small change (a `median` function and its tests, about 30 changed lines), against the single clean-up run super-code made before the clean-up orchestrator:
+
+| Clean-up | Cost | Time |
+| --- | --- | --- |
+| One run, before the orchestrator (opus, medium) | $0.27 | 19s |
+| Orchestrator, with the default policy (`strong` agents) | $0.93 | 88s |
+| Orchestrator, with a policy that asks for `small` agents | $0.26 | 95s |
+
+The orchestrator itself costs about $0.25 a job; the tiers the policy picks decide the rest.
 
 ### Skills
 
@@ -280,7 +288,7 @@ A skill is a folder of Markdown rules, such as `code-tdd`. Skills come from [sup
 
 1. The caller passes a purpose and a prompt, and may name a config.
 2. `super-code` reads the config and finds the vendor, model, effort level and skills for that purpose.
-3. It checks them. A vendor it does not know or an effort the vendor cannot run stops the run before anything starts. A skill that does not exist raises a halt (rule 8).
+3. It checks them. A vendor it does not know or an effort the vendor cannot run stops the run before anything starts. A skill in a config that does not exist raises a halt (rule 8); one given with `--skills` refuses the run.
 4. It fetches the skills and adds a short note to the top of the prompt that says where they are.
 5. It starts the vendor's CLI and streams the events.
 6. It saves the run and its events to the store as they arrive, and the tokens of each model call where the vendor reports them as it goes.
@@ -330,9 +338,9 @@ super-code halt show [--all] | raise <CODE> "<message>"
 
 **Init.** Run `super-code init` once in a project; with `--database-url postgres://user:password@host:5432/database` it keeps the project's records in that database instead of the SQLite file (see The store below). It never asks. It writes the default config, the prompt notes and the orchestration table into `.super-code/`, writes the `/super-code` command for each vendor, writes the codebase map into `AGENTS.md`, and checks every config, skill names included. The map is a block between `<!-- super-code:codebase -->` and `<!-- /super-code:codebase -->` that tells every agent in the project to run `super-code codebase` (with `--only code`, `--only <language>`, `--with-context`, `--for-human`) and `super-code smells` before searching the tree by hand; its text comes from the commands' own help. `AGENTS.md` is made when missing; the block is replaced when it is there, and put on top otherwise, and the rest of the file is never touched. Codex, Antigravity, Cursor and Copilot read `AGENTS.md`; Claude Code reads `CLAUDE.md`, so `init` adds one line, `@AGENTS.md`, at the end of `CLAUDE.md` (making it when missing) unless a line already imports it, and changes nothing else there. A file that is there is left as it is, so it is safe to run again. It ends with the same check as `config check`. The models in the default config are super-code's considered defaults; edit `.super-code/config-default.yaml` to choose your own. After the lines for machines, `init` ends with a plain statement: the full path of the default config, whether this run created it, and that you should check its models; then where the records are: the file, or the database, its schema and that the connection works, with the repository the project records as. A folder that is not in a git repository gets a note, since a job needs one.
 
-**Watch.** Run `super-code watch` anywhere in the project that runs the job: it shows the runs of that project only, and the footer of the view names the store, the file or the database without its password, and the repository. On a terminal the view is live and is read again every two seconds. The home screen lists every job, and every run that hangs under no job, newest first, with a `●` while it or a run below it is at work; an empty store says so and why. Enter opens a row: its facts on top, and every run below it as a tree. A run hangs under the run whose agent started it, else under its job: the orchestrators of `packets start`, the lenses of the clean-up and the `system-1` decisions of `start`, `orchestrators` and `packets ready` hang under their job, and the workers an orchestrator starts hang under it. The session you talk to is not a run, so a job is the top of its tree. A row shows what the run is (orchestrator, worker, helper, decision, lens, audit or agent; a decision of super-code's own shows its step instead, such as `sizing` or `choosing`, see section 4), its label else its purpose (an orchestrator's followed by the word pattern and its pattern and additions, such as `pattern fan-out+critic`; on a narrow terminal the kind shortens to `orch` and the label gives way first), its state, model, time, tokens, spend, cache hit, and on a line under it, inside the tree, the name of every skill it was given, `✓` before each it opened (`watch --once` marks them the same way in `skills=`); the facts list an orchestrator's pattern with the reasons the decision gave, and its roles with their models, the skills it was given and each skill file it opened, and add up the tokens of every run below. Claude Code and Antigravity report the tokens of each model call, so their tokens show as the run goes, marked `≈` until the vendor's own total replaces them at the end; Claude tells a call's output only at the end, so `out` stays low until then. Codex and Cursor report tokens only at the end, and Copilot not at all. An open halt takes the line under the top bar; a store that cannot be read takes it first, as a `STORE` line, while the view keeps what it read last and tries again. `?` lists the keys and `q` quits. Elsewhere, or with `--once`, it prints one plain `key=value` line for each run in progress, for agents and scripts (an orchestrator's has `pattern=` and `adds=`): an open halt first as a `HALT` line, and a stopped request keeps a line with what was blocked and why.
+**Watch.** Run `super-code watch` anywhere in the project that runs the job: it shows the runs of that project only, and the footer of the view names the store, the file or the database without its password, and the repository. On a terminal the view is live and is read again every two seconds. The home screen lists every job, and every run that hangs under no job, newest first, with a `●` while it or a run below it is at work; an empty store says so and why. Enter opens a row: its facts on top, and every run below it as a tree. A run hangs under the run whose agent started it, else under its job: the orchestrators of `packets start`, the clean-up orchestrator and the `system-1` decisions of `start`, `orchestrators` and `packets ready` hang under their job, and the workers an orchestrator starts hang under it. The session you talk to is not a run, so a job is the top of its tree. A row shows what the run is (orchestrator, worker, helper, decision, clean-up or agent; a decision of super-code's own shows its step instead, such as `sizing`, see section 4), its label else its purpose (an orchestrator's followed by the word pattern and its pattern and additions, such as `pattern fan-out+critic`; on a narrow terminal the kind shortens to `orch` and the label gives way first), its state, model, time, tokens, spend, cache hit, and on a line under it, inside the tree, the name of every skill it was given, `✓` before each it opened (`watch --once` marks them the same way in `skills=`); the facts list an orchestrator's pattern with the reason it recorded, the clean-up's plan and each concern's outcome, the skills it was given and each skill file it opened, and add up the tokens of every run below. Claude Code and Antigravity report the tokens of each model call, so their tokens show as the run goes, marked `≈` until the vendor's own total replaces them at the end; Claude tells a call's output only at the end, so `out` stays low until then. Codex and Cursor report tokens only at the end, and Copilot not at all. An open halt takes the line under the top bar. `?` lists the keys and `q` quits. Elsewhere, or with `--once`, it prints one plain `key=value` line for each run in progress, for agents and scripts (an orchestrator's has `pattern=` and `adds=`, the clean-up's `plan=` and `concerns=`): an open halt first as a `HALT` line, and a stopped request keeps a line with what was blocked and why.
 
-**Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default, and `none` for the purpose `freehand`. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run. `--allow-inexact` runs a model and effort that would be refused, and records why.
+**Run.** `--purpose`, or `--tier small|standard|strong|frontier` for the purpose `tier-<tier>`, is required. `--skills a,b` gives the agent those skills in place of the purpose's, at most `skills_max`. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run. `--allow-inexact` runs a model and effort that would be refused, and records why.
 
 **The `/super-code` command.** `super-code init` writes it into the project; a file that is there and differs is left as it is unless `--force` is given. A project installed before the build and its result went ahead without approval has the old text, whose lead still asks you to confirm the brief, the build and the result: run `super-code init --force` from its root to get the new one (it replaces any change you made to those two files).
 
@@ -346,7 +354,7 @@ super-code halt show [--all] | raise <CODE> "<message>"
 
 **Orchestrators.** `super-code orchestrators` reads the brief from `--brief-file`, an argument or stdin, and prints one line for each orchestrator, `label=<label>`, and nothing else. A label is one line of at most 40 characters, and no two are the same.
 
-**Packets.** `packets new <N>` reads `orchestrators.txt` and makes `o1/`, `o2/` and so on, each with an empty `job.md` and a `validation.yaml` whose comments give the format and its rules. `packets ready <N>` lists every fault, one line each, and refuses until there are none; then it fits each `job.md`, decides each pattern, records the hash of the files and decisions as what may start, and prints the screen, which ends with `To start: super-code packets start <N>   # hash <h>`. It decides each pattern once, but takes each role's vendor, model and effort from the config every time, so a model changed after the screen shows on the next one, with a new hash. With `confirm: person` in the table, `ready` records nothing; its screen ends with the choice and `To confirm: super-code packets confirm <N> --said "Build it" --hash <h>`. `packets confirm` takes that hash and, as `--said`, the label of the option the person chose; it refuses every label but "Build it", and says what the option chosen asks of the lead. An agent could still pass that label itself, as it could pass any words before; the record holds the label it was given.
+**Packets.** `packets new <N>` reads `orchestrators.txt` and makes `o1/`, `o2/` and so on, each with an empty `job.md` and a `validation.yaml` whose comments give the format and its rules. `packets ready <N>` lists every fault, one line each, and refuses until there are none; then it fits each `job.md`, records the hash of the files, the models and the policy as what may start, and prints the screen, which ends with `To start: super-code packets start <N>   # hash <h>`. A model or the policy changed after the screen shows on the next one, with a new hash. With `confirm: person` in the table, `ready` records nothing; its screen ends with the choice and `To confirm: super-code packets confirm <N> --said "Build it" --hash <h>`. `packets confirm` takes that hash and, as `--said`, the label of the option the person chose; it refuses every label but "Build it", and says what the option chosen asks of the lead. An agent could still pass that label itself, as it could pass any words before; the record holds the label it was given.
 
 **Check.** The packet comes from `SUPER_CODE_PACKET` or `--packet DIR`. `check run` runs the checks that have a command, in the tree under test, with `sh -c`, and prints `M2 fail: exit 101 (expected 0)` and the last 30 lines of output for each failure. `check pass` refuses a check that has a command, and evidence that names no place. `check fail` takes only a negotiable, `check block` only a must. `check done` runs every command again and accepts the job only when every must passes and every negotiable has a result.
 
@@ -410,9 +418,9 @@ ask-copilot: { vendor: copilot, model: claude-haiku-5.5,  effort: low }
 
 **Exit status:** 0 when the run completed or the decision was given; 1 when it failed, was killed or was refused; 2 for a wrong command line; 3 for a halt. Errors and warnings are on stderr, one line each.
 
-**The store** is `.super-code/runs.db`, a SQLite file, unless a Postgres database URL is set: then it is that database, and only that. The URL is the first of `--database-url`, `SUPER_CODE_DATABASE_URL`, and `.super-code/database.yaml`, which `super-code init --database-url URL` writes readable by you alone; a URL wins over `--store`. A URL that is set and cannot be reached is the halt `store-unreachable`, never a reason to use the file, so a project's records are never split between two stores without anyone knowing. The folder's own `.gitignore` keeps everything but the configs out of Git. `--store DIR` or `SUPER_CODE_STORE` moves the SQLite file; a file made by an older `super-code` keeps its runs and gains what is new when it is first opened. A project that moves to a database leaves its earlier runs in the file, and `init` says so: nothing copies them over.
+**The store** is `.super-code/runs.db`, a SQLite file, unless a Postgres database URL is set: then it is that database, and only that. The URL is the first of `--database-url`, `SUPER_CODE_DATABASE_URL`, and `.super-code/database.yaml`, which `super-code init --database-url URL` writes readable by you alone; a URL wins over `--store`. A URL that is set and cannot be reached is the halt `store-unreachable`, never a reason to use the file, so a project's records are never split between two stores without anyone knowing. The folder's own `.gitignore` keeps everything but the configs and the policy out of Git. `--store DIR` or `SUPER_CODE_STORE` moves the SQLite file; a file made by an older `super-code` keeps its runs and gains what is new when it is first opened. A project that moves to a database leaves its earlier runs in the file, and `init` says so: nothing copies them over.
 
-Any database a URL can name works: local, remote, over a Unix socket (`postgres://user@%2Fvar%2Frun%2Fpostgresql/database`), or hosted with TLS (`?sslmode=require` encrypts, as `psql` does; `verify-ca` and `verify-full` check the certificate against the public authorities or `sslrootcert=FILE`; `sslcert` and `sslkey` give a client certificate). The tables go in the connection's schema, `public` unless `?options=-csearch_path%3Dname` names another, which is made when it is missing. Messages name the database without its password. Every run `super-code` starts is given `SUPER_CODE_PROJECT` and either `SUPER_CODE_STORE` or `SUPER_CODE_DATABASE_URL`, so it records where its parent does; an agent's shell can therefore read the URL. Each `super-code` process holds one connection while it works: about one per agent at work, plus one for each orchestrator and for `watch`, so twenty agents need about 25. A hosted plan that allows fewer needs its provider's pooled endpoint.
+Any database a URL can name works: local, remote, over a Unix socket (`postgres://user@%2Fvar%2Frun%2Fpostgresql/database`), or hosted with TLS (`?sslmode=require` encrypts, as `psql` does; `verify-ca` and `verify-full` check the certificate against the public authorities or `sslrootcert=FILE`; `sslcert` and `sslkey` give a client certificate). The tables go in the connection's schema, `public` unless `?options=-csearch_path%3Dname` names another, which is made when it is missing. Messages name the database without its password. Every run `super-code` starts is given `SUPER_CODE_PROJECT` and either `SUPER_CODE_STORE` or `SUPER_CODE_DATABASE_URL`, so it records where its parent does; an agent's shell can therefore read the URL. Each `super-code` process holds one connection while it works, because a run commits each event as it arrives and looks for a halt every second: about one per agent at work, plus one for each orchestrator and for `watch`, so twenty agents need about 25, and a central database fed by several harnesses needs that many for each. Short-lived connections would not lower this (a run is never idle for long) and would pay a TLS handshake per event; one connection per job tree would need a process to share it, which super-code does not have. So for a hosted database, use the provider's pooled endpoint: a transaction-mode pooler that keeps prepared statements (PgBouncer 1.21 or newer with `max_prepared_statements` set, or the pooler a hosted provider gives), since super-code's client prepares each statement. A pooler has not yet been tried with super-code.
 
 **One database for every project.** Many projects can record into one central database. A project is one clone: its id, made the first time it records, is kept in its `database.yaml`, every row carries it, and run and job numbers count per project, so two clones never share a number. The `project` table names each one by `repo`, the repository as the world knows it, and `host`, the machine; both are refreshed whenever `super-code` starts there, so a renamed repository takes its old rows with it. `repo` is `git config super-code.repo` when set, else the path of the `origin` remote with no host, user or token (`https://x:token@github.com/acme/widget.git` is `acme/widget`), else the project folder's name. The view `runs` is every run with its `repo` and `host`:
 

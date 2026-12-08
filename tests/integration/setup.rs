@@ -125,8 +125,12 @@ fn init_sets_a_project_up_once_and_never_overwrites_a_persons_file() {
             && lines[2].ends_with("config-orchestration.yaml"),
         "init writes only the missing notes:\n{first}"
     );
+    assert!(
+        lines[3].starts_with("wrote ") && lines[3].ends_with(".super-code/policy.md"),
+        "init writes the policy:\n{first}"
+    );
     assert_eq!(
-        lines[3..5],
+        lines[4..6],
         [
             format!("wrote path={CLAUDE_ENTRY} vendors=claude").as_str(),
             &format!("wrote path={AGENTS_ENTRY} vendors=codex,agy"),
@@ -134,41 +138,56 @@ fn init_sets_a_project_up_once_and_never_overwrites_a_persons_file() {
         "init installs the entry points"
     );
     assert!(
-        lines[5].starts_with("wrote ")
-            && lines[5].ends_with("AGENTS.md")
-            && lines[6].starts_with("wrote ")
-            && lines[6].ends_with("CLAUDE.md"),
+        lines[6].starts_with("wrote ")
+            && lines[6].ends_with("AGENTS.md")
+            && lines[7].starts_with("wrote ")
+            && lines[7].ends_with("CLAUDE.md"),
         "init writes the codebase map and has CLAUDE.md import it:\n{first}"
     );
     assert_eq!(
-        lines[7..9],
+        lines[8..11],
         [
             "ok config-orchestration.yaml",
+            "ok policy.md",
             "ok config-default.yaml purposes=1"
         ],
         "init checks the configs"
     );
     let config = fake.config_path("default").display().to_string();
-    assert_eq!(lines[9], "", "a blank line before the statement");
+    assert_eq!(lines[11], "", "a blank line before the statement");
     assert_eq!(
-        real(lines[10]),
+        real(lines[12]),
         format!("Config file: {}", real(&config)),
         "the statement names the config"
     );
     assert_eq!(
-        lines[11], "It was there already, and differs from super-code's defaults.",
+        lines[13], "It was there already, and differs from super-code's defaults.",
         "the statement says the config is the person's"
     );
     assert!(
-        lines[12].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"),
+        lines[14].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"),
         "the statement says to check the models: {}",
-        lines[12]
+        lines[14]
     );
     let second = fake.stdout_of(&["init"]);
     assert!(
         !second.contains("wrote ")
             && second.contains(&format!("unchanged path={CLAUDE_ENTRY} vendors=claude")),
         "a second init writes nothing:\n{second}"
+    );
+    // An edited policy stays, unless --force replaces it.
+    let policy = fake.work().join(".super-code/policy.md");
+    fs::write(&policy, "My own policy.\n").expect("edit the policy");
+    fake.super_code(&["init"]).assert().success();
+    assert_eq!(
+        fs::read_to_string(&policy).expect("policy"),
+        "My own policy.\n",
+        "init leaves an edited policy"
+    );
+    let forced = fake.stdout_of(&["init", "--force"]);
+    assert!(
+        forced.contains("replaced ") && forced.contains("policy.md"),
+        "--force replaces the policy:\n{forced}"
     );
 
     // `init` of a project with no config says it made the example; a config

@@ -6,7 +6,7 @@
 use serde_json::Value;
 
 use crate::support::database::{record_new_fakes_in, server};
-use crate::support::job::{VALIDATION, finish, git, project, started};
+use crate::support::job::{VALIDATION, act, finish, git, project, started, with_remote};
 use crate::support::{Fake, stderr_of};
 
 #[test]
@@ -25,8 +25,16 @@ fn the_sqlite_and_the_postgres_store_give_back_the_same_records_of_one_job() {
             client.query_one(&sql, &[]).expect("a count").get(0)
         })
         .collect();
-    assert_eq!(counts, [4, 2, 4], "the job was recorded in the database");
+    assert_eq!(counts, [3, 2, 6], "the job was recorded in the database");
     for (file, database) in on_file.lines().zip(on_database.lines()) {
+        let same = file
+            .chars()
+            .zip(database.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let from = same.saturating_sub(60);
+        let part = |line: &str| line.chars().skip(from).take(160).collect::<String>();
+        assert_eq!(part(file), part(database), "the stores differ");
         assert_eq!(file, database, "the stores differ");
     }
     assert_eq!(on_file.lines().count(), on_database.lines().count());
@@ -41,10 +49,22 @@ fn told(url: Option<&str>) -> String {
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");
     fake.stdout_of(&["packets", "merge", "1"]);
+    // The clean-up records its plan, a change kept and each concern's outcome.
+    let orchestrator = r#"
+    super-code clean plan "prune, tests; freehand; prune by one tier-small agent"
+    echo more >> out.txt
+    super-code clean keep --concern prune --message "Say more." > /dev/null
+    super-code clean outcome prune done
+    for concern in ergonomics smells tests architecture commenting review; do
+      super-code clean outcome $concern nothing
+    done"#;
+    act(&fake, orchestrator, "");
+    with_remote(&fake);
+    let mut told = fake.stdout_of(&["packets", "verify", "1"]);
     let newest: Value =
         serde_json::from_str(&fake.stdout_of(&["show", "--json"])).expect("a record");
     let runs = newest["run"].as_i64().expect("a run number");
-    let mut told = fake.stdout_of(&["packets", "show", "1"]);
+    told.push_str(&fake.stdout_of(&["packets", "show", "1"]));
     for run in 1..=runs {
         let run = run.to_string();
         for flag in ["--json", "--events", "--raw"] {
@@ -58,7 +78,8 @@ fn told(url: Option<&str>) -> String {
     // The fake's folder, by its real path and by the one the test made.
     let folder = fake.path("");
     let real = folder.canonicalize().expect("the fake's folder");
-    told.replace(&real.display().to_string(), "<fake>/")
+    without_commits(&told)
+        .replace(&real.display().to_string(), "<fake>/")
         .replace(&folder.display().to_string(), "<fake>/")
         .lines()
         .map(without_times)
@@ -66,13 +87,44 @@ fn told(url: Option<&str>) -> String {
         .join("\n")
 }
 
+/// `text` with each full commit hash, 40 hex digits, as `<commit>`.
+fn without_commits(text: &str) -> String {
+    let mut out = String::new();
+    let mut run = String::new();
+    for c in text.chars().chain(['\n']) {
+        if c.is_ascii_hexdigit() {
+            run.push(c);
+            continue;
+        }
+        out.push_str(if run.len() == 40 { "<commit>" } else { &run });
+        run.clear();
+        out.push(c);
+    }
+    out.pop();
+    out
+}
+
+/// A commit's hash, which changes with the time it was made.
+fn is_commit(word: &str) -> bool {
+    word.len() >= 7 && word.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// A line with what no two runs share taken out: the times of a record,
-/// and the folder a decision ran in, which is new each time.
+/// commits, and the folder a decision ran in, which is new each time.
 fn without_times(line: &str) -> String {
     let Ok(Value::Object(mut record)) = serde_json::from_str::<Value>(line) else {
         let field = |part: &str| match part.split_once('=') {
             Some((key, _)) if key.ends_with("_at") => format!("{key}=<time>"),
-            _ => part.to_owned(),
+            _ => part
+                .split('-')
+                .map(
+                    |piece| match is_commit(piece.trim_end_matches(['.', ',', ':', ')'])) {
+                        true => "<commit>",
+                        false => piece,
+                    },
+                )
+                .collect::<Vec<&str>>()
+                .join("-"),
         };
         return line
             .split(' ')

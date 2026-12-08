@@ -2,6 +2,7 @@
 //! calls so that a file, not the calling agent, decides vendor, model, effort and skills.
 
 pub mod orchestration;
+pub mod policy;
 pub mod prompt;
 pub mod root;
 pub mod switches;
@@ -17,6 +18,15 @@ use crate::vendors::{Effort, Refusal, Request, VendorName};
 /// The folder of a project that holds its configs, its job folders and its database settings.
 pub const FOLDER: &str = ".super-code";
 pub const DEFAULT_NAME: &str = "default";
+/// The tiers an orchestrator starts agents on, smallest first; each is the
+/// purpose `tier-<tier>` of the configs.
+pub const TIERS: [&str; 4] = ["small", "standard", "strong", "frontier"];
+
+/// The purpose a tier runs as.
+#[must_use]
+pub fn tier_purpose(tier: &str) -> String {
+    format!("tier-{tier}")
+}
 const DEFAULT_TEXT: &str = include_str!("default.yaml");
 
 /// Whether `text` is the default config exactly as `super-code` writes it.
@@ -270,6 +280,11 @@ impl Configs {
             existing.sort();
             existing.dedup();
         }
+        // A config written by an older super-code lacks the purposes added
+        // since, such as the tiers; the binary's own default answers them.
+        if let Some(agent) = built_in_purposes().remove(purpose) {
+            return Ok(resolved("built-in", agent));
+        }
         Err(ConfigError::NoPurpose {
             purpose: purpose.to_owned(),
             searched,
@@ -278,19 +293,29 @@ impl Configs {
     }
 }
 
-/// The folder ignores everything in Git but itself and the configs, which are
-/// meant to be committed; the database settings beside them hold a password.
-const GITIGNORE: &str = "*\n!.gitignore\n!config-*.yaml\n";
+/// The purposes of the default config the binary carries.
+#[must_use]
+pub fn built_in_purposes() -> BTreeMap<String, Agent> {
+    serde_yaml_ng::from_str(DEFAULT_TEXT).unwrap_or_default()
+}
+
+/// The folder ignores everything in Git but itself, the configs and the
+/// policy, which are meant to be committed; the run store and the database
+/// settings beside them hold prompts, transcripts and a password.
+const GITIGNORE: &str = "*\n!.gitignore\n!config-*.yaml\n!policy.md\n";
+/// The `.gitignore` of a folder made before the policy, which kept it out.
+const GITIGNORE_BEFORE_POLICY: &str = "*\n!.gitignore\n!config-*.yaml\n";
 
 /// Makes `folder` and its `.gitignore`. A `.gitignore` that is already there
-/// is the owner's and stays as it is.
+/// is the owner's and stays as it is, unless it is super-code's own from
+/// before the policy.
 ///
 /// # Errors
 /// The error of making the folder or writing the file.
 pub fn ensure_folder(folder: &Path) -> std::io::Result<()> {
     fs::create_dir_all(folder)?;
     let ignore = folder.join(".gitignore");
-    if ignore.exists() {
+    if ignore.exists() && fs::read_to_string(&ignore)? != GITIGNORE_BEFORE_POLICY {
         return Ok(());
     }
     fs::write(ignore, GITIGNORE)

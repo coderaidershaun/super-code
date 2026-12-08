@@ -10,7 +10,7 @@ use super::super::fit::{self, Calls};
 use super::super::orchestration::checked_table;
 use super::super::stdout::print_to_stdout;
 use super::choice;
-use super::screen::{SHORT_HASH, job_hash, screen};
+use super::screen::{SETUP_FILE, SHORT_HASH, job_hash, screen, setup_lines};
 use super::{JobPlace, job_error, packets_of};
 use crate::config::orchestration::Confirm;
 use crate::config::prompt::Receiver;
@@ -117,11 +117,13 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         };
         fit_packet(store, &calls, &receiver, packet)?;
     }
-    super::super::orchestration::decide_packets(place, store, config, &packets)?;
     let asked = checked_table(&place.project, store)?.confirm == Confirm::Person;
 
     let packets = packets_of(place, store)?;
-    let hash = job_hash(&packets);
+    let setup = setup_lines(&place.project, config)?.join("\n") + "\n";
+    let path = place.dir.join(SETUP_FILE);
+    fs::write(&path, setup).map_err(|source| Error::Io { path, source })?;
+    let hash = job_hash(place, &packets);
     let mut end = choice::config_lines(place, config, !had_default, asked);
     match asked {
         true => end.extend(choice::choice_lines(&place.job, &hash[..SHORT_HASH])),
@@ -191,7 +193,7 @@ pub(super) fn confirm(
 ) -> Result<(), Error> {
     refuse_if_started(place, store)?;
     let packets = packets_of(place, store)?;
-    let now = job_hash(&packets);
+    let now = job_hash(place, &packets);
     let given = hash.trim().to_lowercase();
     if given.len() < SHORT_HASH || !now.starts_with(&given) {
         return Err(job_error(

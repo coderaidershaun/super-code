@@ -156,6 +156,6 @@ pub fn kind(kind: Kind) -> Style {
         Kind::Worker => fg(TEAL),
         Kind::Helper | Kind::Agent => fg(SLATE),
         Kind::Decision => fg(ORCHID),
-        Kind::Lens | Kind::Audit => fg(PEACH),
+        Kind::CleanUp => fg(PEACH),
     }
 }

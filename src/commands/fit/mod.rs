@@ -30,18 +30,6 @@ pub enum FitMode {
     Improve,
 }
 
-/// The purpose whose agent gets the task with nothing added to it.
-pub const FREEHAND: &str = "freehand";
-
-/// What `run` does when the caller does not say: the one place that decides it.
-#[must_use]
-pub fn run_default(purpose: &str) -> FitMode {
-    match purpose {
-        FREEHAND => FitMode::None,
-        _ => FitMode::Append,
-    }
-}
-
 /// The prompt to send, and what was done to it.
 pub(in crate::commands) struct Fitted {
     pub(in crate::commands) prompt: String,

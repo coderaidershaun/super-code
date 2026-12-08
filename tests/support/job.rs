@@ -13,18 +13,11 @@ pub const CONFIG: &str = "\
 code-orchestration: { vendor: claude, model: sonnet, effort: high }
 system-1: { vendor: claude, model: haiku, effort: low }
 ask-claude: { vendor: claude, model: haiku, effort: low }
-freehand: { vendor: claude, model: opus, effort: high }
-freehand-hard: { vendor: claude, model: fable, effort: high }
-worker: { vendor: claude, model: sonnet, effort: medium }
-critic: { vendor: claude, model: opus, effort: high }
-challenger: { vendor: claude, model: fable, effort: high }
-code-clean-prune: { vendor: claude, model: haiku, effort: low }
-code-clean-ergonomics: { vendor: claude, model: haiku, effort: low }
-code-clean-architecture: { vendor: claude, model: haiku, effort: low }
-code-clean-tests: { vendor: claude, model: haiku, effort: low }
-code-clean-commenting: { vendor: claude, model: haiku, effort: low }
-code-clean-small: { vendor: claude, model: haiku, effort: low }
-code-clean-audit: { vendor: claude, model: haiku, effort: low }
+tier-small: { vendor: claude, model: haiku, effort: low }
+tier-standard: { vendor: claude, model: sonnet, effort: medium }
+tier-strong: { vendor: claude, model: opus, effort: high }
+tier-frontier: { vendor: claude, model: fable, effort: high }
+code-clean-orchestration: { vendor: claude, model: sonnet, effort: high }
 ";
 
 /// One must that a command decides and one negotiable that the orchestrator judges.
@@ -41,33 +34,17 @@ negotiable:
     observe: \"`notes.md` has a line naming `out.txt`.\"
 ";
 
-/// system-1's answers to the questions of the built-in table: `yes` true,
-/// every other false.
-pub fn pattern_answers(yes: &[&str]) -> String {
-    let questions = [
-        "checkable",
-        "decomposable",
-        "hard",
-        "hard_to_judge",
-        "irreversible",
-        "sequential",
-        "too_big",
-        "volume",
-    ];
-    let answers: serde_json::Map<String, serde_json::Value> = questions
-        .iter()
-        .map(|id| (id.to_string(), serde_json::Value::from(yes.contains(id))))
-        .collect();
-    claude_stream(&serde_json::Value::from(answers).to_string())
-}
-
 /// A project with a fake Claude, a brief and two orchestrators, "Hello file"
 /// and "Notes".
 pub fn project() -> Fake {
     let fake = Fake::without_vendor();
     fake.install("claude");
     fake.write_config("default", CONFIG);
-    fake.set("stdout", &pattern_answers(&["checkable"]));
+    // system-1 finds each job fit for its model as written.
+    fake.set(
+        "stdout",
+        &claude_stream(r#"{"improve":false,"reasons":[]}"#),
+    );
     let job = fake.project_file(".super-code/jobs/1");
     fs::create_dir_all(&job).expect("job folder");
     fs::write(job.join("brief.md"), "Write out.txt.\n").expect("brief");
@@ -208,13 +185,15 @@ pub fn finish(fake: &Fake, packet: &str, (run, tree): &(i64, PathBuf), text: &st
         .success();
 }
 
-/// The line of a clean-up agent's script that finds the record path its prompt names.
-const RECORD: &str = r#"record=$(printf '%s\n' "$prompt" | sed -n 's/^When you end, write to \(.*\):$/\1/p' | head -1)"#;
-
-/// Has every later fake agent do `act`, with `$prompt` its prompt and
-/// `$record` the record file it names.
-pub fn act(fake: &Fake, act: &str) {
-    fake.set("act", &format!("prompt=$(cat)\n{RECORD}\n{act}"));
+/// The fake vendor's script: `orchestrator` for the clean-up orchestrator,
+/// and `agent` for every other run, each with `$prompt` its prompt.
+pub fn act(fake: &Fake, orchestrator: &str, agent: &str) {
+    fake.set(
+        "act",
+        &format!(
+            "prompt=$(cat)\ncase \"$prompt\" in\n  *\"You are the clean-up orchestrator of job\"*)\n{orchestrator}\n    ;;\n  *)\n{agent}\n    ;;\nesac\n"
+        ),
+    );
 }
 
 /// A job whose both packets wrote `hello\n` to out.txt and are merged, ready

@@ -3,6 +3,7 @@
 //! learns one command instead of each vendor's flags.
 
 mod child;
+mod limits;
 mod plan;
 pub(in crate::commands) mod prompt;
 mod pump;
@@ -32,8 +33,11 @@ use recorder::Recorder;
 #[command(after_help = "\
 The config file .super-code/config-<CONFIG>.yaml gives the purpose its vendor, model, effort
 and skills; a purpose it leaves out comes from config-default.yaml. `super-code config list`
-shows the purposes. The caller does not choose the model; --vendor, --model and --effort
-override one field each and are recorded as overrides.
+shows the purposes. --tier <tier> runs the purpose tier-<tier>: small, standard, strong or
+frontier, as policy.md describes them. The caller does not choose the model; --vendor,
+--model and --effort override one field each and are recorded as overrides. --skills
+replaces the purpose's skills, at most skills_max of config-orchestration.yaml; a skill
+the library does not hold refuses the run.
 
 The vendor runs with every permission granted, in --cwd. Run it only where that is safe.
 
@@ -53,9 +57,22 @@ cache_write_tokens, reasoning_tokens (part of output_tokens). null = the vendor 
 Exit status: 0 when the run completed, 1 when it failed or was killed or refused.
 A model or effort the vendor cannot run exactly is refused before anything starts.")]
 pub struct RunOptions {
-    /// What the agent is for: a purpose of the config, such as code-clean-prune [not needed with --resume]
-    #[arg(long, required_unless_present = "resume", value_parser = purpose_name)]
+    /// What the agent is for: a purpose of the config, such as code-lead [not needed with --resume or --tier]
+    #[arg(long, required_unless_present_any = ["resume", "tier"], value_parser = purpose_name)]
     purpose: Option<String>,
+
+    /// The tier of model to run: small, standard, strong or frontier
+    #[arg(long, conflicts_with_all = ["purpose", "resume"], value_parser = tier_name)]
+    tier: Option<String>,
+
+    /// The skills to give the agent, comma-separated, in place of the purpose's
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "SKILL,..",
+        conflicts_with = "resume"
+    )]
+    skills: Option<Vec<String>>,
 
     /// The config to read the purpose from [default: default]
     #[arg(long, value_name = "NAME", conflicts_with = "resume")]
@@ -102,7 +119,7 @@ pub struct RunOptions {
     /// How the prompt of a new session is fitted to its model: none; append, the
     /// fixed texts that config-prompt.yaml names for the model, with no model call;
     /// or improve, a check by system-1 and on yes a rewrite by prompt-improve
-    /// [default: append; none for the purpose freehand]
+    /// [default: append]
     #[arg(long, value_enum, value_name = "HOW")]
     fit_prompt: Option<FitMode>,
 
@@ -129,6 +146,16 @@ pub(in crate::commands) fn short_label(text: &str) -> Result<String, String> {
     Ok(text.to_owned())
 }
 
+fn tier_name(text: &str) -> Result<String, String> {
+    if crate::config::TIERS.contains(&text) {
+        return Ok(text.to_owned());
+    }
+    Err(format!(
+        "a tier is one of: {}",
+        crate::config::TIERS.join(", ")
+    ))
+}
+
 fn purpose_name(text: &str) -> Result<String, String> {
     if is_purpose_name(text) {
         return Ok(text.to_owned());
@@ -145,10 +172,14 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
     // The fitting below never fails, so a halt must be met here, not in it.
     crate::halt::refuse_if_open(&store)?;
     let plan = plan::plan(cwd, &options, &store)?;
+    limits::refuse_too_many_skills(cwd, options.skills.as_deref())?;
+    limits::refuse_past_the_clean_up_cap(cwd, &store)?;
+    if let Some(given) = &options.skills {
+        // The caller's mistake, not the project's: a refusal, not a halt.
+        skills::check_names(given)?;
+    }
     refuse_if_packet_ended(&store, &plan)?;
-    let fit_mode = options
-        .fit_prompt
-        .unwrap_or_else(|| fit::run_default(&plan.purpose));
+    let fit_mode = options.fit_prompt.unwrap_or(FitMode::Append);
     let (prompt, prompt_fit) = match &plan.session {
         // A resumed session was fitted when it started.
         Some(_) => (prompt, None),
@@ -250,7 +281,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         cwd: &plan.cwd,
         session: plan.session.as_deref(),
         answer_schema: execution.answer_schema,
-        no_subagents: plan.purpose == ORCHESTRATION,
+        no_subagents: [ORCHESTRATION, CLEAN_ORCHESTRATION].contains(&plan.purpose.as_str()),
     };
 
     let inexact = match plan.vendor.check(&request) {
@@ -372,9 +403,11 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
     }
 }
 
-/// The purpose whose runs have their vendor's own sub-agent tool turned off,
-/// so that every agent they start goes through `super-code run`.
+/// The purpose of a build's orchestrators. Its runs, and the clean-up
+/// orchestrator's, have their vendor's own sub-agent tool turned off, so that
+/// every agent they start goes through `super-code run`.
 pub(in crate::commands) const ORCHESTRATION: &str = "code-orchestration";
+pub(in crate::commands) use super::packets::clean::CLEAN_ORCHESTRATION;
 
 /// A packet whose must is blocked, or whose request was stopped, starts
 /// nothing; and a folder of a packet holds one writer at a time.

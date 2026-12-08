@@ -178,7 +178,7 @@ fn a_run_is_recorded_once_and_every_command_reads_it_the_same_way() {
     assert!(default.join("runs.db").is_file(), "the default store");
     assert_eq!(
         fs::read_to_string(default.join(".gitignore")).expect("gitignore"),
-        "*\n!.gitignore\n!config-*.yaml\n",
+        "*\n!.gitignore\n!config-*.yaml\n!policy.md\n",
         "the store's folder keeps its configs in git and nothing else"
     );
 

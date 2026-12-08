@@ -5,8 +5,11 @@
 use std::fs;
 use std::path::Path;
 
+use super::super::config::configs_of;
+use super::super::run::{CLEAN_ORCHESTRATION, ORCHESTRATION};
 use super::super::stdout::print_to_stdout;
 use super::{JobPlace, packets_of};
+use crate::config::{TIERS, policy, tier_purpose};
 use crate::error::Error;
 use crate::packets::validation::{Check, Level, Validation};
 use crate::packets::{FITTED_FILE, JOB_FILE, VALIDATION_FILE, read_validation, sha256};
@@ -15,9 +18,50 @@ use crate::store::{PacketRecord, Store};
 /// How many hex digits of the hash the screen shows and `confirm` needs.
 pub(super) const SHORT_HASH: usize = 8;
 
-/// The sha256 of every packet's files and decision, in packet order.
-pub(super) fn job_hash(packets: &[PacketRecord]) -> String {
-    let mut bytes = Vec::new();
+/// The setup a job is made ready with, kept in its folder: the models of its
+/// orchestrators and of each tier, and the policy they work by.
+pub(super) const SETUP_FILE: &str = "setup.txt";
+
+/// The lines of the setup under `config`, as the screen shows them.
+///
+/// # Errors
+/// The errors of the configs.
+pub(super) fn setup_lines(project: &Path, config: &str) -> Result<Vec<String>, Error> {
+    let configs = configs_of(project)?;
+    let triple = |purpose: &str| -> Result<String, Error> {
+        let agent = configs.resolve(config, purpose)?.agent;
+        Ok(format!(
+            "{}/{}/{}",
+            agent.vendor.as_str(),
+            agent.model,
+            agent.effort.as_str()
+        ))
+    };
+    let mut tiers = Vec::new();
+    for tier in TIERS {
+        tiers.push(format!("{tier} {}", triple(&tier_purpose(tier))?));
+    }
+    Ok(vec![
+        format!(
+            "Orchestrators: {}, and the clean-up {}, by .super-code/{} (sha {}).",
+            triple(ORCHESTRATION)?,
+            triple(CLEAN_ORCHESTRATION)?,
+            policy::FILE,
+            policy::short_hash(&policy::text(project))
+        ),
+        format!("Tiers they start agents on: {}.", tiers.join(", ")),
+    ])
+}
+
+/// The setup recorded for the job, as `packets ready` showed it.
+pub(super) fn recorded_setup(place: &JobPlace) -> String {
+    fs::read_to_string(place.dir.join(SETUP_FILE)).unwrap_or_default()
+}
+
+/// The sha256 of the job's setup and every packet's files, in packet order.
+pub(super) fn job_hash(place: &JobPlace, packets: &[PacketRecord]) -> String {
+    let mut bytes = recorded_setup(place).into_bytes();
+    bytes.push(0);
     for packet in packets {
         let dir = Path::new(&packet.dir);
         bytes.extend(format!("{}\n{}\n", packet.id, packet.label).into_bytes());
@@ -25,9 +69,6 @@ pub(super) fn job_hash(packets: &[PacketRecord]) -> String {
             bytes.extend(fs::read(dir.join(file)).unwrap_or_default());
             bytes.push(0);
         }
-        let decision = packet.decision.as_ref().map(ToString::to_string);
-        bytes.extend(decision.unwrap_or_default().into_bytes());
-        bytes.push(0);
     }
     sha256(&bytes)
 }
@@ -59,9 +100,6 @@ fn packet_lines(packet: &PacketRecord, validation: &Validation, all: bool) -> Ve
         serde_json::Value::from(packet.label.as_str())
     )];
     lines.push(format!("   {}", one_line(&validation.good)));
-    if let Some(decision) = &packet.decision {
-        lines.extend(super::super::orchestration::screen_lines(decision));
-    }
     for check in &validation.must {
         lines.extend(check_lines(check, Level::Must));
     }
@@ -93,6 +131,7 @@ pub(super) fn screen(
         place.job,
         packets.len()
     )];
+    lines.extend(recorded_setup(place).lines().map(str::to_owned));
     for packet in packets {
         match read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)) {
             Ok(validation) => lines.extend(packet_lines(packet, &validation, all)),

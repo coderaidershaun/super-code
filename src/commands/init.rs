@@ -9,7 +9,7 @@ use std::process::Stdio;
 use super::stdout::{print_line_to_stdout, print_to_stdout};
 use super::store_options::project_folder;
 use super::{config, install};
-use crate::config::{Configs, DEFAULT_NAME, is_default_text, orchestration, prompt};
+use crate::config::{Configs, DEFAULT_NAME, is_default_text, orchestration, policy, prompt};
 use crate::error::Error;
 use crate::packets::git::git_in;
 use crate::store::place::{self, SETTINGS_FILE, STORE_VARIABLE};
@@ -18,11 +18,12 @@ use crate::store::{DATABASE_FILE, Endpoint, Store};
 /// Make this project ready: set where its records go, write the configs and the `/super-code` command, then check them.
 #[derive(clap::Args)]
 #[command(after_help = "\
-In this order: opens the records and makes their tables when they are missing; writes the default config, the prompt
-notes and the orchestration table in .super-code/, leaving a file that is there as it is;
-writes the /super-code command for each vendor's interactive session (--vendor, --force);
-then checks every config as `super-code config check` does: its keys, purposes, vendors,
-efforts and skill names.
+In this order: opens the records and makes their tables when they are missing; writes the
+default config, the prompt notes, the orchestration table and the policy in .super-code/,
+leaving a file that is there as it is (the policy is replaced with --force); writes the
+/super-code command for each vendor's interactive session (--vendor, --force); then checks
+every config as `super-code config check` does: its keys, purposes, vendors, efforts and skill
+names.
 
 The records go to a Postgres database when a URL is set: --database-url, which init keeps in
 .super-code/database.yaml where Git never picks it up, else SUPER_CODE_DATABASE_URL (used,
@@ -64,6 +65,12 @@ pub fn run(cwd: &Path, options: &InitOptions) -> Result<(), Error> {
         let outcome = if wrote { "wrote" } else { "unchanged" };
         print_line_to_stdout(&format!("{outcome} {}", path.display()))?;
     }
+    let policy = policy::write_default(cwd, options.install.force)?;
+    print_line_to_stdout(&format!(
+        "{} {}",
+        policy.as_str(),
+        policy::path(cwd).display()
+    ))?;
 
     let installed = install::run(cwd, &options.install);
     super::codebase::agents_md::write(cwd)?;

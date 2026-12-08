@@ -103,40 +103,6 @@ pub(super) fn parse_diff(diff: &str) -> Vec<FileDiff> {
     files
 }
 
-/// The flags a diff adds, as `path:line text`; a flag that only replaces a
-/// removed flag of the same kind in its file is a rewording, not a label.
-pub(super) fn added_flags(diffs: &[FileDiff]) -> Vec<String> {
-    let mut labels = Vec::new();
-    for file in diffs {
-        let mut replaced: Vec<&'static str> = file
-            .removed
-            .iter()
-            .filter_map(|(_, text)| flag_of(text))
-            .collect();
-        for (number, text) in &file.added {
-            let Some(marker) = flag_of(text) else {
-                continue;
-            };
-            if let Some(found) = replaced.iter().position(|flag| *flag == marker) {
-                replaced.remove(found);
-                continue;
-            }
-            labels.push(format!("{}:{number} {}", file.path, text.trim()));
-        }
-    }
-    labels
-}
-
-pub(super) fn comments_only(diffs: &[FileDiff]) -> bool {
-    diffs.iter().all(|file| {
-        file.removed.is_empty()
-            && file
-                .added
-                .iter()
-                .all(|(_, text)| text.trim().is_empty() || is_comment(text))
-    })
-}
-
 /// Each flag that `diff` (a `-U0` diff from the last commit) removes while
 /// the code it flags stays. A flag may go with its code: when the first line
 /// of code after it in the old file is removed too. A flag that is reworded,
@@ -207,25 +173,12 @@ fn unsafe_bit() {}
         flag_faults(&parse_diff(diff), &|_| Some(OLD.to_owned()))
     }
 
-    /// Kept as a unit test: a lens's work is discarded on what this parser reads
+    /// Kept as a unit test: a change is discarded on what this parser reads
     /// from a `-U0` diff, and each case below is a shape of diff (a reworded flag,
     /// a flag fixed with its code, a `--` comment that looks like a file header)
     /// that would take a whole job with an agent to reach from the command line.
     #[test]
     fn the_diff_is_read_whole_and_a_flag_may_go_only_with_its_code() {
-        let diff = "--- a/a.rs\n+++ b/a.rs\n@@ -3 +3 @@\n-// SAFETY: old words.\n+// SAFETY: new words.\n@@ -8,0 +9 @@\n+// SMELL: reads globals; the callers set them.\n--- /dev/null\n+++ b/c.rs\n@@ -0,0 +1 @@\n+fn c() {}\n";
-        let diffs = parse_diff(diff);
-        assert_eq!(
-            added_flags(&diffs),
-            vec!["a.rs:9 // SMELL: reads globals; the callers set them."],
-            "the labels are the flags a change adds; a reworded flag is none"
-        );
-        assert_eq!(diffs[1].path, "c.rs", "a new file is named by its new path");
-        assert!(
-            !comments_only(&diffs),
-            "a change with code is not comments only"
-        );
-
         let fixed = "--- a/a.rs\n+++ b/a.rs\n@@ -3,2 +3 @@\n-// SMELL: this reads the viewer's fields directly.\n-fn reads_fields() {}\n+fn reads_fields() { viewer.fields() }\n";
         assert_eq!(
             removed_flags(fixed),

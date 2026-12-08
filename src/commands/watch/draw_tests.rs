@@ -40,10 +40,7 @@ fn with_pattern() -> WatchData {
         pattern: Some("fan-out".to_owned()),
         decided: Some(Decided {
             tag: "fan-out+critic".to_owned(),
-            reasons: "fan-out (decomposable, not sequential) + critic (hard_to_judge)".to_owned(),
-            roles: "worker: worker = claude/sonnet/medium; critic: critic = claude/opus/high"
-                .to_owned(),
-            stepped_up_by: None,
+            reasons: "fan-out+critic: billing and export share no files".to_owned(),
         }),
         run: Some(3),
         musts: Some((0, 2)),
@@ -114,10 +111,10 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
         lines[worker_at + 1].contains("   │ skills code-essentials  ✓code-tdd  code-philosophy "),
         "the worker's skills line:\n{text}"
     );
-    let lens_at = at("code-clean-prune").expect("a lens row");
+    let clean_at = at("code-clean-orchestration").expect("a clean-up row");
     assert!(
-        lines[lens_at + 1].contains("  skills ✓code-smells "),
-        "the lens's skills line:\n{text}"
+        lines[clean_at + 1].contains("  skills ✓code-smells "),
+        "the clean-up's skills line:\n{text}"
     );
     let narrow = screen(&data, &nav, 50, 30);
     let worker_at = narrow
@@ -237,9 +234,7 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
     )
     .join("\n");
     assert!(
-        text.contains(
-            "pattern        fan-out (decomposable, not sequential) + critic (hard_to_judge)"
-        ) && text.contains("roles          worker: worker = claude/sonnet/medium; critic: critic"),
+        text.contains("pattern        fan-out+critic: billing and export share no files"),
         "the opened orchestrator:\n{text}"
     );
     let job_text = screen(&data, &in_job, 140, 30).join("\n");
@@ -250,9 +245,9 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
 
     // A decision says which step it is and what its answer was for.
     let mut pattern = run(2, "system-1", None, Some("1"));
-    pattern.label = Some("which pattern for o1 Billing?".to_owned());
-    pattern.step = Some("choose-pattern".to_owned());
-    pattern.final_message = Some("{\"hard\": false}".to_owned());
+    pattern.label = Some("how many orchestrators?".to_owned());
+    pattern.step = Some("count-orchestrators".to_owned());
+    pattern.final_message = Some("{\"count\": 1}".to_owned());
     let data = WatchData::new(
         vec![run(8, "system-1", None, Some("1")), pattern],
         vec![job("1")],
@@ -270,7 +265,7 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
     )
     .join("\n");
     assert!(
-        text.contains("choosing which pattern for o1 Billing?"),
+        text.contains("sizing how many orchestrators?"),
         "the decision row:\n{text}"
     );
     assert!(
@@ -285,8 +280,8 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
     )
     .join("\n");
     assert!(
-        text.contains("for            Choosing the pattern, at packets ready")
-            && text.contains("answer         {\"hard\": false}"),
+        text.contains("for            Sizing the work, after the brief")
+            && text.contains("answer         {\"count\": 1}"),
         "the opened decision:\n{text}"
     );
 

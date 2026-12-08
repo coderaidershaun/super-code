@@ -28,7 +28,8 @@ without a command is recorded by the orchestrator with its evidence (`check pass
 negotiable that cannot be met is recorded with its reason (`check fail`), and the work goes
 on. A must that cannot be met is blocked (`check block`), which stops the job. `check done`
 runs every command again and accepts the job only when every must passes and every
-negotiable has a result.")]
+negotiable has a result. `check pattern` records the pattern the orchestrator chose by
+policy.md, for `watch` and the final report.")]
 pub struct CheckOptions {
     #[command(subcommand)]
     action: Action,
@@ -71,6 +72,24 @@ enum Action {
     },
     /// Run every command check again, and accept the job when every must passes
     Done,
+    /// Record the pattern chosen by the policy, with its additions and why
+    Pattern {
+        /// Such as freehand or fan-out, as policy.md names it
+        #[arg(value_parser = pattern_name)]
+        pattern: String,
+        /// An addition, such as critic; repeat for several
+        #[arg(long = "add", value_name = "ADDITION", value_parser = pattern_name)]
+        adds: Vec<String>,
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+fn pattern_name(text: &str) -> Result<String, String> {
+    if crate::config::is_purpose_name(text) {
+        return Ok(text.to_owned());
+    }
+    Err("a pattern is lowercase words joined by hyphens, such as fan-out".to_owned())
 }
 
 /// The packet a check command works on, read and checked.
@@ -259,7 +278,32 @@ pub fn run(cwd: &Path, options: &CheckOptions) -> Result<(), Error> {
         Action::Fail { id, reason } => judge(&place, id, reason, Level::Negotiable),
         Action::Block { id, reason } => judge(&place, id, reason, Level::Must),
         Action::Done => run::done(&place),
+        Action::Pattern {
+            pattern,
+            adds,
+            reason,
+        } => record_pattern(&place, pattern, adds, reason),
     }
+}
+
+fn record_pattern(
+    place: &PacketPlace,
+    pattern: &str,
+    adds: &[String],
+    reason: &str,
+) -> Result<(), Error> {
+    place.refuse_unless_working()?;
+    place.refuse_unless_orchestrator()?;
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(refused("give the reason for the pattern".to_owned()));
+    }
+    super::orchestration::record_pattern(&place.store, &place.packet, pattern, adds, reason)?;
+    let mut tag = pattern.to_owned();
+    for add in adds {
+        tag.push_str(&format!("+{add}"));
+    }
+    print_to_stdout(&format!("pattern {tag} recorded\n"))
 }
 
 fn list(place: &PacketPlace) -> Result<(), Error> {

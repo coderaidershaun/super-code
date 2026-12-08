@@ -1,74 +1,127 @@
-//! Provides `super-code clean`, the clean-up of a job after its validated commit: a
-//! fixed pipeline of freehand lens agents that super-code runs, gates and commits one
-//! after another, then the push of the job's branch, to support validated work that is
-//! also pruned, readable and well commented so that no agent decides whether the
-//! clean-up runs or whether its work is kept.
+//! Provides `super-code clean`, the clean-up of a job after its validated commit: one
+//! clean-up orchestrator on the job's branch, driven by the table's concerns and the
+//! policy, whose changes super-code gates and commits, then the push and the apply, to
+//! support validated work that is also pruned, readable and well commented so that an
+//! agent plans the clean-up and a program decides what is kept.
 
 mod apply;
-mod audit;
 mod gate;
-mod kept;
-mod lens;
-mod prompts;
-mod record;
+mod keep;
+mod orchestrate;
 mod report;
 mod runs;
 mod testing;
 mod undone;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::super::orchestration::checked_table;
 use super::super::stdout::print_to_stdout;
 use super::super::store_options::StoreOptions;
 use super::merge::{started, worktree_failed};
 use super::{JobPlace, job_error, packets_of};
-use crate::config::orchestration::{Apply, Clean};
+use crate::config::orchestration::{self, Apply};
 use crate::error::Error;
 use crate::halt;
 use crate::packets::git::{self, GitError};
 use crate::packets::scope::{self, JobChange};
 use crate::store::{JobField, NewCleanStep, Store};
 use gate::Gate;
-use lens::{Lens, Openings};
-use record::Done;
+pub(in crate::commands) use orchestrate::CLEAN_ORCHESTRATION;
 
-/// Clean up a verified job: one lens agent after another on the job's branch, then push it.
+/// Clean up a verified job: one clean-up orchestrator on the job's branch, then push it.
 #[derive(clap::Args)]
-#[command(after_help = "\
+#[command(
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true,
+    after_help = "\
 `super-code packets verify` runs this itself after the validated commit; run it alone to
 resume a clean-up that was interrupted, or to push again. A step already recorded is not
 run again.
 
-The lenses and their order are in config-orchestration.yaml (clean:), and each lens's
-vendor, model and skills are its purpose's. Each lens may change only the files the job
-changed. After each one, super-code runs every gating command check: when they pass, the
-lens's work is committed on super-code/<N>/merged; when one fails, the lens is resumed
-once with the failure, then its work is discarded. A clean-up never undoes the validated
-commit.
-
-Every finding of the audit goes to one fix run, which fixes each or leaves it with a
-reason, and is gated like a lens.
+super-code starts one clean-up orchestrator (purpose code-clean-orchestration) on
+super-code/<N>/merged, with the concerns of config-orchestration.yaml (clean:) and
+policy.md. It records its plan (`clean plan`), keeps each change only through `clean keep`,
+which runs every must and the limits and commits or discards, and ends each concern with
+`clean outcome`. A concern with no outcome is reported as not done. A clean-up never undoes
+the validated commit.
 
 At the end the branch is pushed to the remote as super-code/<N>-<7 hex of the base>, never
 by force. With no remote, or when the push is refused, the report says so and the branch
-stays local. Then
-its commits are brought onto the branch the person had checked out when the job started
-(apply: in config-orchestration.yaml): replayed in a scratch worktree, a conflict resolved
-by one gated agent, then fast-forwarded where git can do it without touching an
-uncommitted change. When that cannot be done, nothing of the person's is changed, and
-running this command again tries once more. The message starts with everything not done.")]
+stays local. Then its commits are brought onto the branch the person had checked out when
+the job started (apply: in config-orchestration.yaml): replayed in a scratch worktree, a
+conflict resolved by one gated agent, then fast-forwarded where git can do it without
+touching an uncommitted change. When that cannot be done, nothing of the person's is
+changed, and running this command again tries once more. The message starts with
+everything not done."
+)]
 pub struct CleanOptions {
     /// The job number, the name of its folder under .super-code/jobs/
-    job: String,
+    #[arg(required = true)]
+    job: Option<String>,
 
     /// The config to read the purposes from [default: default]
     #[arg(long, value_name = "NAME")]
     config: Option<String>,
 
+    #[command(subcommand)]
+    action: Option<Action>,
+
     #[command(flatten)]
     store: StoreOptions,
+}
+
+/// The clean-up orchestrator's commands; the job comes from SUPER_CODE_JOB.
+#[derive(clap::Subcommand)]
+enum Action {
+    /// Record the plan: which concerns apply, in what order, and who does them
+    Plan {
+        plan: String,
+        #[arg(long, env = "SUPER_CODE_JOB", hide_env = true)]
+        job: String,
+    },
+    /// Run every must and the limits on the change in the worktree, then commit it or discard it
+    Keep {
+        /// The concern the change is for
+        #[arg(long)]
+        concern: String,
+        /// What changed and why, for the commit message
+        #[arg(long)]
+        message: String,
+        /// A file outside the job's change that this change may touch; repeat for several
+        #[arg(long = "outside", value_name = "PATH")]
+        outside: Vec<String>,
+        #[arg(long, env = "SUPER_CODE_JOB", hide_env = true)]
+        job: String,
+    },
+    /// End a concern: done, nothing (nothing to do) or not-done, with the reason
+    Outcome {
+        concern: String,
+        #[arg(value_enum)]
+        outcome: Outcome,
+        #[arg(long, default_value = "")]
+        reason: String,
+        #[arg(long, env = "SUPER_CODE_JOB", hide_env = true)]
+        job: String,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Done,
+    Nothing,
+    NotDone,
+}
+
+impl Outcome {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Outcome::Done => "done",
+            Outcome::Nothing => "nothing",
+            Outcome::NotDone => "not-done",
+        }
+    }
 }
 
 /// What every step of one clean-up works with.
@@ -84,69 +137,157 @@ pub(super) struct Cleanup<'a> {
     validated: String,
     change: JobChange,
     gate: Gate,
-    settings: Clean,
+    settings: orchestration::Cleanup,
     /// The patterns of new files never committed.
     never: Vec<String>,
-    /// The job's folder for the clean-up's prompts, logs and answers.
+    /// The job's folder for the clean-up's prompts, logs and coverage.
     folder: PathBuf,
 }
 
-/// One step of the pipeline.
-enum Step {
-    Writer { lens: String, purpose: String },
-    Architecture { purpose: String },
-    Audit { purpose: String },
-    Fix { purpose: String },
-    Push,
-    Apply,
+/// The outcome of one step, as the store records it.
+pub(super) struct Done {
+    pub(super) status: &'static str,
+    pub(super) runs: Vec<i64>,
+    pub(super) commit: Option<String>,
+    pub(super) detail: String,
+}
+
+impl Done {
+    pub(super) fn new(status: &'static str, runs: &[i64], detail: String) -> Done {
+        Done {
+            status,
+            runs: runs.to_vec(),
+            commit: None,
+            detail,
+        }
+    }
+}
+
+/// Where each kind of step sits in the record, so the report lists them in order.
+pub(super) mod position {
+    pub(in super::super) const ORCHESTRATE: i64 = 0;
+    pub(in super::super) const PLAN: i64 = 1;
+    pub(in super::super) const KEEP: i64 = 100;
+    pub(in super::super) const CONCERN: i64 = 1000;
+    pub(in super::super) const PUSH: i64 = 9000;
+    pub(in super::super) const APPLY: i64 = 9001;
 }
 
 /// # Errors
-/// The errors of [`clean`] and of stdout.
-pub fn run(cwd: &std::path::Path, options: &CleanOptions) -> Result<(), Error> {
+/// The errors of [`clean`], of the orchestrator's commands, and of stdout.
+pub fn run(cwd: &Path, options: &CleanOptions) -> Result<(), Error> {
     let store = options.store.open(cwd)?;
-    let place = JobPlace::of(cwd, &options.job)?;
     let config = options
         .config
         .as_deref()
         .unwrap_or(crate::config::DEFAULT_NAME);
-    let cleaned = clean(&place, &store, config)?;
-    print_to_stdout(&(cleaned.undone + &cleaned.report))
+    let Some(action) = &options.action else {
+        let place = JobPlace::of(cwd, options.job.as_deref().unwrap_or_default())?;
+        let cleaned = clean(&place, &store, config)?;
+        return print_to_stdout(&(cleaned.undone + &cleaned.report));
+    };
+    let (Action::Plan { job, .. } | Action::Keep { job, .. } | Action::Outcome { job, .. }) =
+        action;
+    // The orchestrator works in the job's worktree: the store knows the
+    // job's folder, .super-code/jobs/<N> in the project.
+    let dir = store.job(job)?.map(|record| PathBuf::from(record.dir));
+    let project = dir.as_deref().and_then(|dir| dir.ancestors().nth(3));
+    let place = JobPlace::of(project.unwrap_or(cwd), job)?;
+    let cleanup = Cleanup::open(&place, &store, config)?;
+    keep::refuse_unless_orchestrator(&cleanup)?;
+    let text = match action {
+        Action::Plan { plan, .. } => keep::plan(&cleanup, plan)?,
+        Action::Keep {
+            concern,
+            message,
+            outside,
+            ..
+        } => keep::keep(&cleanup, concern, message, outside)?,
+        Action::Outcome {
+            concern,
+            outcome,
+            reason,
+            ..
+        } => keep::outcome(&cleanup, concern, *outcome, reason)?,
+    };
+    print_to_stdout(&text)
 }
 
-/// The steps for a change of `lines` changed lines, by the table's clean-up.
-fn steps(settings: &Clean, lines: u64) -> Vec<(String, Step)> {
-    let mut steps = Vec::new();
-    if lines < settings.small_below {
-        steps.push((
-            "small".to_owned(),
-            Step::Writer {
-                lens: "small".to_owned(),
-                purpose: settings.small.clone(),
-            },
-        ));
-    } else {
-        for lens in &settings.lenses {
-            let purpose = lens.purpose.clone();
-            let step = match lens.lens.as_str() {
-                "architecture" => Step::Architecture { purpose },
-                name => Step::Writer {
-                    lens: name.to_owned(),
-                    purpose,
-                },
-            };
-            steps.push((lens.lens.clone(), step));
+impl<'a> Cleanup<'a> {
+    /// The clean-up of a job with a validated commit and its merged worktree.
+    ///
+    /// # Errors
+    /// [`Error::Job`] before the validated commit; the halts `worktree-failed`
+    /// and `config-orchestration-invalid`; and the errors of the store.
+    fn open(place: &'a JobPlace, store: &'a Store, config: &'a str) -> Result<Cleanup<'a>, Error> {
+        let (job, top) = started(place, store)?;
+        let Some(validated) = store.validated_commit(&place.job)? else {
+            return Err(job_error(
+                &place.job,
+                &format!(
+                    "it has no validated commit; run `super-code packets verify {}` first",
+                    place.job
+                ),
+            ));
+        };
+        let failed = |error: GitError| worktree_failed(store, &error);
+        let tree = job
+            .merged_tree
+            .clone()
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let holds_it = git::git(&tree, &["merge-base", "--is-ancestor", &validated, "HEAD"]);
+        if !tree.is_dir() || holds_it.is_err() {
+            let message = format!(
+                "the merged worktree {} is gone or no longer holds the validated commit {validated}",
+                tree.display()
+            );
+            return Err(halt::raise(store, "worktree-failed", &message));
         }
-        if let Some(audit) = &settings.audit {
-            let purpose = audit.purpose.clone();
-            steps.push(("audit".to_owned(), Step::Audit { purpose }));
-            let purpose = audit.fix.clone();
-            steps.push(("audit-fix".to_owned(), Step::Fix { purpose }));
-        }
+        let table = checked_table(&place.project, store)?;
+        let base = job.base.clone().unwrap_or_default();
+        let change = scope::job_change(&tree, &base, &validated).map_err(failed)?;
+        let gate = Gate::of(store, &packets_of(place, store)?, &base)?;
+        let folder = place.dir.join("clean");
+        fs::create_dir_all(&folder).map_err(|source| Error::Io {
+            path: folder.clone(),
+            source,
+        })?;
+        Ok(Cleanup {
+            place,
+            store,
+            config,
+            tree,
+            top,
+            base,
+            validated,
+            change,
+            gate,
+            settings: table.clean(),
+            never: table.never(),
+            folder,
+        })
     }
-    steps.push(("push".to_owned(), Step::Push));
-    steps.push(("apply".to_owned(), Step::Apply));
-    steps
+
+    /// Records one step of the clean-up.
+    pub(super) fn record(
+        &self,
+        step: &str,
+        position: i64,
+        concern: Option<&str>,
+        done: &Done,
+    ) -> Result<(), Error> {
+        self.store.set_clean_step(&NewCleanStep {
+            job: &self.place.job,
+            step,
+            position,
+            status: done.status,
+            purpose: concern,
+            runs: &done.runs,
+            commit_hash: done.commit.as_deref(),
+            detail: &done.detail,
+        })
+    }
 }
 
 /// Runs every step not yet recorded, and returns the report.
@@ -157,137 +298,29 @@ fn steps(settings: &Clean, lines: u64) -> Vec<(String, Step)> {
 /// and the errors of the store.
 pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cleaned, Error> {
     halt::refuse_if_open(store)?;
-    let (job, top) = started(place, store)?;
-    let Some(validated) = store.validated_commit(&place.job)? else {
-        return Err(job_error(
-            &place.job,
-            &format!(
-                "it has no validated commit; run `super-code packets verify {}` first",
-                place.job
-            ),
-        ));
-    };
-    let failed = |error: GitError| worktree_failed(store, &error);
-    let tree = job
-        .merged_tree
-        .clone()
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let holds_it = git::git(&tree, &["merge-base", "--is-ancestor", &validated, "HEAD"]);
-    if !tree.is_dir() || holds_it.is_err() {
-        let message = format!(
-            "the merged worktree {} is gone or no longer holds the validated commit {validated}",
-            tree.display()
-        );
-        return Err(halt::raise(store, "worktree-failed", &message));
-    }
-    let table = checked_table(&place.project, store)?;
-    let settings = table.clean()?;
-    let never = table.never();
-    let base = job.base.clone().unwrap_or_default();
-    let change = scope::job_change(&tree, &base, &validated).map_err(failed)?;
-    let gate = Gate::of(store, &packets_of(place, store)?, &base)?;
-    let folder = place.dir.join("clean");
-    fs::create_dir_all(&folder).map_err(|source| Error::Io {
-        path: folder.clone(),
-        source,
-    })?;
-    let cleanup = Cleanup {
-        place,
-        store,
-        config,
-        tree,
-        top,
-        base,
-        validated,
-        change,
-        gate,
-        settings,
-        never,
-        folder,
-    };
+    let cleanup = Cleanup::open(place, store, config)?;
+    let apply = checked_table(&place.project, store)?.apply;
     store.set_job(&place.job, JobField::Status, &"cleaning")?;
     let recorded = store.clean_steps(&place.job)?;
-    let steps = steps(&cleanup.settings, cleanup.change.lines);
-    for (position, (name, step)) in steps.iter().enumerate() {
-        let earlier = recorded.iter().find(|done| &done.step == name);
-        if earlier
-            .is_some_and(|done| !["not_pushed", "not_applied"].contains(&done.status.as_str()))
-        {
-            continue;
-        }
-        // A writer after the tests lens may change a test, never remove one.
-        let after_tests = steps[..position].iter().any(|(name, _)| name == "tests");
-        let (purpose, done) = match step {
-            Step::Writer { lens, purpose } => {
-                let record = lens::record_path(&cleanup, name);
-                let tests = lens == "tests";
-                let prompt = match tests {
-                    true => prompts::tests(&cleanup, &record, &testing::protected(&cleanup)),
-                    false => prompts::writer(&cleanup, lens, &record),
-                };
-                let lens = Lens {
-                    step: name,
-                    purpose,
-                    prompt,
-                    moves: lens == "ergonomics",
-                    architecture: false,
-                    tests,
-                    keeps_tests: after_tests,
-                    openings: match lens.as_str() {
-                        "commenting" | "small" => Openings::Job,
-                        _ => Openings::None,
-                    },
-                };
-                (Some(purpose), lens::writer(&cleanup, &lens)?)
-            }
-            Step::Architecture { purpose } => {
-                let record = lens::record_path(&cleanup, name);
-                let brief = cleanup.folder.join(lens::BRIEF_FILE);
-                let lens = Lens {
-                    step: name,
-                    purpose,
-                    prompt: prompts::architecture(&cleanup, &record, &brief),
-                    moves: true,
-                    architecture: true,
-                    tests: false,
-                    keeps_tests: after_tests,
-                    openings: Openings::None,
-                };
-                (Some(purpose), lens::writer(&cleanup, &lens)?)
-            }
-            Step::Audit { purpose } => (Some(purpose), audit::audit(&cleanup, purpose)?),
-            Step::Fix { purpose } => {
-                let findings = audit::listed(&cleanup);
-                if findings.is_empty() {
-                    continue;
-                }
-                let record = lens::record_path(&cleanup, name);
-                let lens = Lens {
-                    step: name,
-                    purpose,
-                    prompt: prompts::fix(&cleanup, &findings, &record),
-                    moves: false,
-                    architecture: false,
-                    tests: false,
-                    keeps_tests: after_tests,
-                    openings: Openings::Changed,
-                };
-                (Some(purpose), lens::writer(&cleanup, &lens)?)
-            }
-            Step::Push => (None, push(&cleanup)?),
-            Step::Apply => (None, apply_step(&cleanup, table.apply)?),
-        };
-        store.set_clean_step(&NewCleanStep {
-            job: &place.job,
-            step: name,
-            position: i64::try_from(position).unwrap_or(i64::MAX),
-            status: done.status,
-            purpose: purpose.map(String::as_str),
-            runs: &done.runs,
-            commit_hash: done.commit.as_deref(),
-            detail: &done.detail,
-        })?;
+    let done = |name: &str| {
+        recorded.iter().any(|step| {
+            step.step == name && !["not_pushed", "not_applied"].contains(&step.status.as_str())
+        })
+    };
+    if !done("orchestrate") {
+        let ran = orchestrate::orchestrate(&cleanup)?;
+        cleanup.record("orchestrate", position::ORCHESTRATE, None, &ran)?;
+    }
+    if !done("push") {
+        cleanup.record("push", position::PUSH, None, &push(&cleanup)?)?;
+    }
+    if !done("apply") {
+        cleanup.record(
+            "apply",
+            position::APPLY,
+            None,
+            &apply_step(&cleanup, apply)?,
+        )?;
     }
     store.set_job(&place.job, JobField::Status, &"finished")?;
     Ok(Cleaned {
@@ -331,15 +364,11 @@ fn push(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
         .map_err(|error| worktree_failed(cleanup.store, &error))?;
     let short = &hash[..hash.len().min(10)];
     let Some(remote) = git::push_remote(&cleanup.top) else {
-        return Ok(Done {
-            status: "not_pushed",
-            runs: Vec::new(),
-            commit: None,
-            detail: format!(
-                "Not pushed: the repository has no remote. The work is on the local branch \
-                 {local}, at {short}."
-            ),
-        });
+        let detail = format!(
+            "Not pushed: the repository has no remote. The work is on the local branch {local}, \
+             at {short}."
+        );
+        return Ok(Done::new("not_pushed", &[], detail));
     };
     let (status, detail) = match git::push(&cleanup.top, &remote, &local, &remote_branch) {
         Ok(()) => (
@@ -354,10 +383,7 @@ fn push(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
             ),
         ),
     };
-    Ok(Done {
-        status,
-        runs: Vec::new(),
-        commit: Some(hash),
-        detail,
-    })
+    let mut done = Done::new(status, &[], detail);
+    done.commit = Some(hash);
+    Ok(done)
 }

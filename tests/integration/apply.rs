@@ -1,6 +1,6 @@
-//! Provides the tests of the end of a job — the audit's findings fixed or left with
-//! a reason, the result committed onto the person's branch whatever they did since
-//! the job started, and the final message that names first what is not done — to
+//! Provides the tests of the end of a job — the result committed onto the person's
+//! branch whatever they did since the job started, a conflict resolved by one gated
+//! agent, and the final message that names first what is not done — to
 //! support a result that lands by itself so that it never costs the person a change
 //! of their own.
 
@@ -13,10 +13,10 @@ fn verify(fake: &Fake) -> String {
     fake.stdout_of(&["packets", "verify", "1"])
 }
 
-/// A merged job whose agents do `script`.
+/// A merged job whose agents, but the clean-up orchestrator, do `script`.
 fn acting(script: &str) -> Fake {
     let fake = merged(VALIDATION, &[]);
-    act(&fake, script);
+    act(&fake, "", script);
     fake
 }
 
@@ -43,74 +43,6 @@ fn the_result_lands_on_the_persons_branch_and_the_message_names_first_what_is_no
     assert!(
         git(&fake, &["status", "--porcelain"]).contains("?? draft.txt\n"),
         "the person's draft stays theirs, uncommitted"
-    );
-
-    // The fixer decides each finding; the one it leaves is named first.
-    let fake = acting(
-        r#"
-case "$prompt" in
-  *"Your task: the audit"*)
-    path=$(printf '%s\n' "$prompt" | sed -n 's/^Write your findings as JSON to \(.*\):$/\1/p')
-    echo '{"findings":[{"severity":"blocking","file":"out.txt","line":1,"claim":"says hello without a name.","evidence":"line 1"},{"severity":"note","file":"out.txt","line":1,"claim":"could shout.","evidence":"line 1"}]}' > "$path" ;;
-  *"Decide for each one"*)
-    echo 'hello, you' > out.txt
-    echo '{"resolved":["F1 out.txt:1 named the person"],"left":[{"finding":"F2","reason":"shouting is not a defect."}]}' > "$record" ;;
-esac
-"#,
-    );
-    edit_table(&fake, &[("small_below: 50", "small_below: 1")]);
-    let report = verify(&fake);
-    assert!(
-        report.starts_with("NOT DONE: ")
-            && report.contains(
-                "  - Flaw not fixed: F2 note out.txt:1 could shout. Reason: left by the fixer: shouting is not a defect.\n"
-            )
-            && !report.contains("Flaw not fixed: F1")
-            && report.contains("audit-fix (freehand, run "),
-        "only the finding left is named:\n{report}"
-    );
-    assert_eq!(
-        git(&fake, &["show", "HEAD:out.txt"]),
-        "hello, you\n",
-        "the fix is committed on the person's branch"
-    );
-
-    // A fix that removes a test after the tests lens is discarded and named first.
-    let (fake, packets) = started(VALIDATION, &[]);
-    fs::create_dir_all(packets[0].1.join("tests")).expect("tests");
-    let tests = "@test \"says_hello\" grep -q hello out.txt\n@test \"one_line\" wc -l out.txt\n";
-    fs::write(packets[0].1.join("tests/out.bats"), tests).expect("the job's tests");
-    finish(&fake, "o1", &packets[0], "hello\n");
-    finish(&fake, "o2", &packets[1], "hello\n");
-    fake.stdout_of(&["packets", "merge", "1"]);
-    act(
-        &fake,
-        r#"
-case "$prompt" in
-  *"Your task: the audit"*)
-    path=$(printf '%s\n' "$prompt" | sed -n 's/^Write your findings as JSON to \(.*\):$/\1/p')
-    echo '{"findings":[{"severity":"note","file":"tests/out.bats","line":2,"claim":"one_line checks nothing.","evidence":"line 2"}]}' > "$path" ;;
-  *"Decide for each one"*|*"super-code checked your work"*)
-    printf '@test "says_hello" grep -q hello out.txt\n' > tests/out.bats
-    echo '{"resolved":["F1 tests/out.bats:2 removed the empty test"],"left":[]}' > "$record" ;;
-esac
-"#,
-    );
-    edit_table(&fake, &[("small_below: 50", "small_below: 1")]);
-    let report = verify(&fake);
-    assert!(
-        report.starts_with("NOT DONE: ")
-            && report.contains(
-                "  - Flaw not fixed: F1 note tests/out.bats:2 one_line checks nothing. Reason: the \
-                 fix was not kept: discarded: after one retry, still: removes the test \
-                 tests/out.bats::one_line; this step may change a test that is wrong, never remove one"
-            ),
-        "a fix that removes a test:\n{report}"
-    );
-    assert_eq!(
-        git(&fake, &["show", "HEAD:tests/out.bats"]),
-        tests,
-        "both tests reach the person's branch"
     );
 
     // `apply: none` keeps the result on the job's branch.

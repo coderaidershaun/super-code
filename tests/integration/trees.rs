@@ -7,12 +7,11 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::support::job::{
-    VALIDATION, as_orchestrator, commit_base, edit_table, finish, git, packets_of, pattern_answers,
-    ready, started, written,
+    VALIDATION, as_orchestrator, commit_base, edit_table, finish, git, packets_of, ready, started,
 };
 use crate::support::{Fake, stderr_of, wait_until};
 
-/// A `freehand` writer in `tree`, started by packet o1's orchestrator `run`
+/// A `tier-standard` writer in `tree`, started by packet o1's orchestrator `run`
 /// and running until the test ends it.
 fn writer(fake: &Fake, run: i64, tree: &std::path::Path) -> std::process::Child {
     fake.set("sleep", "900");
@@ -21,7 +20,7 @@ fn writer(fake: &Fake, run: i64, tree: &std::path::Path) -> std::process::Child 
         &[
             "run",
             "--purpose",
-            "freehand",
+            "tier-standard",
             "--cwd",
             tree.to_str().expect("utf8"),
             "work",
@@ -33,7 +32,7 @@ fn writer(fake: &Fake, run: i64, tree: &std::path::Path) -> std::process::Child 
     );
     wait_until("the writer runs", || {
         fake.stdout_of(&["watch", "--once"])
-            .contains("purpose=freehand")
+            .contains("purpose=tier-standard")
     });
     child
 }
@@ -102,13 +101,13 @@ fn each_orchestrator_starts_detached_in_its_own_copy_and_stop_ends_them() {
     let prompt =
         fs::read_to_string(fake.project_file(".super-code/jobs/1/o1/prompt.md")).expect("prompt");
     assert!(
-        prompt.contains("- Worker: `super-code run --purpose freehand --cwd ")
-            && prompt.contains("- Step-up: purpose `freehand-hard` (claude, fable, high)."),
-        "the prompt names the worker and step-up:\n{prompt}"
+        prompt.contains("super-code check pattern")
+            && prompt.contains("\n# The policy\n\n# super-code policy\n"),
+        "the prompt says to record the pattern, and holds the policy:\n{prompt}"
     );
 
     // Only an orchestrator has the sub-agent tool turned off.
-    fake.stdout_of(&["run", "--purpose", "freehand", "x"]);
+    fake.stdout_of(&["run", "--purpose", "tier-standard", "x"]);
     let worker = fake.args().expect("the worker ran");
     assert!(
         !worker
@@ -117,11 +116,53 @@ fn each_orchestrator_starts_detached_in_its_own_copy_and_stop_ends_them() {
         "a worker: {worker:?}"
     );
 
+    // Only a running orchestrator records its pattern, and watch shows it;
     // `packets stop` ends running orchestrators within seconds.
     let fake = ready(VALIDATION);
     commit_base(&fake);
     fake.set("sleep", "900");
-    fake.stdout_of(&["packets", "start", "1"]);
+    let started = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
+    let orchestrator = started[0].0.to_string();
+    let by_other = fake
+        .super_code(&["check", "pattern", "freehand", "--reason", "one part"])
+        .env(
+            "SUPER_CODE_PACKET",
+            fake.project_file(".super-code/jobs/1/o1"),
+        )
+        .output()
+        .expect("check pattern");
+    assert!(
+        stderr_of(&by_other).contains("only the orchestrator"),
+        "a pattern recorded by another: {}",
+        stderr_of(&by_other)
+    );
+    let recorded = as_orchestrator(
+        &fake,
+        "o1",
+        started[0].0,
+        &[
+            "check",
+            "pattern",
+            "fan-out",
+            "--add",
+            "critic",
+            "--reason",
+            "two parts",
+        ],
+    )
+    .output()
+    .expect("check pattern");
+    assert_eq!(
+        String::from_utf8_lossy(&recorded.stdout),
+        "pattern fan-out+critic recorded\n",
+        "the orchestrator records its pattern"
+    );
+    let watched = fake.stdout_of(&["watch", "--once"]);
+    assert!(
+        watched.contains(&format!("run={orchestrator} "))
+            && watched.contains("pattern=fan-out adds=critic"),
+        "watch shows the pattern:\n{watched}"
+    );
     assert_eq!(
         fake.stdout_of(&["packets", "stop", "1"]),
         "stopped job=1 packets=o1,o2\n",
@@ -202,7 +243,7 @@ fn a_writer_gets_its_own_worktree_and_a_run_that_outlives_done_holds_the_merge()
         &[
             "run",
             "--purpose",
-            "freehand",
+            "tier-standard",
             "--cwd",
             tree.to_str().expect("utf8"),
             "more",
@@ -265,7 +306,7 @@ fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_en
     );
     let report = fake.stdout_of(&["packets", "verify", "1"]);
     for said in [
-        "o1 \"Hello file\": done_with_shortfalls. Pattern freehand; workers: none.",
+        "o1 \"Hello file\": done_with_shortfalls. Pattern not recorded; workers: none.",
         "   M1 pass  run by super-code on the merged tree\n   N1 not met: no notes file\n",
         "Outside super-code: none seen.\nCommitted: ",
         " on super-code/1/merged.\nNew files: b-cache.tmp, café notes.txt, out.txt.\n",
@@ -343,26 +384,6 @@ fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_en
         fake.stdout_of(&["halt", "show"]),
         "",
         "remove raises no halt"
-    );
-
-    // A critic the pattern recommends and no one ran is named in the report, not enforced.
-    let fake = written(VALIDATION);
-    fake.set("stdout", &pattern_answers(&["hard_to_judge"]));
-    fake.stdout_of(&["packets", "ready", "1"]);
-    commit_base(&fake);
-    let packets = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
-    fake.wait_for_runs_to_end();
-    finish(&fake, "o1", &packets[0], "hello\n");
-    finish(&fake, "o2", &packets[1], "hello\n");
-    fake.stdout_of(&["packets", "merge", "1"]);
-    edit_table(&fake, &[("apply: commit", "apply: none")]);
-    let report = fake.stdout_of(&["packets", "verify", "1"]);
-    assert!(
-        report.contains(
-            "o1 \"Hello file\": done_with_shortfalls. Pattern freehand+critic; workers: none; \
-             not run: critic (purpose critic)."
-        ),
-        "a recommended critic that never ran:\n{report}"
     );
 
     // A conflict stops the merge until it is resolved, and a broken result fails verify;
