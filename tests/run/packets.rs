@@ -269,7 +269,7 @@ fn ready_ends_with_the_config_to_check_and_the_choice_whose_first_option_builds(
     .expect("note");
     let again = fake.stdout_of(&["packets", "ready", "1"]);
     assert!(again.contains(&format!(
-        "   Config file: {config}\n   super-code created it when this job started, because there was none; its models are examples.\n"
+        "   Config file: {config}\n   super-code created it when this job started, because there was none, with super-code's default models.\n"
     )), "{again}");
 }
 

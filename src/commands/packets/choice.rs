@@ -55,7 +55,9 @@ pub(in crate::commands) fn note_config_created(job: &Path, config: &Path) -> Res
 /// Where the default config came from, in plain words; `it` names the file.
 fn origin(place: &JobPlace, path: &Path, written_now: bool, it: &str) -> String {
     let created = |when: &str| {
-        format!("super-code created {it} {when}, because there was none; its models are examples.")
+        format!(
+            "super-code created {it} {when}, because there was none, with super-code's default models."
+        )
     };
     if written_now {
         return created("just now");
@@ -67,7 +69,7 @@ fn origin(place: &JobPlace, path: &Path, written_now: bool, it: &str) -> String 
     there[..1].make_ascii_uppercase();
     match fs::read_to_string(path).is_ok_and(|text| is_default_text(&text)) {
         true => {
-            format!("{there}, and is still the example super-code writes: its models are examples.")
+            format!("{there}, and still holds super-code's default models.")
         }
         false => format!("{there}."),
     }

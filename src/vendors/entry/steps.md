@@ -6,7 +6,7 @@ Once the work is clear, go ahead without asking. Do not ask the person to approv
 
 Reach each of these in order:
 
-1. The work is clear: you and the person share one understanding of it, or the person has said stop. Look in the codebase before you ask, and ask only what it cannot answer, one decision at a time, each with your recommended answer. If nothing is unclear, ask nothing. If no person can answer in this session, ask nothing and note your assumptions.
+1. The work is clear: you and the person share one understanding of it, or the person has said stop. If nothing is unclear, ask nothing. If no person can answer in this session, ask nothing and note your assumptions.
 2. The brief is saved as `brief.md` in the job folder. It states the goal; how to tell the work is done; what is in scope and out of scope; the limits; the assumptions made; and the rough size of each part of the work.
 3. You have run `super-code orchestrators --brief-file <job folder>/brief.md` and shown the person the list it prints. Then run `super-code packets new <N>` and do what it prints.
 4. You have run `super-code packets ready <N>`, shown the person its screen unchanged, and run the line it ends with. When the screen ends with "To start:", run `super-code packets start <N>`. Only when it ends with a choice (the project set `confirm: person`) ask the person that choice, with its options in its order and its words; on "Build it", run the confirm line it gives and then `super-code packets start <N>`, and on any other option do what it says.
