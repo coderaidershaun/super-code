@@ -282,13 +282,34 @@ fn usage_of(usage: &Value) -> Usage {
     }
 }
 
+/// One model's entry of a result's `modelUsage`, in the common meaning.
+fn model_usage_of(usage: &Value) -> Usage {
+    Usage {
+        input_tokens: count_at(usage, "inputTokens"),
+        output_tokens: count_at(usage, "outputTokens"),
+        cache_read_tokens: count_at(usage, "cacheReadInputTokens"),
+        cache_write_tokens: count_at(usage, "cacheCreationInputTokens"),
+        reasoning_tokens: count_at(usage, "thinkingTokens"),
+    }
+}
+
 fn result_events(line: &Value, outcome: &mut Outcome) -> Vec<Event> {
     if let Some(session_id) = string_at(line, "session_id") {
         outcome.session_id = Some(session_id);
     }
     outcome.final_message = string_at(line, "result");
     outcome.cost_usd = line.get("total_cost_usd").and_then(Value::as_f64);
-    if let Some(usage) = line.get("usage") {
+    // `modelUsage` counts the whole process, model by model; `usage` counts
+    // only the turns since the last result, and a process that goes on after
+    // a result (to read a background task, say) writes a second one.
+    if let Some(models) = line.get("modelUsage").and_then(Value::as_object)
+        && !models.is_empty()
+    {
+        outcome.usage = models
+            .values()
+            .map(model_usage_of)
+            .fold(Usage::default(), |sum, usage| sum.plus(&usage));
+    } else if let Some(usage) = line.get("usage") {
         outcome.usage = usage_of(usage);
     }
     if line.get("is_error").and_then(Value::as_bool) != Some(true) {

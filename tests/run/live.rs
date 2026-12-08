@@ -147,3 +147,26 @@ fn a_vendor_that_reports_only_at_the_end_has_no_count_while_it_runs() {
     assert_eq!(running["tokens_output"], Value::Null);
     live.wait().expect("reap super-code");
 }
+
+/// A Claude process that writes a second result after a background task: its
+/// `usage` counts the last turn only, its `modelUsage` the whole process.
+const TWO_RESULTS: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"first","session_id":"00000000-0000-4000-8000-000000000301","total_cost_usd":0.004,"usage":{"input_tokens":6,"cache_creation_input_tokens":3000,"cache_read_input_tokens":5000,"output_tokens":50},"modelUsage":{"claude-haiku-5-5":{"inputTokens":6,"outputTokens":50,"cacheReadInputTokens":5000,"cacheCreationInputTokens":3000,"thinkingTokens":20}}}
+{"type":"result","subtype":"success","is_error":false,"result":"second","session_id":"00000000-0000-4000-8000-000000000301","total_cost_usd":0.005,"usage":{"input_tokens":1,"cache_creation_input_tokens":100,"cache_read_input_tokens":4000,"output_tokens":10},"modelUsage":{"claude-haiku-5-5":{"inputTokens":7,"outputTokens":60,"cacheReadInputTokens":9000,"cacheCreationInputTokens":3100,"thinkingTokens":20}}}
+"#;
+
+#[test]
+fn a_claude_process_that_writes_two_results_ends_with_the_whole_process_counted() {
+    let fake = Fake::replaying("claude", "claude_tool.jsonl");
+    fake.set("stdout", &format!("{CLAUDE_STREAM}{TWO_RESULTS}"));
+
+    fake.stdout_of(&["run", "--purpose", "ask-claude", "x"]);
+
+    let ended = record(&fake, "1");
+    assert_eq!(ended["tokens_from"], "end");
+    assert_eq!(ended["tokens_input"], 7);
+    assert_eq!(ended["tokens_output"], 60);
+    assert_eq!(ended["tokens_cache_read"], 9000);
+    assert_eq!(ended["tokens_cache_write"], 3100);
+    assert_eq!(ended["tokens_reasoning"], 20);
+    assert_eq!(ended["cost_usd"], 0.005);
+}
