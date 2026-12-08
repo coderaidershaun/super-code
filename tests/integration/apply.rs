@@ -7,7 +7,9 @@
 use std::fs;
 
 use crate::support::Fake;
-use crate::support::job::{VALIDATION, act, edit_table, finish, git, merged, started};
+use crate::support::job::{
+    VALIDATION, act, edit_table, finish, git, merged, packets_of, ready, started,
+};
 
 fn verify(fake: &Fake) -> String {
     fake.stdout_of(&["packets", "verify", "1"])
@@ -57,6 +59,34 @@ fn the_result_lands_on_the_persons_branch_and_the_message_names_first_what_is_no
         git(&fake, &["log", "--format=%s"]),
         "base\n",
         "the branch is untouched"
+    );
+
+    // A repository with no commit yet: the branch starts with the files the
+    // person had, and the result goes on top.
+    let fake = ready(VALIDATION);
+    git(&fake, &["init", "-q"]);
+    fs::write(fake.project_file("draft.txt"), "draft\n").expect("draft");
+    let packets = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
+    fake.wait_for_runs_to_end();
+    finish(&fake, "o1", &packets[0], "hello\n");
+    finish(&fake, "o2", &packets[1], "hello\n");
+    fake.stdout_of(&["packets", "merge", "1"]);
+    act(&fake, "", "");
+    let report = verify(&fake);
+    assert!(
+        report.contains("It had no commit when the job started, so its first commit now holds")
+            && !report.contains("Not applied"),
+        "a branch with no commit:\n{report}"
+    );
+    assert_eq!(
+        git(&fake, &["log", "--format=%s"]),
+        "Write out.txt.\nsuper-code: the base of job 1\n",
+        "the base, then the result"
+    );
+    assert_eq!(
+        git(&fake, &["status", "--porcelain"]),
+        "",
+        "the person's files are as they were, and committed"
     );
 }
 

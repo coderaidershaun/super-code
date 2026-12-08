@@ -5,7 +5,9 @@
 
 use std::fs;
 
-use crate::support::job::{VALIDATION, act, edit_table, finish, git, started, with_remote};
+use crate::support::job::{
+    VALIDATION, act, edit_table, finish, finish_in, git, started, with_remote,
+};
 use crate::support::{Fake, stderr_of};
 
 const LIB: &str = "\
@@ -59,6 +61,7 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     let report = fake.stdout_of(&["packets", "verify", "1"]);
 
     let has = |text: &str| assert!(report.contains(text), "no `{text}` in:\n{report}");
+    has(" and cost not reported over 2 run(s).\n");
     assert!(report.starts_with("NOT DONE: 7 thing(s)"), "{report}");
     has("  - Concern not done: tests. Reason: no outcome recorded\n");
     has("  - Concern not done: smells. Reason: the flagged code must stay\n");
@@ -104,6 +107,53 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     assert_eq!(
         git(&fake, &["show", "super-code/1/merged:out.txt"]),
         "hello\n"
+    );
+
+    // A job whose files all sit in app/: a change that adds a file elsewhere is
+    // discarded whole, not committed without the file its must was checked with.
+    let validation = VALIDATION.replace("grep -q hello out.txt", "sh app/out.sh | grep -q hello");
+    let (fake, packets) = started(&validation, &[]);
+    for (packet, work) in ["o1", "o2"].iter().zip(&packets) {
+        finish_in(
+            &fake,
+            packet,
+            work,
+            "app/out.sh",
+            "# Says hello.\necho hello\n",
+        );
+    }
+    fake.stdout_of(&["packets", "merge", "1"]);
+    let log = fake.path("keeps.log");
+    let orchestrator = format!(
+        r#"
+    mkdir -p lib; printf '# Has the word.\necho hello\n' > lib/word.sh
+    printf '# Says hello.\nsh lib/word.sh\n' > app/out.sh
+    super-code clean keep --concern architecture --message "Move the word." >> '{log}' 2>&1
+    mkdir -p lib; printf '# Has the word.\necho hello\n' > lib/word.sh
+    printf '# Says hello.\nsh lib/word.sh\n' > app/out.sh
+    super-code clean keep --concern architecture --message "Move the word." --outside lib/word.sh >> '{log}' 2>&1"#,
+        log = log.display()
+    );
+    act(&fake, &orchestrator, "");
+    fake.stdout_of(&["packets", "verify", "1"]);
+    let kept = fs::read_to_string(&log).expect("the keeps' output");
+    assert!(
+        kept.contains(
+            "adds lib/word.sh outside the folders of the job's files; name each with --outside to keep it"
+        ) && kept.contains("\nkept "),
+        "{kept}"
+    );
+    let files = git(
+        &fake,
+        &["ls-tree", "-r", "--name-only", "super-code/1/merged"],
+    );
+    assert!(files.contains("lib/word.sh\n"), "{files}");
+    assert_eq!(
+        git(&fake, &["log", "--format=%s", "super-code/1/merged"])
+            .matches("clean-up")
+            .count(),
+        1,
+        "only the change whose new file was named is committed"
     );
 }
 
@@ -152,21 +202,27 @@ fn a_change_that_removes_tests_is_kept_only_while_every_line_they_ran_is_still_r
     finish(&fake, "o2", &packets[1], "hello\n");
     fake.stdout_of(&["packets", "merge", "1"]);
     let log = fake.path("keeps.log");
+    // The project is a plain layout: no rule matches it until tests/__init__.py is there.
     let orchestrator = format!(
         r#"
+    printf '@test "adds" add 1 2 = 3\n@test "subtracts" sub 5 3 = 2\n' > tests/calc.bats
+    super-code clean keep --concern tests --message "Drop the repeat." >> '{log}' 2>&1
+    : > tests/__init__.py
     printf '@test "adds" add 1 2 = 3\n@test "adds_again" add 2 2 = 4\n' > tests/calc.bats
     super-code clean keep --concern tests --message "Drop sub's test." >> '{log}' 2>&1
+    : > tests/__init__.py
     printf '@test "adds" add 1 2 = 3\n@test "subtracts" sub 5 3 = 2\n' > tests/calc.bats
     super-code clean keep --concern tests --message "Drop the repeat." >> '{log}' 2>&1
     super-code clean outcome tests done"#,
         log = log.display()
     );
     act(&fake, &orchestrator, "");
+    // The suite of this project in place of the shipped rule's own, for the same layout.
     edit_table(
         &fake,
         &[(
-            "      - { when: package.json,",
-            "      - { when: cover.sh, run: 'sh cover.sh' }\n      - { when: package.json,",
+            "when: tests/__init__.py, run: 'python3 -m coverage run -m unittest discover -s tests -t . && python3 -m coverage lcov -o \"$SUPER_CODE_COVERAGE\"' }",
+            "when: tests/__init__.py, run: 'sh cover.sh' }",
         )],
     );
 
@@ -174,13 +230,16 @@ fn a_change_that_removes_tests_is_kept_only_while_every_line_they_ran_is_still_r
 
     let kept = fs::read_to_string(&log).expect("the keeps' output");
     for text in [
+        "removes tests/calc.bats::adds_again; no rule of clean.tests.coverage matches this \
+         project: add `- { when: <a file of the project>, run: '<the suite, writing LCOV to \
+         $SUPER_CODE_COVERAGE>' }` there in config-orchestration.yaml",
         "removes the test tests/calc.bats::subtracts, which a must runs by name",
         "removes tests/calc.bats::subtracts, and 1 line(s) a test ran before are run by no test now: calc.sh:3",
         "kept ",
     ] {
         assert!(kept.contains(text), "no `{text}` in:\n{kept}");
     }
-    assert!(report.contains("keep-2 (tests): committed "), "{report}");
+    assert!(report.contains("keep-3 (tests): committed "), "{report}");
     let message = git(&fake, &["log", "-1", "--format=%B", "super-code/1/merged"]);
     assert!(
         message.contains("Tests in the job's and the change's files: 3 -> 2. Removed: tests/calc.bats::adds_again. Coverage by `sh cover.sh`: no line lost."),

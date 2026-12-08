@@ -1,7 +1,6 @@
-//! Provides `super-code packets merge`, `apply` and `remove`: the merge of every
-//! finished orchestrator's branch, the change of the person's working tree only at
-//! their word, and the removal of the job's worktrees, to support a request that ends
-//! in one tested result so that nothing reaches the person's files unseen.
+//! Provides `super-code packets merge` and `remove`: the merge of every finished
+//! orchestrator's branch into one tree and the removal of the job's worktrees, to support
+//! a request that ends in one tested result so that no work is lost or left behind.
 
 use std::fs;
 use std::path::{Path, PathBuf};

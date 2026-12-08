@@ -13,7 +13,7 @@ use crate::packets::{
 };
 use crate::store::Store;
 
-/// The fixed text to the lead (design 9.1); the list of packets follows it.
+/// The fixed text to the lead; the list of packets follows it.
 const AUTHORING: &str = "\
 Write one packet for each orchestrator, in its folder below.
 - job.md: the clear prompt for the part of the brief that this orchestrator owns.

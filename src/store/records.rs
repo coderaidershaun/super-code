@@ -74,12 +74,14 @@ pub struct OpenHalt {
     pub cleared_at: Option<String>,
 }
 
-/// One step of a clean-up: a lens, the audit, its fix, or the push.
+/// One step of a clean-up: the plan, a change kept or discarded, a concern's
+/// outcome, the orchestrator's run, the push or the apply.
 #[derive(Serialize, Debug, Clone)]
 pub struct CleanStep {
     pub step: String,
     pub position: i64,
     pub status: String,
+    /// The concern the step belongs to, when it has one.
     pub purpose: Option<String>,
     pub runs: Vec<i64>,
     pub commit_hash: Option<String>,

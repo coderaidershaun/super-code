@@ -3,7 +3,7 @@ name = "super-code"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "A CLI that helps an agent find its way around a codebase"
+description = "A small CLI that runs coding agents on a request, checks their work and records every call"
 license = "MIT"
 repository = "https://github.com/coderaidershaun/super-code"
 

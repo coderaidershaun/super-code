@@ -22,7 +22,7 @@ const NEWEST_RUNS: u32 = 500;
 /// The errors of the store.
 pub fn lines(store: &Store) -> Result<String, Error> {
     store.close_abandoned_runs()?;
-    let mut runs = store.runs(None, Some("running"), NEWEST_RUNS)?;
+    let mut runs = store.runs(Some("running"), NEWEST_RUNS)?;
     runs.reverse();
     // An open halt is the first thing a reader must see: no work goes on.
     let mut lines: String = store

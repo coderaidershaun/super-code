@@ -49,12 +49,8 @@ fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
             )
         })
         .collect();
-    let minutes = runs.iter().map(|run| run.elapsed_ms).max().unwrap_or(0) / 60_000;
-    // A sum of no values is -0.0, which would print as $-0.00.
-    let cost = runs
-        .iter()
-        .filter_map(|run| run.cost_usd)
-        .fold(0.0, |sum, cost| sum + cost);
+    let time = super::clean::minutes(runs.iter().map(|run| run.elapsed_ms).max().unwrap_or(0));
+    let cost = super::clean::spend(runs);
     let decision = packet.decision.as_ref();
     let pattern = decision
         .and_then(super::super::orchestration::pattern_tag)
@@ -64,7 +60,7 @@ fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
     } else {
         workers.join(", ")
     };
-    format!("Pattern {pattern}; workers: {workers}. {minutes}m, ${cost:.2}.")
+    format!("Pattern {pattern}; workers: {workers}. {time}, {cost}.")
 }
 
 /// Each orchestrator run's use of its vendor's own sub-agent tool, and the
@@ -148,6 +144,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
     let mut text = format!("Job {}, merged tree {merged}\n", place.job);
     text.push_str(&super::screen::recorded_setup(place));
     let mut failures = Vec::new();
+    let mut unfinished = Vec::new();
     let mut tallies = Vec::new();
     for packet in &packets {
         let runs = store.runs_of_packet(&packet.dir)?;
@@ -159,10 +156,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
             runs_line(packet, &runs)
         ));
         if !FINISHED.contains(&packet.status.as_str()) {
-            failures.push(format!(
-                "{} ({}: its musts were not met)",
-                packet.id, packet.status
-            ));
+            unfinished.push(format!("{} ({})", packet.id, packet.status));
             continue;
         }
         let mut tally = Tally {
@@ -262,7 +256,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
     }
     text.push_str(&outside_lines(store, &packets)?);
     text.push('\n');
-    if failures.is_empty() {
+    if failures.is_empty() && unfinished.is_empty() {
         let base = job.base.clone().unwrap_or_default();
         let committed = validated::commit(place, store, Path::new(&merged), &base, &tallies);
         let line = match committed {
@@ -291,15 +285,26 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
         // What was not done comes first: the person reads it before anything else.
         return print_to_stdout(&(cleaned.undone + &text + &cleaned.report));
     }
-    let head = format!(
-        "A must fails on the merged tree: {}. Nothing is committed.\n",
-        failures.join(", ")
-    );
-    print_to_stdout(&(head + &text))?;
+    let mut head = String::new();
+    if !unfinished.is_empty() {
+        head.push_str(&format!(
+            "An orchestrator did not finish its job: {}. ",
+            unfinished.join(", ")
+        ));
+    }
+    if !failures.is_empty() {
+        head.push_str(&format!(
+            "A must fails on the merged tree: {}. ",
+            failures.join(", ")
+        ));
+    }
+    print_to_stdout(&format!("{head}Nothing is committed.\n{text}"))?;
     Err(Error::NotDone {
         text: format!(
-            "job {}: {} must(s) fail on the merged tree",
+            "job {}: {} orchestrator(s) unfinished and {} must(s) failing on the merged tree; \
+             nothing is committed, so tell the person",
             place.job,
+            unfinished.len(),
             failures.len()
         ),
     })

@@ -95,8 +95,8 @@ operations! {
     fn note_skills_read(&self, run: i64, files: &[String]) -> Result<(), Error>;
     /// Marks as killed each run still 'running' whose recorder process is gone.
     fn close_abandoned_runs(&self) -> Result<(), Error>;
-    /// The newest runs first, at most `limit`, only those of `vendor` and `status` when given.
-    fn runs(&self, vendor: Option<&str>, status: Option<&str>, limit: u32) -> Result<Vec<RunRecord>, Error>;
+    /// The newest runs first, at most `limit`, only those of `status` when given.
+    fn runs(&self, status: Option<&str>, limit: u32) -> Result<Vec<RunRecord>, Error>;
     /// The newest runs first, at most `limit`, each without its prompt and with
     /// only the start of its final message: what a view that reads often needs.
     fn newest_runs_in_brief(&self, limit: u32) -> Result<Vec<RunRecord>, Error>;

@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS run (
     -- of the agent named: the skills it was given and opened. NULL = none.
     skills_read    TEXT,
     -- The step of the workflow a decision of super-code's own belongs to,
-    -- such as 'fit-request' or 'choose-pattern'; 'ask' for an agent's own
+    -- such as 'fit-request' or 'count-orchestrators'; 'ask' for an agent's own
     -- `super-code decision`. NULL = not a decision, or an older run.
     step           TEXT
 );
@@ -99,12 +99,13 @@ CREATE TABLE IF NOT EXISTS halt (
 );
 
 -- One request of a person, from `super-code start` on: the job folder
--- .super-code/jobs/<id>/ and what was confirmed for it.
+-- .super-code/jobs/<id>/ and what may start for it.
 CREATE TABLE IF NOT EXISTS job (
     id             TEXT    NOT NULL PRIMARY KEY,
     dir            TEXT    NOT NULL,
     status         TEXT    NOT NULL,
-    -- The hash the person confirmed, when, and their words.
+    -- The hash of the screen that may start, when it was recorded, and the person's
+    -- words, or that no approval was asked.
     confirmed_hash TEXT,
     confirmed_at   TEXT,
     said           TEXT,
@@ -134,7 +135,7 @@ CREATE TABLE IF NOT EXISTS packet (
     -- sha256 of job.md when it was last fitted, and the record of the fitting.
     job_hash        TEXT,
     fit             TEXT,
-    -- The pattern decision as JSON.
+    -- The pattern the orchestrator recorded, with its additions and reason, as JSON.
     decision        TEXT,
     -- sha256 of validation.yaml as the person confirmed it.
     validation_hash TEXT,
@@ -160,18 +161,20 @@ CREATE TABLE IF NOT EXISTS check_record (
     by_run    INTEGER,
     -- The tree the check ran on, from `git write-tree`, when known.
     tree_hash TEXT,
-    -- True when this record ended a counted round of the loop.
+    -- The round of the loop this record ended; 0 when it ended none.
     counted   INTEGER NOT NULL DEFAULT 0,
     at        TEXT    NOT NULL
 );
 
--- Each step of a job's clean-up, in order: a lens, the audit, its fix, or the push.
+-- Each step of a job's clean-up, in order: the plan, each change kept or discarded,
+-- each concern's outcome, the orchestrator's run, the push and the apply.
 CREATE TABLE IF NOT EXISTS clean_step (
     job      TEXT    NOT NULL REFERENCES job (id),
     step     TEXT    NOT NULL,
     position INTEGER NOT NULL,
-    -- committed, unchanged, discarded, failed, answered, audited, pushed, not_pushed.
+    -- How the step ended, such as committed, discarded, done, pushed or applied.
     status   TEXT    NOT NULL,
+    -- The concern the step belongs to, when it has one.
     purpose  TEXT,
     -- The runs of the step as a JSON array of ids.
     runs     TEXT    NOT NULL,

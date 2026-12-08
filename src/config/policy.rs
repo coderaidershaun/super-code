@@ -94,12 +94,19 @@ pub fn short_hash(text: &str) -> String {
     sha256(text.as_bytes())[..8].to_owned()
 }
 
-/// What a program can check of a policy: that it is not too long, and that
-/// each command it names in code, `` `super-code <command>` ``, exists.
+/// What a program can check of a policy: that it is neither empty nor too long, and
+/// that each command it names in code, `` `super-code <command>` ``, exists.
 #[must_use]
 pub fn faults(text: &str) -> Vec<String> {
     let mut faults = Vec::new();
     let words = text.split_whitespace().count();
+    if words == 0 {
+        faults.push(
+            "it is empty; delete the file to work by the built-in policy, or run \
+             `super-code init --force` to write that one again"
+                .to_owned(),
+        );
+    }
     if words > MAX_WORDS {
         faults.push(format!(
             "it has {words} words; at most {MAX_WORDS}, since every orchestrator reads it"

@@ -79,6 +79,16 @@ fn the_table_and_the_prompt_notes_are_read_as_their_formats_say() {
                 .contains("invalid policy.md: it names `super-code judge`, which is no command"),
         "a faulty concern and policy: {errors}"
     );
+    // No job is made ready on them: every orchestrator would work by both.
+    fs::create_dir_all(fake.work().join(".super-code/jobs/1")).expect("a job folder");
+    let halted = fake.refused(&["packets", "ready", "1"], 3);
+    assert!(
+        halted.starts_with(
+            "super-code HALT: config-orchestration-invalid: config-orchestration.yaml: \
+             clean.concerns has the title `Dead Code`"
+        ) && halted.contains(". policy.md: it names `super-code judge`, which is no command"),
+        "a job on a faulty table and policy: {halted}"
+    );
     fake.write_config(
         "orchestration",
         "loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }\n\

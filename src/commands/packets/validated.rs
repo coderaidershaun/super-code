@@ -28,15 +28,31 @@ pub(super) struct Tally {
     pub(super) not_met: Vec<(String, String)>,
 }
 
-/// The goal of the job: the first line of its brief, cut to a subject line.
+/// What follows `word` on a line that is `word` alone or `word: text`.
+fn after_word<'a>(line: &'a str, word: &str) -> Option<&'a str> {
+    let rest = line.get(word.len()..)?;
+    let named = line[..word.len()].eq_ignore_ascii_case(word);
+    (named && (rest.is_empty() || rest.starts_with(':')))
+        .then(|| rest.trim_start_matches([':', '*', ' ']))
+}
+
+/// The goal of the job, cut to a subject line: what the brief says under or after
+/// `Goal`, else its first line without `Brief:`. A lead often opens a brief with a title.
 fn subject(place: &JobPlace) -> String {
     let brief = fs::read_to_string(place.dir.join(BRIEF_FILE)).unwrap_or_default();
-    let first = brief
+    let lines = brief
         .lines()
-        .map(|line| line.trim_start_matches('#').trim())
-        .find(|line| !line.is_empty())
-        .map(|line| line.strip_prefix("Goal:").unwrap_or(line).trim().to_owned())
-        .unwrap_or_default();
+        .map(|line| line.trim_start_matches(['#', '*', ' ']).trim_end())
+        .filter(|line| !line.is_empty());
+    let goal = lines
+        .clone()
+        .skip_while(|line| after_word(line, "Goal").is_none())
+        .map(|line| after_word(line, "Goal").unwrap_or(line))
+        .find(|text| !text.is_empty());
+    let title = lines
+        .map(|line| after_word(line, "Brief").unwrap_or(line))
+        .find(|text| !text.is_empty());
+    let first = goal.or(title).unwrap_or_default();
     if first.is_empty() {
         return format!("super-code job {}", place.job);
     }
@@ -47,6 +63,12 @@ fn subject(place: &JobPlace) -> String {
         .unwrap_or_default();
     if first.chars().count() <= SUBJECT_LIMIT {
         return first;
+    }
+    // A long goal whose first sentence fits is cut at that sentence.
+    if let Some((sentence, _)) = first.split_once(". ")
+        && sentence.chars().count() < SUBJECT_LIMIT
+    {
+        return format!("{sentence}.");
     }
     let mut cut = String::new();
     for word in first.split_whitespace() {

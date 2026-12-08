@@ -106,6 +106,43 @@ fn each_orchestrator_starts_detached_in_its_own_copy_and_stop_ends_them() {
         "the prompt says to record the pattern, and holds the policy:\n{prompt}"
     );
 
+    // An orchestrator that ended before `check done` is started once more, in its
+    // worktree with its work so far, and never a third time.
+    assert!(
+        waited.contains("Not finished: o1, o2.")
+            && waited.contains("Run `super-code packets start 1` to start each once more"),
+        "wait says what to do: {waited}"
+    );
+    let again = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
+    assert!(
+        again[0].1 == *o1 && again[0].0 != packets[0].0,
+        "o1 has a new orchestrator in its worktree: {again:?}"
+    );
+    let waited = fake.stdout_of(&["packets", "wait", "1", "--timeout", "300"]);
+    let prompt =
+        fs::read_to_string(fake.project_file(".super-code/jobs/1/o1/prompt.md")).expect("prompt");
+    assert!(
+        prompt.contains("An earlier orchestrator of this job ended before"),
+        "the second orchestrator is told of the first:\n{prompt}"
+    );
+    let third = fake.refused(&["packets", "start", "1"], 1);
+    assert!(
+        waited.contains("That has happened 2 times, so it is not started again")
+            && waited.contains("Tell the person.")
+            && third.contains("o1 has had 2 orchestrators and neither finished"),
+        "the second time goes to the person: {waited}{third}"
+    );
+    fake.stdout_of(&["packets", "merge", "1"]);
+    let output = fake.super_code(&["packets", "verify", "1"]).output();
+    let unverified = String::from_utf8_lossy(&output.expect("verify").stdout).into_owned();
+    assert!(
+        unverified.starts_with(
+            "An orchestrator did not finish its job: o1 (unfinished), o2 (unfinished). \
+             Nothing is committed.\n"
+        ),
+        "verify of an unfinished job: {unverified}"
+    );
+
     // Only an orchestrator has the sub-agent tool turned off.
     fake.stdout_of(&["run", "--purpose", "tier-standard", "x"]);
     let worker = fake.args().expect("the worker ran");

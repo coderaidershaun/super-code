@@ -95,23 +95,17 @@ impl Sqlite {
         Ok(abandoned.map(|(run, _)| run).collect())
     }
 
-    /// The newest runs first, at most `limit`, only those of `vendor` and
-    /// `status` when given.
+    /// The newest runs first, at most `limit`, only those of `status` when given.
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn runs(
-        &self,
-        vendor: Option<&str>,
-        status: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<RunRecord>, Error> {
+    pub fn runs(&self, status: Option<&str>, limit: u32) -> Result<Vec<RunRecord>, Error> {
         let query = format!(
-            "SELECT {RUN_COLUMNS} FROM run WHERE (?1 IS NULL OR vendor = ?1) \
-             AND (?2 IS NULL OR status = ?2) ORDER BY id DESC LIMIT ?3"
+            "SELECT {RUN_COLUMNS} FROM run WHERE (?1 IS NULL OR status = ?1) \
+             ORDER BY id DESC LIMIT ?2"
         );
         let runs = self.connection.prepare(&query).and_then(|mut statement| {
-            let rows = statement.query_map(params![vendor, status, limit], run_of)?;
+            let rows = statement.query_map(params![status, limit], run_of)?;
             rows.collect::<rusqlite::Result<Vec<RunRecord>>>()
         });
         runs.map_err(|source| self.failure(source))

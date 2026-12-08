@@ -95,7 +95,7 @@ fn a_job_is_made_ready_only_when_every_packet_keeps_the_rules_and_its_screen_is_
             && faults.contains("o1/job.md: it is empty")
             && faults.contains("o2/validation.yaml: good must be 1 to 3 sentences")
             && faults.contains("o1/validation.yaml: there must be 1 to 12 musts; there are 0")
-            && stderr_of(&output).starts_with("error: 6 fault(s) in the packets of job 1"),
+            && stderr_of(&output).contains("\nerror: 6 fault(s) in the packets of job 1"),
         "ready of the skeleton:\n{faults}{}",
         stderr_of(&output)
     );
@@ -314,11 +314,26 @@ fn a_build_starts_only_on_the_files_and_models_shown_and_a_person_confirms_only_
     );
     fake.install("claude");
     fake.set("sleep", "900");
+    // The next start fails at o2, and the one after starts o2 only.
+    let log = fake.project_file(".super-code/jobs/1/o2/run.jsonl");
+    fs::create_dir(&log).expect("o2 cannot write its log");
+    let failed = fake.refused(&["packets", "start", "1"], 1);
+    assert!(
+        failed.contains("o2/run.jsonl"),
+        "a start failed at o2: {failed}"
+    );
+    fs::remove_dir(&log).expect("the cause is gone");
     let started = fake.stdout_of(&["packets", "start", "1"]);
     let lines: Vec<&str> = started.lines().collect();
     assert!(
         lines.len() == 2 && lines[0].starts_with("{\"packet\":\"o1\",\"run\":"),
         "the start run again: {started}"
+    );
+    let running = fake.stdout_of(&["watch", "--once"]);
+    assert_eq!(
+        running.matches("purpose=code-orchestration ").count(),
+        2,
+        "o1 is not started a second time: {running}"
     );
     assert_eq!(
         fake.stdout_of(&["halt", "show"]),

@@ -32,12 +32,12 @@ fn init_sets_a_project_up_once_and_never_overwrites_a_persons_file() {
     let agents = fs::read_to_string(fake.project_file(AGENTS_ENTRY)).expect("skill file");
     assert!(
         claude.contains("```!\nsuper-code start --vendor claude <<'SUPER_CODE_REQUEST'\n$ARGUMENTS\nSUPER_CODE_REQUEST\n```")
-            && claude.contains("SUPER_CODE_REQUEST\n```\n\nYou are the orchestrator"),
+            && claude.contains("SUPER_CODE_REQUEST\n```\n\nYou are the lead"),
         "claude's command starts super-code with the request:\n{claude}"
     );
     assert!(
         agents.starts_with("---\nname: super-code\n")
-            && agents.contains("outside the sandbox.\n\nYou are the orchestrator"),
+            && agents.contains("outside the sandbox.\n\nYou are the lead"),
         "the shared skill:\n{agents}"
     );
     for (name, text) in [("claude", &claude), ("agents", &agents)] {
@@ -222,6 +222,17 @@ fn init_sets_a_project_up_once_and_never_overwrites_a_persons_file() {
     assert!(
         second.contains("It was there already, and still holds super-code's default models.\n"),
         "init says the config still holds the defaults:\n{second}"
+    );
+
+    // A codebase map that cannot be written fails init, after the configs are checked.
+    let fake = Fake::without_vendor();
+    fs::create_dir(fake.project_file("AGENTS.md")).expect("a folder where the map goes");
+    let output = fake.super_code(&["init"]).output().expect("run init");
+    assert!(
+        output.status.code() == Some(1)
+            && String::from_utf8_lossy(&output.stdout).contains("ok config-default.yaml")
+            && stderr_of(&output).contains("AGENTS.md"),
+        "init checks the configs and then names the map: {output:?}"
     );
 
     // The codebase map stays on top of AGENTS.md, CLAUDE.md imports it, and a

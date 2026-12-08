@@ -18,7 +18,7 @@ use super_code::error::{Error, HALT_EXIT};
 #[command(
     name = "super-code",
     version,
-    about = "Tools for an agent: map a codebase, and run any vendor's coding agent the same way"
+    about = "Run coding agents on a request, check their work and record every call; and map a codebase"
 )]
 struct Cli {
     #[command(subcommand)]

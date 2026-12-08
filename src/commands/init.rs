@@ -50,8 +50,9 @@ pub struct InitOptions {
 /// everything that needs attention.
 ///
 /// # Errors
-/// The first of: [`Error::Config`] when a file cannot be written, the errors
-/// of `install`, and [`Error::ConfigsInvalid`] from the check.
+/// The first of: [`Error::Config`] when a config cannot be written, the errors
+/// of the store, of `install` and of writing AGENTS.md, and
+/// [`Error::ConfigsInvalid`] from the check.
 pub fn run(cwd: &Path, options: &InitOptions) -> Result<(), Error> {
     let database = database(cwd, options.database_url.as_deref());
     let configs = Configs::of(cwd);
@@ -73,7 +74,7 @@ pub fn run(cwd: &Path, options: &InitOptions) -> Result<(), Error> {
     ))?;
 
     let installed = install::run(cwd, &options.install);
-    super::codebase::agents_md::write(cwd)?;
+    let mapped = super::codebase::agents_md::write(cwd);
     let checked = config::check_all(cwd);
 
     if !inside_git(cwd) {
@@ -93,7 +94,11 @@ pub fn run(cwd: &Path, options: &InitOptions) -> Result<(), Error> {
         "\n{}{said}",
         config_statement(&path, wrote_config)
     ))?;
-    connected.and(installed).and(checked).map(|_| ())
+    connected
+        .and(installed)
+        .and(mapped)
+        .and(checked)
+        .map(|_| ())
 }
 
 /// Where the records go: the database of a URL, kept in the project's own

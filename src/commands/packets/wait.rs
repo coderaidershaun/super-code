@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::super::stdout::print_to_stdout;
+use super::start::{ATTEMPTS, UNFINISHED, attempts};
 use super::{JobPlace, job_error, packets_of};
 use crate::error::Error;
 use crate::halt;
@@ -47,7 +48,7 @@ fn packet_line(packet: &PacketRecord) -> String {
     )
 }
 
-/// The text of design 9.4 for a request stopped by a block.
+/// What the lead reads when a block stopped the request.
 fn stop_text(place: &JobPlace, packets: &[PacketRecord], stop: &Value) -> String {
     let by = match stop["by"].as_str() {
         Some("super-code") => format!("by super-code: {}", stop["reason"].as_str().unwrap_or("")),
@@ -88,6 +89,48 @@ fn stop_text(place: &JobPlace, packets: &[PacketRecord], stop: &Value) -> String
         },
         trees.join(", ")
     )
+}
+
+/// What the lead does about the packets whose orchestrator ended before
+/// `check done` accepted its work: start each once more, or tell the person.
+fn unfinished_text(
+    place: &JobPlace,
+    store: &Store,
+    packets: &[PacketRecord],
+) -> Result<String, Error> {
+    let unfinished: Vec<&PacketRecord> = packets
+        .iter()
+        .filter(|packet| UNFINISHED.contains(&packet.status.as_str()))
+        .collect();
+    if unfinished.is_empty() {
+        return Ok(String::new());
+    }
+    let mut spent = false;
+    for packet in &unfinished {
+        spent |= attempts(store, packet)? >= ATTEMPTS;
+    }
+    let ids: Vec<&str> = unfinished.iter().map(|packet| packet.id.as_str()).collect();
+    let trees: Vec<&str> = unfinished
+        .iter()
+        .filter_map(|packet| packet.tree.as_deref())
+        .collect();
+    let job = &place.job;
+    let next = match spent {
+        false => format!(
+            "Run `super-code packets start {job}` to start each once more in its worktree, \
+             where its work so far is kept, then `super-code packets wait {job}` again."
+        ),
+        true => format!(
+            "That has happened {ATTEMPTS} times, so it is not started again, and nothing of \
+             this job is committed without it. Tell the person. The work so far is kept: {}.",
+            trees.join(", ")
+        ),
+    };
+    Ok(format!(
+        "Not finished: {}. The orchestrator ended before `super-code check done` accepted \
+         its work. {next}\n",
+        ids.join(", ")
+    ))
 }
 
 /// True while a packet's orchestrator may still work, or any of its runs is
@@ -134,6 +177,7 @@ pub(super) fn wait(place: &JobPlace, store: &Store, timeout: Option<u64>) -> Res
                 text.push_str(&stop_text(place, &packets, stop));
             }
             if !stopped {
+                text.push_str(&unfinished_text(place, store, &packets)?);
                 store.set_job(&place.job, JobField::Status, &"ended")?;
             }
             return print_to_stdout(&text);

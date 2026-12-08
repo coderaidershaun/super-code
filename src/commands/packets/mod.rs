@@ -24,11 +24,11 @@ use crate::store::Store;
 /// Give each orchestrator of a job its packet — job, fitted prompt and validation — and start it.
 #[derive(clap::Args)]
 #[command(after_help = "\
-The lead runs these in order: new, then ready, which checks the packets, decides each
-pattern and its models, and prints the screen the person reads; then start, then wait.
+The lead runs these in order: new, then ready, which checks the packets, fits each prompt
+and prints the screen the person reads; then start, then wait.
 With `confirm: person` in config-orchestration.yaml the screen ends with a choice instead,
 and start runs only after confirm, given the hash the screen shows, when the person
-chooses `Build it`. Either way start refuses files, decisions or models changed since ready.
+chooses `Build it`. Either way start refuses files, models or a policy changed since ready.
 start prints one JSON line per packet, with its packet, run and tree. A must that
 cannot be met stops the whole request (loop.on_block in config-orchestration.yaml); wait
 then prints why, for the lead to tell the person. Then merge, then verify, which commits
@@ -59,7 +59,7 @@ enum Action {
         /// The job number, the name of its folder under .super-code/jobs/
         job: String,
     },
-    /// Check every packet, fit its prompt, decide its pattern, and print the screen
+    /// Check every packet, fit its prompt, and print the screen
     Ready {
         job: String,
         /// The config to read the purposes from [default: default]
