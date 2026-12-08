@@ -33,20 +33,32 @@ const LOG_FILE: &str = "run.jsonl";
 const ERROR_FILE: &str = "run.stderr";
 /// How long a detached run may take to record itself.
 const START_LIMIT: Duration = Duration::from_secs(120);
+/// The statuses of a packet whose orchestrator ended before `check done`
+/// accepted its work: its run completed all the same, or it failed.
+pub(super) const UNFINISHED: [&str; 2] = ["unfinished", "failed"];
+/// The most orchestrators one packet is given: its first, and one more when
+/// that one ended unfinished, since a vendor's fault is often gone by then.
+pub(super) const ATTEMPTS: usize = 2;
+/// What an orchestrator started in the worktree of an earlier one is told.
+const EARLIER: &str = "\n\nAn earlier orchestrator of this job ended before `super-code check done` \
+     accepted its work. Its work so far is in your worktree: read it (`git status`, `git diff`) \
+     and carry on from it.";
 
-/// The owner's decision to confirm: the judge is never the author of what it
-/// judges. Make this empty to let an orchestrator do small jobs itself.
-const NO_WRITING: &str =
-    " You do not write the work yourself; a small fix also goes to a worker, by resuming its run.";
-
-/// The fixed text every orchestrator gets after its fitted job (design 9.2):
-/// the limits super-code holds, then the policy, which says how to orchestrate.
-fn fixed_text(packet: &PacketRecord, brief: &Path, tree: &Path, policy: &str) -> String {
+/// The fixed text every orchestrator gets after its fitted job: the limits
+/// super-code holds, then the policy, which says how to orchestrate. The
+/// orchestrator writes none of the work, so the judge is never its author.
+fn fixed_text(
+    packet: &PacketRecord,
+    brief: &Path,
+    tree: &Path,
+    (policy, again): (&str, bool),
+) -> String {
+    let earlier = if again { EARLIER } else { "" };
     format!(
         "\
 ## How this job runs
 
-You are the orchestrator of this job. Agents do the work. You start them, read their work, and judge it against the validation file.{NO_WRITING}
+You are the orchestrator of this job. Agents do the work. You start them, read their work, and judge it against the validation file. You do not write the work yourself; a small fix also goes to a worker, by resuming its run.{earlier}
 
 Files:
 - Validation: {packet}/{VALIDATION_FILE}. Do not change it.
@@ -86,8 +98,8 @@ When `super-code check done` accepts the job, end with the report the policy ask
 }
 
 /// The checks before anything starts: no halt, a job made ready (and
-/// confirmed, where the table asks the person) whose files, decisions and
-/// models still match, every validation file as recorded, and a git repository.
+/// confirmed, where the table asks the person) whose files, models and
+/// policy still match, every validation file as recorded, and a git repository.
 fn refuse_unless_startable(
     place: &JobPlace,
     store: &Store,
@@ -160,12 +172,61 @@ fn refuse_unless_startable(
     Ok(())
 }
 
+/// How many orchestrators `packet` has been given.
+///
+/// # Errors
+/// The errors of the store.
+pub(super) fn attempts(store: &Store, packet: &PacketRecord) -> Result<usize, Error> {
+    let runs = store.runs_of_packet(&packet.dir)?;
+    Ok(runs
+        .iter()
+        .filter(|run| run.purpose == ORCHESTRATION)
+        .count())
+}
+
+/// The packets to start once more: those whose orchestrator ended unfinished,
+/// in a job whose orchestrators have all ended and that was not stopped.
+///
+/// # Errors
+/// [`Error::Job`] when one of them has had its last orchestrator.
+fn unfinished(
+    place: &JobPlace,
+    store: &Store,
+    packets: &[PacketRecord],
+) -> Result<Vec<String>, Error> {
+    let job = store.job(&place.job)?;
+    if !job.is_some_and(|job| ["ended", "merged"].contains(&job.status.as_str())) {
+        return Ok(Vec::new());
+    }
+    let mut again = Vec::new();
+    for packet in packets {
+        if !UNFINISHED.contains(&packet.status.as_str()) {
+            continue;
+        }
+        if attempts(store, packet)? >= ATTEMPTS {
+            let problem = format!(
+                "{} has had {ATTEMPTS} orchestrators and neither finished; tell the person",
+                packet.id
+            );
+            return Err(job_error(&place.job, &problem));
+        }
+        again.push(packet.id.clone());
+    }
+    Ok(again)
+}
+
 /// # Errors
 /// The refusals and halts of [`refuse_unless_startable`], and the errors of
 /// starting the runs.
 pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
     let packets = packets_of(place, store)?;
-    refuse_unless_startable(place, store, &packets, config)?;
+    let again = unfinished(place, store, &packets)?;
+    if again.is_empty() {
+        refuse_unless_startable(place, store, &packets, config)?;
+    } else {
+        halt::refuse_if_open(store)?;
+        checked_table(&place.project, store)?;
+    }
     let policy = policy::text(&place.project);
     // Its .gitignore keeps the job folders and the store out of the base.
     let folder = place.project.join(crate::config::FOLDER);
@@ -197,21 +258,33 @@ pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         }
     };
     store.set_job(&place.job, JobField::Status, &"running")?;
-    let started = start_each(place, store, &packets, (config, &policy), &top, &base);
+    let started = start_each(
+        place,
+        store,
+        (&packets, &again),
+        (config, &policy),
+        &top,
+        &base,
+    );
     if started.is_err() {
         // The job can be started again once the cause is gone: the packets
         // that did start are left out of that start.
-        store.set_job(&place.job, JobField::Status, &"confirmed")?;
+        let before = if again.is_empty() {
+            "confirmed"
+        } else {
+            "ended"
+        };
+        store.set_job(&place.job, JobField::Status, &before)?;
     }
     print_to_stdout(&started?)
 }
 
-/// Starts the orchestrator of each packet not yet started, in its own
-/// worktree, and returns one JSON line for each packet.
+/// Starts the orchestrator of each packet not yet started, and of each in
+/// `again`, in its own worktree, and returns one JSON line for each packet.
 fn start_each(
     place: &JobPlace,
     store: &Store,
-    packets: &[PacketRecord],
+    (packets, again): (&[PacketRecord], &[String]),
     (config, policy): (&str, &str),
     top: &Path,
     base: &str,
@@ -225,8 +298,9 @@ fn start_each(
         .to_path_buf();
     let mut lines = String::new();
     for packet in packets {
-        if let (Some(run), Some(tree)) = (packet.run_id, &packet.tree) {
-            // Started by an earlier start that failed at a later packet.
+        let is_again = again.contains(&packet.id);
+        if let (Some(run), Some(tree), false) = (packet.run_id, &packet.tree, is_again) {
+            // Started by an earlier start, and at work or finished.
             lines.push_str(&json!({"packet": packet.id, "run": run, "tree": tree}).to_string());
             lines.push('\n');
             continue;
@@ -241,7 +315,14 @@ fn start_each(
             true => worktree,
             false => worktree.join(&inside),
         };
-        let run = start_one(place, store, packet, &tree, (config, policy), base)?;
+        let run = start_one(
+            place,
+            store,
+            packet,
+            &tree,
+            (config, policy, is_again),
+            base,
+        )?;
         let tree_text = tree.display().to_string();
         store.set_packet(&packet.job, &packet.id, PacketField::Tree, &tree_text)?;
         store.set_packet(&packet.job, &packet.id, PacketField::RunId, &run)?;
@@ -259,7 +340,7 @@ fn start_one(
     store: &Store,
     packet: &PacketRecord,
     tree: &Path,
-    (config, policy): (&str, &str),
+    (config, policy, again): (&str, &str, bool),
     base: &str,
 ) -> Result<i64, Error> {
     let dir = PathBuf::from(&packet.dir);
@@ -272,7 +353,7 @@ fn start_one(
     let prompt = format!(
         "{}\n\n{}",
         fitted.trim_end(),
-        fixed_text(packet, &brief, tree, policy)
+        fixed_text(packet, &brief, tree, (policy, again))
     );
     let prompt_path = dir.join(PROMPT_FILE);
     fs::write(&prompt_path, prompt).map_err(io(&prompt_path))?;
