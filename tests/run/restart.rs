@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use crate::packets::{VALIDATION, hash_of, written};
+use crate::packets::{VALIDATION, hash_of, project, written};
 use crate::support::{Fake, stderr_of};
 use crate::trees::git;
 
@@ -71,4 +71,39 @@ fn ready_and_confirm_are_refused_once_the_job_has_started() {
         stderr_of(confirm.get_output())
     );
     assert!(shown.contains("o1 status=running\n"), "{shown}");
+}
+
+#[test]
+fn a_label_that_starts_with_a_dash_and_a_worktree_path_with_a_space_start_as_any_other() {
+    let fake = project();
+    let job = fake.project_file(".super-code/jobs/1");
+    fs::write(job.join("orchestrators.txt"), "label=\"-v flag\"\n").expect("list");
+    fake.stdout_of(&["packets", "new", "1"]);
+    fs::write(
+        job.join("o1/job.md"),
+        "Write out.txt with the word hello.\n",
+    )
+    .expect("job");
+    fs::write(job.join("o1/validation.yaml"), VALIDATION).expect("validation");
+    let hash = hash_of(&fake.stdout_of(&["packets", "ready", "1"]));
+    fake.stdout_of(&["packets", "confirm", "1", "--hash", &hash, "--said", "yes"]);
+    git(&fake, &["init", "-q"]);
+    fs::write(fake.project_file("kept.txt"), "kept\n").expect("kept");
+    git(&fake, &["add", "kept.txt"]);
+    git(&fake, &["commit", "-q", "-m", "base"]);
+    let trees = fake.path("my trees");
+
+    let started = fake
+        .super_code(&["packets", "start", "1"])
+        .env("SUPER_CODE_TREES", &trees)
+        .assert()
+        .success();
+
+    let line = String::from_utf8_lossy(&started.get_output().stdout).into_owned();
+    assert!(line.starts_with("{\"packet\":\"o1\",\"run\":"), "{line}");
+    let prompt = fs::read_to_string(job.join("o1/prompt.md")).expect("prompt");
+    assert!(
+        prompt.contains("/my trees/1/o1' --label \"<few words>\""),
+        "the path is quoted for the shell: {prompt}"
+    );
 }

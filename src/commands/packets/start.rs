@@ -259,7 +259,8 @@ fn start_one(
     let mut child = Command::new(&binary)
         .arg("run")
         .args(["--purpose", ORCHESTRATION, "--config", config])
-        .args(["--label", &packet.label])
+        // As one argument: a label that starts with a dash is still a label.
+        .arg(format!("--label={}", packet.label))
         .arg("--cwd")
         .arg(tree)
         .arg("--prompt-file")
