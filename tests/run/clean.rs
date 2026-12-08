@@ -229,6 +229,7 @@ fn the_plan_takes_the_tables_concerns_and_the_policy_and_runs_inside_its_limits(
     let orchestrator = format!(
         r#"
     echo started >> '{count}'
+    super-code clean plan "every concern: nothing to do"
     say() {{ "$@" >> '{log}' 2>&1 || echo "exit $?" >> '{log}'; }}
     say super-code run --tier small "one"
     say super-code run --tier small "two"
@@ -236,7 +237,8 @@ fn the_plan_takes_the_tables_concerns_and_the_policy_and_runs_inside_its_limits(
     say super-code clean outcome no-such done
     for concern in prune ergonomics architecture tests commenting smells review docs; do
       super-code clean outcome $concern nothing
-    done"#,
+    done
+    super-code watch --once >> '{log}'"#,
         count = count.display(),
         log = log.display()
     );
@@ -281,6 +283,7 @@ fn the_plan_takes_the_tables_concerns_and_the_policy_and_runs_inside_its_limits(
         "the clean-up has started 1 runs, the most clean.max_runs allows",
         "give the reason the concern is not done",
         "there is no concern `no-such`; the concerns are: prune, ergonomics, architecture, tests, commenting, smells, review, docs",
+        "plan=\"every concern: nothing to do\" concerns=prune:nothing,ergonomics:nothing,architecture:nothing,tests:nothing,commenting:nothing,smells:nothing,review:nothing,docs:nothing",
     ] {
         assert!(refusals.contains(text), "no `{text}` in:\n{refusals}");
     }

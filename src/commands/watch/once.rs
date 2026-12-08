@@ -6,6 +6,7 @@ use std::path::Path;
 use super::super::fields::identity_fields;
 use super::super::fields::{field, list_or_dash, optional_field};
 use super::super::halt::halt_line;
+use super::super::run::CLEAN_ORCHESTRATION;
 use super::view::{OPENED, skills_of};
 use crate::error::Error;
 use crate::packets::{VALIDATION_FILE, read_validation};
@@ -53,13 +54,34 @@ pub fn lines(store: &Store) -> Result<String, Error> {
     Ok(lines)
 }
 
+/// The clean-up's plan, and each concern's outcome as `prune:done`.
+fn clean_up_fields(store: &Store, job: &str) -> Result<Vec<String>, Error> {
+    let steps = store.clean_steps(job)?;
+    let plan = steps.iter().find(|step| step.step == "plan");
+    let outcomes: Vec<String> = steps
+        .iter()
+        .filter_map(|step| {
+            let title = step.step.strip_prefix("concern:")?;
+            Some(format!("{title}:{}", step.status))
+        })
+        .collect();
+    Ok(vec![
+        optional_field("plan", plan.map(|step| &step.detail)),
+        format!("concerns={}", list_or_dash(&outcomes)),
+    ])
+}
+
 /// The job, packet, pattern and its additions, checks passed and round of a run that works
 /// for a packet; the last three only for the packet's orchestrator. A run
 /// with a job and no packet, such as a decision or the clean-up, has its job.
 fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
     let job_only = || run.job.iter().map(|job| field("job", job)).collect();
     let Some(dir) = &run.packet else {
-        return Ok(job_only());
+        let mut fields: Vec<String> = job_only();
+        if let (Some(job), CLEAN_ORCHESTRATION) = (&run.job, run.purpose.as_str()) {
+            fields.extend(clean_up_fields(store, job)?);
+        }
+        return Ok(fields);
     };
     let Some(packet) = store.packet_by_dir(dir)? else {
         return Ok(job_only());
