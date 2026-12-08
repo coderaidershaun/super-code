@@ -59,6 +59,9 @@ fn packet_lines(packet: &PacketRecord, validation: &Validation, all: bool) -> Ve
         serde_json::Value::from(packet.label.as_str())
     )];
     lines.push(format!("   {}", one_line(&validation.good)));
+    if let Some(decision) = &packet.decision {
+        lines.extend(super::super::orchestration::screen_lines(decision));
+    }
     for check in &validation.must {
         lines.extend(check_lines(check, Level::Must));
     }

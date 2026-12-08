@@ -24,6 +24,8 @@ pub(super) struct Launch<'a> {
     /// Variables set for the vendor and every tool it starts.
     pub(super) env_set: Vec<(String, String)>,
     pub(super) timeout_seconds: Option<u64>,
+    /// The folder of the packet the run works for, whose stop ends it.
+    pub(super) packet: Option<&'a str>,
 }
 
 /// Why `super-code` itself ended the vendor.
@@ -31,7 +33,13 @@ enum Stopped {
     Interrupted,
     TimedOut(u64),
     Halted(OpenHalt),
+    /// The packet's request was stopped, or its must blocked; the reason.
+    PacketEnded(String),
 }
+
+/// How long the runs of a packet whose must is blocked may go on, so that its
+/// orchestrator can end with the reason.
+const BLOCK_GRACE_S: u64 = 60;
 
 /// What the loop gathers while the vendor writes.
 struct Progress {
@@ -95,7 +103,14 @@ pub(super) fn run_to_end(
     let deadline = launch
         .timeout_seconds
         .map(|seconds| (seconds, started + Duration::from_secs(seconds)));
-    let stopped = match pump(&process, &mut progress, recorder, interrupted, deadline) {
+    let stopped = match pump(
+        &process,
+        &mut progress,
+        recorder,
+        interrupted,
+        deadline,
+        launch.packet,
+    ) {
         Ok(stopped) => stopped,
         Err(error) => {
             // Nothing can be recorded any more; the vendor must not run on unwatched.
@@ -161,6 +176,7 @@ fn pump(
     recorder: &Recorder<'_>,
     interrupted: &AtomicBool,
     deadline: Option<(u64, Instant)>,
+    packet: Option<&str>,
 ) -> Result<Option<Stopped>, Error> {
     let mut halt_checked = Instant::now();
     loop {
@@ -171,6 +187,11 @@ fn pump(
             halt_checked = Instant::now();
             if let Some(halt) = recorder.store.open_halt()? {
                 return Ok(Some(Stopped::Halted(halt)));
+            }
+            if let Some(packet) = packet
+                && let Some(reason) = recorder.store.packet_stop(packet, BLOCK_GRACE_S)?
+            {
+                return Ok(Some(Stopped::PacketEnded(reason)));
             }
         }
         if let Some((seconds, at)) = deadline
@@ -258,6 +279,10 @@ fn finish(
                 "stopped by the halt {}: {}",
                 halt.code, halt.message
             )),
+        ),
+        Some(Stopped::PacketEnded(reason)) => (
+            Status::Killed,
+            Some(format!("stopped by super-code: {reason}")),
         ),
         Some(Stopped::TimedOut(seconds)) => (
             Status::Killed,

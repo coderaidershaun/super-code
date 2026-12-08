@@ -1,11 +1,13 @@
 //! Provides `super-code config`, the commands that write, list, resolve and check
 //! the purpose configs, to support their owner so that a wrong file is found before a run.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::fields::{field, list_or_dash};
 use super::stdout::{print_line_to_stdout, print_to_stdout};
+use crate::config::orchestration::{self, Table};
 use crate::config::prompt::{self, PromptNotes};
 use crate::config::{Agent, Configs, DEFAULT_NAME, file_name};
 use crate::error::Error;
@@ -80,6 +82,36 @@ pub(super) fn prompt_notes_of(cwd: &Path) -> Result<PromptNotes, Error> {
     Ok(PromptNotes::load(cwd)?)
 }
 
+/// The orchestration table of the project at `cwd`, written first when it is
+/// missing, and its faults against the purposes of every config.
+///
+/// # Errors
+/// [`Error::Config`] when the file cannot be written, read or parsed.
+pub(super) fn orchestration_of(cwd: &Path) -> Result<(Table, Vec<String>), Error> {
+    if orchestration::write_default(cwd)? {
+        // As for the default config: the file itself is the lasting result.
+        let _ = writeln!(
+            std::io::stderr(),
+            "note: wrote {}, the orchestration table; edit it to change how patterns are chosen",
+            orchestration::path(cwd).display()
+        );
+    }
+    let table = Table::load(cwd)?;
+    let configs = configs_of(cwd)?;
+    let mut purposes = Vec::new();
+    for name in configs.names()? {
+        // A config that cannot be read is reported by itself.
+        purposes.extend(
+            configs
+                .load(&name)
+                .into_iter()
+                .flat_map(BTreeMap::into_keys),
+        );
+    }
+    let faults = table.faults(&|purpose| purposes.iter().any(|known| known == purpose));
+    Ok((table, faults))
+}
+
 /// # Errors
 /// [`Error::Config`], [`Error::ConfigsInvalid`] from `check`, and [`Error::Stdout`].
 pub fn run(cwd: &Path, options: &ConfigOptions) -> Result<(), Error> {
@@ -101,7 +133,7 @@ pub fn run(cwd: &Path, options: &ConfigOptions) -> Result<(), Error> {
             let config = config.as_deref().unwrap_or(DEFAULT_NAME);
             show(cwd, &configs_of(cwd)?, config, purpose)
         }
-        Action::Check => check(&configs_of(cwd)?),
+        Action::Check => check(cwd, &configs_of(cwd)?),
     }
 }
 
@@ -142,6 +174,7 @@ fn show(cwd: &Path, configs: &Configs, config: &str, purpose: &str) -> Result<()
         cwd: &cwd,
         session: None,
         answer_schema: None,
+        no_subagents: false,
     });
     let mut command = vec![vendor.facts().binary.to_owned()];
     command.extend(invocation.args);
@@ -166,8 +199,21 @@ fn show(cwd: &Path, configs: &Configs, config: &str, purpose: &str) -> Result<()
 }
 
 /// Checks each file by itself, so one wrong file does not hide the next.
-fn check(configs: &Configs) -> Result<(), Error> {
+fn check(cwd: &Path, configs: &Configs) -> Result<(), Error> {
     let mut invalid = 0;
+    let table = file_name(orchestration::NAME);
+    match orchestration_of(cwd) {
+        Ok((_, faults)) if faults.is_empty() => print_line_to_stdout(&format!("ok {table}"))?,
+        Ok((_, faults)) => {
+            invalid += 1;
+            let _ = writeln!(std::io::stderr(), "invalid {table}: {}", faults.join("; "));
+        }
+        Err(error) => {
+            invalid += 1;
+            let text = format!("{:#}", anyhow::Error::new(error)).replace(['\r', '\n'], " ");
+            let _ = writeln!(std::io::stderr(), "invalid {table}: {text}");
+        }
+    }
     for name in configs.names()? {
         let checked = configs.load(&name).map_err(Error::from).and_then(|agents| {
             let mut skills: Vec<String> = agents

@@ -106,8 +106,14 @@ fn from_config(cwd: &Path, options: &RunOptions) -> Result<Plan, Error> {
         cwd: absolute(options.cwd.as_deref().unwrap_or(cwd))?,
         session: None,
         job: from_environment(JOB_VARIABLE),
-        packet: from_environment(PACKET_VARIABLE),
+        packet: from_environment(PACKET_VARIABLE).map(|dir| real_path(&dir)),
     })
+}
+
+/// The real path of a folder, as the store records packets; the text itself
+/// when it names no folder.
+fn real_path(dir: &str) -> String {
+    fs::canonicalize(dir).map_or_else(|_| dir.to_owned(), |path| path.display().to_string())
 }
 
 /// A resumed run continues as it was recorded: the config is not read again,

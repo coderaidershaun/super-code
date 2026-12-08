@@ -88,6 +88,7 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
     for packet in &packets {
         fit_packet(store, &calls, &receiver, packet)?;
     }
+    super::super::orchestration::decide_packets(place, store, config, &packets)?;
 
     let packets = packets_of(place, store)?;
     let hash = job_hash(&packets);

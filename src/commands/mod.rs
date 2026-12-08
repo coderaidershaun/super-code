@@ -10,6 +10,7 @@ pub mod follow;
 pub mod halt;
 pub mod install;
 mod links;
+mod orchestration;
 pub mod orchestrators;
 pub mod packets;
 pub mod prompt;

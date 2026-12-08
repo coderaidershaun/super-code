@@ -16,9 +16,14 @@ fn check(fake: &Fake, args: &[&str]) -> assert_cmd::Command {
     command
 }
 
+/// What a check command printed, without its last line, the meter.
 fn stdout(fake: &Fake, args: &[&str]) -> String {
     let assert = check(fake, args).assert().success();
-    String::from_utf8_lossy(&assert.get_output().stdout).into_owned()
+    let printed = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+    match printed.rsplit_once("meter: ") {
+        Some((before, _)) => before.to_owned(),
+        None => printed,
+    }
 }
 
 fn refusal(fake: &Fake, args: &[&str]) -> String {

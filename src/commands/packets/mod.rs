@@ -5,6 +5,8 @@
 mod new;
 mod ready;
 mod screen;
+mod start;
+mod wait;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +20,10 @@ use crate::store::Store;
 #[derive(clap::Args)]
 #[command(after_help = "\
 The lead runs these in order: new, then ready, which prints the confirmation screen; then,
-after the person says yes, confirm with the hash the screen shows; then start.
+after the person says yes, confirm with the hash the screen shows; then start, then wait.
+start prints one JSON line per packet, with its packet, run and tree. A must that
+cannot be met stops the whole request (loop.on_block in config-orchestration.yaml); wait
+then prints why, for the lead to tell the person.
 
 A packet is a folder .super-code/jobs/<N>/o<k>/ with job.md (the lead's prompt for that
 orchestrator), fitted.md (job.md fitted to the orchestrator's model) and validation.yaml (what
@@ -55,6 +60,22 @@ enum Action {
         #[arg(long)]
         said: String,
     },
+    /// Start one orchestrator for each packet of a confirmed job, each as a detached run
+    Start {
+        job: String,
+        /// The config to read the purposes from [default: default]
+        #[arg(long, value_name = "NAME")]
+        config: Option<String>,
+    },
+    /// Wait until every orchestrator of the job has ended, or the request stops
+    Wait {
+        job: String,
+        /// Give up after this many seconds
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+    },
+    /// Stop every orchestrator of the job, at the person's word
+    Stop { job: String },
     /// Print the confirmation screen, and each check's latest result
     Show {
         job: String,
@@ -119,6 +140,13 @@ pub fn run(cwd: &Path, options: &PacketsOptions) -> Result<(), Error> {
         Action::Confirm { job, hash, said } => {
             ready::confirm(&JobPlace::of(cwd, job)?, &store, hash, said)
         }
+        Action::Start { job, config } => start::start(
+            &JobPlace::of(cwd, job)?,
+            &store,
+            config.as_deref().unwrap_or(crate::config::DEFAULT_NAME),
+        ),
+        Action::Wait { job, timeout } => wait::wait(&JobPlace::of(cwd, job)?, &store, *timeout),
+        Action::Stop { job } => wait::stop(&JobPlace::of(cwd, job)?, &store),
         Action::Show { job, all } => screen::show(&JobPlace::of(cwd, job)?, &store, *all),
     }
 }

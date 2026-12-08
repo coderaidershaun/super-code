@@ -8,7 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use super::validation::{Check, DEFAULT_TIMEOUT_S, Expect};
 
@@ -55,11 +55,7 @@ pub struct Place<'a> {
 pub fn run_check(check: &Check, place: &Place<'_>) -> io::Result<Outcome> {
     let command = check.run.as_deref().unwrap_or_default();
     let timeout = Duration::from_secs(check.timeout_s.unwrap_or(DEFAULT_TIMEOUT_S));
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    let output_path =
-        std::env::temp_dir().join(format!("super-code-check-{}-{nanos}", std::process::id()));
+    let output_path = super::scratch_path("check");
     let output = File::create(&output_path)?;
     let mut child = Command::new("sh")
         .args(["-c", command])

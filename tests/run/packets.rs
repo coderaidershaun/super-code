@@ -6,11 +6,36 @@ use std::fs;
 
 use crate::support::{Fake, stderr_of};
 
-const CONFIG: &str = "\
-code-orchestration: { vendor: claude, model: opus, effort: high }
+pub const CONFIG: &str = "\
+code-orchestration: { vendor: claude, model: sonnet, effort: high }
 system-1: { vendor: claude, model: haiku, effort: low }
 ask-claude: { vendor: claude, model: haiku, effort: low }
+freehand: { vendor: claude, model: opus, effort: high }
+freehand-hard: { vendor: claude, model: fable, effort: high }
+worker: { vendor: claude, model: sonnet, effort: medium }
+critic: { vendor: claude, model: opus, effort: high }
+challenger: { vendor: claude, model: fable, effort: high }
 ";
+
+/// system-1's answers to the questions of the built-in table: `yes` true,
+/// every other false.
+pub fn answers(yes: &[&str]) -> String {
+    let questions = [
+        "checkable",
+        "decomposable",
+        "hard",
+        "hard_to_judge",
+        "irreversible",
+        "sequential",
+        "too_big",
+        "volume",
+    ];
+    let answers: serde_json::Map<String, serde_json::Value> = questions
+        .iter()
+        .map(|id| (id.to_string(), serde_json::Value::from(yes.contains(id))))
+        .collect();
+    crate::decide::claude_stream(&serde_json::Value::from(answers).to_string())
+}
 
 pub const VALIDATION: &str = "\
 version: 1
@@ -30,6 +55,7 @@ pub fn project() -> Fake {
     let fake = Fake::without_vendor();
     fake.install("claude");
     fake.write_config("default", CONFIG);
+    fake.set("stdout", &answers(&["checkable"]));
     let job = fake.project_file(".super-code/jobs/1");
     fs::create_dir_all(&job).expect("job folder");
     fs::write(job.join("brief.md"), "Write out.txt.\n").expect("brief");

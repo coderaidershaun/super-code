@@ -10,6 +10,7 @@ mod discover;
 mod entry;
 mod fit;
 mod halt;
+mod orchestration;
 mod packets;
 mod purpose;
 mod record;

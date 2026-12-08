@@ -2,6 +2,7 @@
 //! checks of its validation, to support validation that the CLI enforces so that a
 //! job is done only when every must has passed.
 
+mod rounds;
 mod run;
 
 use std::fs;
@@ -190,7 +191,6 @@ impl PacketPlace {
         evidence: &str,
         source: &str,
         phase: &str,
-        tree_hash: Option<&str>,
     ) -> Result<i64, Error> {
         self.store.add_check(&NewCheck {
             job: &self.packet.job,
@@ -201,7 +201,7 @@ impl PacketPlace {
             source,
             phase,
             by_run: self.caller,
-            tree_hash,
+            tree_hash: None,
         })
     }
 
@@ -224,6 +224,11 @@ impl PacketPlace {
             env.push(("SUPER_CODE_BASE".to_owned(), base.clone()));
         }
         env
+    }
+
+    /// Every result of the packet, oldest first.
+    pub(super) fn latest_all(&self) -> Result<Vec<CheckRecord>, Error> {
+        self.store.checks(&self.packet.job, &self.packet.id)
     }
 
     /// The latest result of each check, by check id.
@@ -317,7 +322,7 @@ fn pass(place: &PacketPlace, id: &str, evidence: &str) -> Result<(), Error> {
             place.tree.display()
         )));
     }
-    place.record(id, "pass", evidence, "agent", "work", None)?;
+    place.record(id, "pass", evidence, "agent", "work")?;
     print_to_stdout(&format!("{id} pass recorded\n"))
 }
 
@@ -348,7 +353,7 @@ fn judge(place: &PacketPlace, id: &str, reason: &str, level: Level) -> Result<()
     }
     match level {
         Level::Negotiable => {
-            place.record(id, "fail", reason, "agent", "work", None)?;
+            place.record(id, "fail", reason, "agent", "work")?;
             print_to_stdout(&format!("{id} not met, recorded. Carry on.\n"))
         }
         Level::Must => run::block(place, id, reason, "the orchestrator"),

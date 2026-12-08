@@ -3,7 +3,7 @@
 //! job done while a must fails.
 
 use super::super::stdout::print_to_stdout;
-use super::{PacketPlace, refused};
+use super::{PacketPlace, refused, rounds};
 use crate::error::Error;
 use crate::halt;
 use crate::packets::runner::{Outcome, Place, run_check};
@@ -16,6 +16,8 @@ const SHOWN_LINES: usize = 30;
 pub(super) struct Ran {
     pub(super) id: String,
     pub(super) outcome: Outcome,
+    /// The id of its record in the store.
+    pub(super) record: i64,
 }
 
 /// Runs the command checks named, or all of them, and records each result.
@@ -54,10 +56,11 @@ pub(super) fn run_all(place: &PacketPlace, ids: &[String], phase: &str) -> Resul
             halt::raise(&place.store, "check-cannot-run", &message)
         })?;
         let result = if outcome.passed { "pass" } else { "fail" };
-        place.record(&check.id, result, &outcome.evidence(), "cli", phase, None)?;
+        let record = place.record(&check.id, result, &outcome.evidence(), "cli", phase)?;
         ran.push(Ran {
             id: check.id.clone(),
             outcome,
+            record,
         });
     }
     Ok(ran)
@@ -86,9 +89,26 @@ pub(super) fn report(ran: &[Ran]) -> String {
 /// [`Error::CheckRefused`], the halt `check-cannot-run`, and the errors of the
 /// store and of stdout.
 pub(super) fn run_checks(place: &PacketPlace, ids: &[String]) -> Result<(), Error> {
+    halt::refuse_if_open(&place.store)?;
     place.refuse_unless_working()?;
     let ran = run_all(place, ids, "work")?;
-    print_to_stdout(&report(&ran))
+    let said = rounds::count(place, &ran)?;
+    print_to_stdout(&with_meter(place, report(&ran), &said)?)
+}
+
+/// The text of a check command, then what the counts call for, then the meter.
+pub(super) fn with_meter(
+    place: &PacketPlace,
+    mut text: String,
+    said: &[String],
+) -> Result<String, Error> {
+    for line in said {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text.push_str(&rounds::meter(place)?);
+    text.push('\n');
+    Ok(text)
 }
 
 /// Blocks a must: the packet's job ends here.
@@ -96,21 +116,22 @@ pub(super) fn run_checks(place: &PacketPlace, ids: &[String]) -> Result<(), Erro
 /// # Errors
 /// The errors of the store and of stdout.
 pub(super) fn block(place: &PacketPlace, id: &str, reason: &str, by: &str) -> Result<(), Error> {
-    let evidence = format!("blocked by {by}: {reason}");
-    place.record(id, "blocked", &evidence, "agent", "work", None)?;
-    place.set_status("blocked")?;
-    print_to_stdout(&format!(
-        "{id} is blocked. The request stops. Stop now, and end with the reason.\n"
-    ))
+    let said = rounds::block(place, id, reason, by)?;
+    print_to_stdout(&with_meter(place, String::new(), &[said])?)
 }
 
 /// # Errors
 /// [`Error::NotDone`] while a must is open or a negotiable has no result, and
 /// the errors of running the checks.
 pub(super) fn done(place: &PacketPlace) -> Result<(), Error> {
+    halt::refuse_if_open(&place.store)?;
     place.refuse_unless_working()?;
     place.refuse_unless_orchestrator()?;
     let ran = run_all(place, &[], "done")?;
+    let said = rounds::count(place, &ran)?;
+    if said.iter().any(|line| line.contains("is blocked")) {
+        return print_to_stdout(&with_meter(place, report(&ran), &said)?);
+    }
     let latest = place.latest()?;
     let result_of = |id: &str| {
         latest
@@ -137,7 +158,7 @@ pub(super) fn done(place: &PacketPlace) -> Result<(), Error> {
         }
     }
     if !open_musts.is_empty() || !unrecorded.is_empty() {
-        print_to_stdout(&report(&ran))?;
+        print_to_stdout(&with_meter(place, report(&ran), &said)?)?;
         let mut text = String::from("Not done.");
         if !open_musts.is_empty() {
             text.push_str(&format!(" Open musts: {}.", open_musts.join(", ")));
@@ -160,8 +181,9 @@ pub(super) fn done(place: &PacketPlace) -> Result<(), Error> {
         true => String::new(),
         false => format!(" Negotiables not met: {}.", not_met.join(", ")),
     };
-    print_to_stdout(&format!(
+    let text = format!(
         "{}Done. All musts pass.{shortfalls}\nEnd your turn now with your report.\n",
         report(&ran)
-    ))
+    );
+    print_to_stdout(&with_meter(place, text, &[])?)
 }

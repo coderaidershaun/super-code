@@ -31,6 +31,8 @@ static FACTS: Facts = Facts {
             include_str!("entry/steps.md")
         ),
     }),
+    subagent_tools: &["Agent", "Task"],
+    subagent_switch: "--disallowedTools Agent,Task (Agent in current builds, Task in older ones)",
 };
 
 const ALIASES: [&str; 6] = ["fable", "opus", "sonnet", "haiku", "best", "opusplan"];
@@ -124,6 +126,10 @@ impl Vendor for Claude {
         }
         if let Some(session) = request.session {
             args.extend(["--resume".to_owned(), session.to_owned()]);
+        }
+        if request.no_subagents {
+            // One value, so that the list cannot take the next option as a tool.
+            args.extend(["--disallowedTools".to_owned(), "Agent,Task".to_owned()]);
         }
         if let Some(schema) = request.answer_schema {
             // `--tools ""` leaves the agent no built-in tool, and

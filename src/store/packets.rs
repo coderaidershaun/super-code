@@ -53,7 +53,8 @@ pub struct CheckRecord {
     pub phase: String,
     pub by_run: Option<i64>,
     pub tree_hash: Option<String>,
-    pub counted: bool,
+    /// The round of the loop this result counted in; 0 when it did not count.
+    pub counted: i64,
     pub at: String,
 }
 
@@ -330,13 +331,48 @@ impl Store {
         Ok(self.connection.last_insert_rowid())
     }
 
-    /// Marks a result as the end of a counted round of the loop.
+    /// Marks a result as part of counted round `round` of the loop, on the
+    /// tree `tree_hash`.
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn mark_counted(&self, record: i64) -> Result<(), Error> {
-        let sql = "UPDATE check_record SET counted = 1 WHERE id = ?1";
-        self.change(sql, params![record]).map(|_| ())
+    pub fn mark_counted(
+        &self,
+        record: i64,
+        round: i64,
+        tree_hash: Option<&str>,
+    ) -> Result<(), Error> {
+        let sql = "UPDATE check_record SET counted = ?2, tree_hash = ?3 WHERE id = ?1";
+        self.change(sql, params![record, round, tree_hash])
+            .map(|_| ())
+    }
+
+    /// Why the runs of the packet whose folder is `dir` must stop now: its
+    /// request was stopped, or its must was blocked more than `grace_s` ago.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn packet_stop(&self, dir: &str, grace_s: u64) -> Result<Option<String>, Error> {
+        let sql = format!(
+            "SELECT status, (SELECT MAX(at) FROM check_record c WHERE c.job = p.job \
+             AND c.packet = p.id AND c.result = 'blocked') <= \
+             strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{grace_s} seconds') \
+             FROM packet p WHERE dir = ?1"
+        );
+        let found = self
+            .connection
+            .query_row(&sql, params![dir], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<bool>>(1)?))
+            })
+            .optional()
+            .map_err(|source| self.failure(source))?;
+        Ok(match found {
+            Some((status, _)) if status == "stopped" => Some("its request was stopped".to_owned()),
+            Some((status, Some(true))) if status == "blocked" => {
+                Some("a must of its packet is blocked".to_owned())
+            }
+            _ => None,
+        })
     }
 
     /// Every result of a packet, oldest first.

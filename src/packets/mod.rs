@@ -46,6 +46,19 @@ pub fn project_of_packet(dir: &Path) -> Option<PathBuf> {
     Some(dir.parent()?.parent()?.parent()?.parent()?.to_path_buf())
 }
 
+/// A path in the system's temporary folder that no other call takes.
+#[must_use]
+pub fn scratch_path(prefix: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let count = NEXT.fetch_add(1, Ordering::SeqCst);
+    let name = format!("super-code-{prefix}-{}-{nanos}-{count}", std::process::id());
+    std::env::temp_dir().join(name)
+}
+
 /// The hex sha256 of some bytes.
 #[must_use]
 pub fn sha256(bytes: &[u8]) -> String {

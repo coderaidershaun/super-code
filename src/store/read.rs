@@ -171,9 +171,22 @@ impl Store {
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
     pub fn runs_of_job(&self, job: &str) -> Result<Vec<RunRecord>, Error> {
-        let query = format!("SELECT {RUN_COLUMNS} FROM run WHERE job = ?1 ORDER BY id");
+        self.runs_with("job", job)
+    }
+
+    /// Every run recorded for the packet whose folder is `packet`, oldest
+    /// first: its orchestrator and every agent started under it.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn runs_of_packet(&self, packet: &str) -> Result<Vec<RunRecord>, Error> {
+        self.runs_with("packet", packet)
+    }
+
+    fn runs_with(&self, column: &'static str, value: &str) -> Result<Vec<RunRecord>, Error> {
+        let query = format!("SELECT {RUN_COLUMNS} FROM run WHERE {column} = ?1 ORDER BY id");
         let runs = self.connection.prepare(&query).and_then(|mut statement| {
-            let rows = statement.query_map(params![job], run_of)?;
+            let rows = statement.query_map(params![value], run_of)?;
             rows.collect::<rusqlite::Result<Vec<RunRecord>>>()
         });
         runs.map_err(|source| self.failure(source))

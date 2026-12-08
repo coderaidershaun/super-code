@@ -38,7 +38,8 @@ The default config has these purposes:
 | Purpose | What the agent does |
 | --- | --- |
 | `code-planning` | Plans the work. |
-| `code-orchestration` | Receives your request, agrees the brief with you, splits the work and starts other agents. |
+| `code-lead` | The lead: receives your request, agrees the brief with you, and writes each orchestrator's packet. `super-code start` uses it. |
+| `code-orchestration` | One orchestrator for each feature: starts workers, reads their work, records the checks. It never writes the work itself. |
 | `code-writing` | Writes the code. |
 | `code-validation-bdd` | Checks behaviour against what was asked for. |
 | `code-validation-tests` | Writes and runs tests. |
@@ -46,7 +47,11 @@ The default config has these purposes:
 | `code-clean-ergonomics` | Improves names, types, signatures and comments. |
 | `code-clean-architecture` | Looks for a better shape for the code. |
 | `code-clean-audit` | Reviews the change with a model from a different vendor. |
-| `freehand` | Does the work with no skills and no added instructions. |
+| `freehand` | Does the work with no skills and no added instructions: the worker of the freehand pattern (rule 10). |
+| `freehand-hard` | The step-up of `freehand`, for hard work or a must that keeps failing. |
+| `worker` | The worker of the harnessed and fan-out patterns: many like jobs that a command checks. |
+| `critic` | Reviews work whose errors its author could miss and no command can show. |
+| `challenger` | Argues against work whose mistakes cannot be undone. |
 | `prompt-improve` | Rewrites a prompt that needs improving for its model (rule 5). |
 | `system-1` | Answers quick decisions in a fixed format (rule 4). |
 
@@ -110,6 +115,24 @@ Before an orchestrator starts, the lead writes it a **packet**: a folder in the 
 - **Commands are run by `super-code`, not reported by an agent.** An agent saying the tests passed is not proof; an exit status is. Only the orchestrator records the other checks, with evidence that names a place.
 - An orchestrator's job is done only when every must has passed and every negotiable has a result. A validation file changed after you confirmed it raises a halt.
 
+### 10. The pattern and the models are decided, not guessed
+
+When the packets are ready, `system-1` reads each job and its checks and answers eight yes/no questions: can the work be split, must its steps go in order, can a command judge it, can a mistake do damage that reverting does not undo, could its author miss its own error, is it too big for one agent, is it many like jobs, does it need the strongest judgement.
+
+- The model never names a pattern or a model. A table, `.super-code/config-orchestration.yaml`, turns the answers into a pattern (freehand, harnessed or fan-out), any additions (a critic or a challenger), and a purpose for each role. The purposes then come from the config as for any run.
+- The confirmation screen shows each orchestrator's pattern, why, and the vendor, model and effort of each role.
+- `super-code` writes the table when it is missing and never overwrites it. `super-code config check` refuses a table that names an unknown question or purpose.
+
+### 11. The loop is counted, and a must that cannot be met stops the request
+
+Each orchestrator works in a loop: start a worker, run the checks, give the failures back, until `super-code check done` accepts the job. `super-code` counts the loop; the agent does not.
+
+- A **round** is a `check run` or `check done` with a failure, on work that changed since the last round. Asking again on unchanged work does not count.
+- After a must fails 2 rounds in a row, `super-code` says to step up to the role's stronger purpose. After 4, it blocks the must itself. After 8 rounds with any failed must, it blocks the must that failed most.
+- **A blocked must stops the whole request**: every other orchestrator of the job is stopped within about a second, and the blocking one a minute later, so it can end with the reason. `packets wait` prints why, and the lead tells you. (`loop.on_block: packet` in the table stops only the blocking orchestrator instead.)
+- Orchestrators are told to start other agents only with `super-code run`. Only Claude Code can be made to hold to it: its orchestrators run with `--disallowedTools Agent,Task`, and a real run showed the tool gone. Codex and Antigravity have no switch that works: Codex keeps its collaboration tools with `features.multi_agent` and `multi_agent_v2` off, and Antigravity has no option for it. On those vendors it rests on the instruction.
+- Every `check` command ends with a meter: time, runs, tokens, cost and round so far.
+
 ### Skills
 
 A skill is a folder of Markdown rules, such as `code-tdd`. Skills come from [super-skills](https://github.com/coderaidershaun/super-skills). A config lists the skills for each purpose by name. When a run starts, `super-code` fetches those skills and tells the agent where to read them. This works the same way for every vendor.
@@ -148,6 +171,7 @@ super-code vendors [VENDOR]                  # installed, version, models, effor
 super-code halt show [--all] | raise <CODE> "<message>" | clear [CODE]
 super-code packets new <N> | ready <N> | show <N> [--all]   # the lead: packets of job N
 super-code packets confirm <N> --hash <h> --said "<the person's reply>"
+super-code packets start <N> | wait <N> [--timeout S] | stop <N>
 super-code check list | run [ID...] | done                  # the orchestrator: its packet's checks
 super-code check pass <ID> --evidence "<where, and what>"
 super-code check fail <N-ID> --reason "<why>" | block <M-ID> --reason "<why>"
@@ -172,6 +196,8 @@ super-code check fail <N-ID> --reason "<why>" | block <M-ID> --reason "<why>"
 **Packets.** `packets new <N>` reads `orchestrators.txt` and makes `o1/`, `o2/` and so on, each with an empty `job.md` and a `validation.yaml` whose comments give the format and its rules. `packets ready <N>` lists every fault, one line each, and refuses until there are none; then it fits each `job.md` and prints the confirmation screen. `packets confirm` takes the hash that screen shows and the person's words.
 
 **Check.** The packet comes from `SUPER_CODE_PACKET` or `--packet DIR`. `check run` runs the checks that have a command, in the tree under test, with `sh -c`, and prints `M2 fail: exit 101 (expected 0)` and the last 30 lines of output for each failure. `check pass` refuses a check that has a command, and evidence that names no place. `check fail` takes only a negotiable, `check block` only a must. `check done` runs every command again and accepts the job only when every must passes and every negotiable has a result.
+
+**Start and wait.** `packets start <N>` refuses while a halt is open, before the person's confirmation, or when a file changed since it. It starts one detached `super-code run --purpose code-orchestration` per packet, with the fitted job and the fixed text of the loop as its prompt (`prompt.md` in the packet), and prints one JSON line per packet: `{"packet":"o1","run":7,"tree":"..."}`. `packets wait <N>` returns when every orchestrator has ended or the request stopped; an orchestrator that ended without `check done` is `unfinished`, or `failed` if its run failed.
 
 **Decision.** The text comes from `--prompt` or stdin, the schema from `--format` or `--format-file FILE`.
 

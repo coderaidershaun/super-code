@@ -148,6 +148,7 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
     // The fitting below never fails, so a halt must be met here, not in it.
     crate::halt::refuse_if_open(&store)?;
     let plan = plan::plan(cwd, &options, &store)?;
+    refuse_if_packet_ended(&store, &plan)?;
     let fit_mode = options
         .fit_prompt
         .unwrap_or_else(|| fit::run_default(&plan.purpose));
@@ -251,6 +252,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         cwd: &plan.cwd,
         session: plan.session.as_deref(),
         answer_schema: execution.answer_schema,
+        no_subagents: plan.purpose == ORCHESTRATION,
     };
 
     let inexact = match plan.vendor.check(&request) {
@@ -353,6 +355,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         env_remove: invocation.env_remove,
         env_set: environment(store, run, &plan),
         timeout_seconds: execution.timeout_seconds,
+        packet: plan.packet.as_deref(),
     };
     let finished = pump::run_to_end(&launch, plan.vendor.normaliser(), &recorder)?;
     match finished.halted {
@@ -362,6 +365,29 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         }),
         None => Ok(finished),
     }
+}
+
+/// The purpose whose runs have their vendor's own sub-agent tool turned off,
+/// so that every agent they start goes through `super-code run`.
+pub(in crate::commands) const ORCHESTRATION: &str = "code-orchestration";
+
+/// A packet whose must is blocked, or whose request was stopped, starts nothing.
+fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), Error> {
+    let Some(dir) = &plan.packet else {
+        return Ok(());
+    };
+    let Some(packet) = store.packet_by_dir(dir)? else {
+        return Ok(());
+    };
+    if packet.status != "blocked" && packet.status != "stopped" {
+        return Ok(());
+    }
+    Err(Error::CheckRefused {
+        reason: format!(
+            "packet {} of job {} is {}; it starts nothing more",
+            packet.id, packet.job, packet.status
+        ),
+    })
 }
 
 /// What the agent and every tool it starts are told: its own run, so a run it
