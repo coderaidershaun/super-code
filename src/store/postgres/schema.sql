@@ -146,6 +146,7 @@ CREATE TABLE job (
     -- The hash of the screen that may start, when it was recorded, and the person's
     -- words, or that no approval was asked.
     confirmed_hash text,
+    -- Dropped by the change after this file: nothing read it.
     confirmed_at   timestamptz,
     said           text,
     -- The commit the work started from, and the tree of the merged result.
@@ -226,6 +227,7 @@ CREATE TABLE clean_step (
     purpose     text,
     -- The runs of the step.
     runs        jsonb       NOT NULL,
+    -- Dropped by the change after this file: nothing read it.
     commit_hash text,
     -- What the report says of the step.
     detail      text        NOT NULL,

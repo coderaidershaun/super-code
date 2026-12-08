@@ -25,7 +25,7 @@ const SCHEMA: &str = include_str!("schema.sql");
 
 pub const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 /// The oldest store that can still be brought up to date.
 const OLDEST_UPGRADABLE: i64 = 2;
 /// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
@@ -43,6 +43,9 @@ const UPGRADES: &[(i64, &str)] = &[
     ),
     (8, "ALTER TABLE run ADD COLUMN step TEXT;"),
 ];
+/// Columns that nothing reads any more, as (table, column): a store that
+/// still has one loses it.
+const DROPPED: &[(&str, &str)] = &[("clean_step", "commit_hash"), ("job", "confirmed_at")];
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 /// How long a command waits for another command's write to the store.
@@ -153,9 +156,28 @@ impl Sqlite {
                     .try_for_each(|(_, sql)| connection.execute_batch(sql));
                 upgrades
                     .and_then(|()| connection.execute_batch(SCHEMA))
+                    .and_then(|()| {
+                        DROPPED
+                            .iter()
+                            .try_for_each(|dropped| self.drop_column(*dropped))
+                    })
                     .and_then(|()| connection.pragma_update(None, "user_version", SCHEMA_VERSION))
                     .map_err(|source| self.failure(source))
             }
+        }
+    }
+
+    /// Drops `column` from `table` where an older store still has it.
+    fn drop_column(&self, (table, column): (&str, &str)) -> rusqlite::Result<()> {
+        let has = self
+            .connection
+            .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+            .exists(params![table, column])?;
+        match has {
+            true => self
+                .connection
+                .execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}")),
+            false => Ok(()),
         }
     }
 

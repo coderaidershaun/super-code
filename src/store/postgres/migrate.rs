@@ -9,7 +9,11 @@ use crate::error::Error;
 
 /// Each change in order; the version of a store is how many it has. A new
 /// change is added at the end and never edits one before it.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    // Two columns that were written and never read.
+    "ALTER TABLE clean_step DROP COLUMN commit_hash; ALTER TABLE job DROP COLUMN confirmed_at;",
+];
 
 /// Any number that no other program takes the lock of: the store's changes
 /// are made by one process at a time.

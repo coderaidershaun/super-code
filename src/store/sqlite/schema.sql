@@ -107,7 +107,6 @@ CREATE TABLE IF NOT EXISTS job (
     -- The hash of the screen that may start, when it was recorded, and the person's
     -- words, or that no approval was asked.
     confirmed_hash TEXT,
-    confirmed_at   TEXT,
     said           TEXT,
     -- The commit the work started from, and the tree of the merged result.
     base           TEXT,
@@ -178,7 +177,6 @@ CREATE TABLE IF NOT EXISTS clean_step (
     purpose  TEXT,
     -- The runs of the step as a JSON array of ids.
     runs     TEXT    NOT NULL,
-    commit_hash TEXT,
     -- What the report says of the step.
     detail   TEXT    NOT NULL,
     at       TEXT    NOT NULL,

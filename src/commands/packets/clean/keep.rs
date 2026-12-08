@@ -221,8 +221,7 @@ pub(super) fn keep(
                 git::discard(tree).map_err(failed)?;
                 let short = &hash[..hash.len().min(10)];
                 let detail = format!("{short}: {subject}");
-                let mut done = Done::new("committed", &[], detail);
-                done.commit = Some(hash.clone());
+                let done = Done::new("committed", &[], detail);
                 cleanup.record(&step, at, Some(concern), &done)?;
                 return Ok(format!(
                     "kept {short}: every must passed and the change keeps to the limits\n"
