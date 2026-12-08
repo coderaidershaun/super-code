@@ -7,6 +7,7 @@
 mod apply;
 mod audit;
 mod gate;
+mod kept;
 mod lens;
 mod prompts;
 mod record;
@@ -50,8 +51,9 @@ commit.
 Every finding of the audit goes to one fix run, which fixes each or leaves it with a
 reason, and is gated like a lens.
 
-At the end the branch is pushed to the remote as super-code/<N>, never by force. With no
-remote, or when the push is refused, the report says so and the branch stays local. Then
+At the end the branch is pushed to the remote as super-code/<N>-<7 hex of the base>, never
+by force. With no remote, or when the push is refused, the report says so and the branch
+stays local. Then
 its commits are brought onto the branch the person had checked out when the job started
 (apply: in config-orchestration.yaml): replayed in a scratch worktree, a conflict resolved
 by one gated agent, then fast-forwarded where git can do it without touching an
@@ -214,6 +216,8 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
         {
             continue;
         }
+        // A writer after the tests lens may change a test, never remove one.
+        let after_tests = steps[..position].iter().any(|(name, _)| name == "tests");
         let (purpose, done) = match step {
             Step::Writer { lens, purpose } => {
                 let record = lens::record_path(&cleanup, name);
@@ -229,6 +233,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
                     moves: lens == "ergonomics",
                     architecture: false,
                     tests,
+                    keeps_tests: after_tests,
                 };
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
@@ -242,6 +247,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
                     moves: true,
                     architecture: true,
                     tests: false,
+                    keeps_tests: after_tests,
                 };
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
@@ -259,6 +265,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
                     moves: false,
                     architecture: false,
                     tests: false,
+                    keeps_tests: after_tests,
                 };
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
@@ -310,7 +317,10 @@ fn apply_step(cleanup: &Cleanup<'_>, switch: Apply) -> Result<Done, Error> {
 fn push(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
     let job = &cleanup.place.job;
     let local = format!("super-code/{job}/merged");
-    let remote_branch = format!("super-code/{job}");
+    // A piece of the base keeps two clones of one remote from pushing the
+    // same name for their own job N.
+    let base = &cleanup.base[..cleanup.base.len().min(7)];
+    let remote_branch = format!("super-code/{job}-{base}");
     let hash = git::git(&cleanup.top, &["rev-parse", &local])
         .map_err(|error| worktree_failed(cleanup.store, &error))?;
     let short = &hash[..hash.len().min(10)];

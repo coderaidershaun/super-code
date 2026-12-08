@@ -251,7 +251,13 @@ fn super_code_runs_the_command_checks_and_only_the_orchestrator_records_a_placed
 
 #[test]
 fn rounds_count_only_changed_work_step_up_at_two_block_at_four_and_stop_the_request() {
-    let fake = ready(VALIDATION);
+    // The check leaves a new line in a file each time it runs: what a check
+    // writes is not the work, so it must not make a round look new.
+    let leaves_a_trace = VALIDATION.replace(
+        "run: grep -q hello out.txt",
+        "run: date +%s%N >> check.log; grep -q hello out.txt",
+    );
+    let fake = ready(&leaves_a_trace);
     commit_base(&fake);
     let out = fake.project_file("out.txt");
     let mut rounds = Vec::new();

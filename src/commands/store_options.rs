@@ -9,7 +9,7 @@ use crate::store::Store;
 
 #[derive(clap::Args)]
 pub struct StoreOptions {
-    /// Folder of the run store [default: .super-code in the current directory]
+    /// Folder of the run store [default: .super-code in the project: the nearest folder up to the git top that holds one, else the git top]
     #[arg(long, env = "SUPER_CODE_STORE", value_name = "DIR")]
     store: Option<PathBuf>,
 }

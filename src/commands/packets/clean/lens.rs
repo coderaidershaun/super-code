@@ -33,6 +33,9 @@ pub(super) struct Lens<'a> {
     /// It is the tests lens: it may add test files and add lines to test
     /// files outside the job, and coverage and its breaks hold it.
     pub(super) tests: bool,
+    /// It runs after the tests lens: it may change a test but not remove one,
+    /// and no line a test ran may lose its test.
+    pub(super) keeps_tests: bool,
 }
 
 /// The record file of a step.
@@ -223,6 +226,8 @@ pub(super) fn writer(cleanup: &Cleanup<'_>, lens: &Lens<'_>) -> Result<Done, Err
     }
     git::discard(tree).map_err(failed)?;
     let before = lens.tests.then(|| testing::before(cleanup));
+    let kept_before = (lens.keeps_tests && !lens.tests)
+        .then(|| testing::before_named(cleanup, &format!("{}-before", lens.step)));
     git::discard(tree).map_err(failed)?;
     let mut ran = run_agent(cleanup, lens.step, Turn::New(lens.purpose), &lens.prompt)?;
     let mut runs = vec![ran.run];
@@ -271,6 +276,9 @@ pub(super) fn writer(cleanup: &Cleanup<'_>, lens: &Lens<'_>) -> Result<Done, Err
         let mut account = String::new();
         if let (true, Some(before)) = (problems.is_empty(), &before) {
             (problems, account) = testing::judge(cleanup, before, &change, &record_file)?;
+        }
+        if let (true, Some(before)) = (problems.is_empty(), &kept_before) {
+            (problems, account) = super::kept::judge(cleanup, lens.step, before, &change)?;
         }
         if problems.is_empty() {
             let (message, detail) = described(cleanup, lens, &runs, &change, &checked, &record);
@@ -372,6 +380,7 @@ fn label_only(
         moves: false,
         architecture: false,
         tests: false,
+        keeps_tests: false,
     };
     let (message, _) = described(cleanup, &label_lens, &runs, &change, &checked, &record);
     match git::commit_staged(tree, &message).map_err(failed)? {

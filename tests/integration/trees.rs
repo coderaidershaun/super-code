@@ -7,7 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::support::job::{
-    VALIDATION, as_orchestrator, commit_base, edit_table, finish, git, ready, started,
+    VALIDATION, as_orchestrator, commit_base, edit_table, finish, git, packets_of, pattern_answers,
+    ready, started, written,
 };
 use crate::support::{Fake, stderr_of, wait_until};
 
@@ -308,6 +309,16 @@ fn merge_verify_and_apply_bring_only_the_jobs_files_to_the_person_and_only_at_th
         again.contains("it is verified and committed already"),
         "merge after verify: {again}"
     );
+    // Neither on the person's branch nor pushed: the branch is the only copy.
+    let only_copy = fake.refused(&["packets", "remove", "1"], 1);
+    assert!(
+        only_copy.contains(
+            "its result exists only on the branch super-code/1/merged: it was neither committed \
+             onto your branch nor pushed, so removing would lose it; `super-code packets remove 1 \
+             --force` removes it anyway"
+        ),
+        "remove of the only copy: {only_copy}"
+    );
     assert_eq!(
         fake.stdout_of(&["packets", "apply", "1"]),
         "applied job=1 files=3\n",
@@ -342,6 +353,26 @@ fn merge_verify_and_apply_bring_only_the_jobs_files_to_the_person_and_only_at_th
         fake.stdout_of(&["halt", "show"]),
         "",
         "remove raises no halt"
+    );
+
+    // A critic the pattern recommends and no one ran is named in the report, not enforced.
+    let fake = written(VALIDATION);
+    fake.set("stdout", &pattern_answers(&["hard_to_judge"]));
+    fake.stdout_of(&["packets", "ready", "1"]);
+    commit_base(&fake);
+    let packets = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
+    fake.wait_for_runs_to_end();
+    finish(&fake, "o1", &packets[0], "hello\n");
+    finish(&fake, "o2", &packets[1], "hello\n");
+    fake.stdout_of(&["packets", "merge", "1"]);
+    edit_table(&fake, &[("apply: commit", "apply: none")]);
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+    assert!(
+        report.contains(
+            "o1 \"Hello file\": done_with_shortfalls. Pattern freehand+critic; workers: none; \
+             not run: critic (purpose critic)."
+        ),
+        "a recommended critic that never ran:\n{report}"
     );
 
     // A conflict stops the merge until it is resolved, and a broken result fails verify;

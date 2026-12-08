@@ -80,6 +80,44 @@ esac
         "the fix is committed on the person's branch"
     );
 
+    // A fix that removes a test after the tests lens is discarded and named first.
+    let (fake, packets) = started(VALIDATION, &[]);
+    fs::create_dir_all(packets[0].1.join("tests")).expect("tests");
+    let tests = "@test \"says_hello\" grep -q hello out.txt\n@test \"one_line\" wc -l out.txt\n";
+    fs::write(packets[0].1.join("tests/out.bats"), tests).expect("the job's tests");
+    finish(&fake, "o1", &packets[0], "hello\n");
+    finish(&fake, "o2", &packets[1], "hello\n");
+    fake.stdout_of(&["packets", "merge", "1"]);
+    act(
+        &fake,
+        r#"
+case "$prompt" in
+  *"Your task: the audit"*)
+    path=$(printf '%s\n' "$prompt" | sed -n 's/^Write your findings as JSON to \(.*\):$/\1/p')
+    echo '{"findings":[{"severity":"note","file":"tests/out.bats","line":2,"claim":"one_line checks nothing.","evidence":"line 2"}]}' > "$path" ;;
+  *"Decide for each one"*|*"super-code checked your work"*)
+    printf '@test "says_hello" grep -q hello out.txt\n' > tests/out.bats
+    echo '{"resolved":["F1 tests/out.bats:2 removed the empty test"],"left":[]}' > "$record" ;;
+esac
+"#,
+    );
+    edit_table(&fake, &[("small_below: 50", "small_below: 1")]);
+    let report = verify(&fake);
+    assert!(
+        report.starts_with("NOT DONE: ")
+            && report.contains(
+                "  - Flaw not fixed: F1 note tests/out.bats:2 one_line checks nothing. Reason: the \
+                 fix was not kept: discarded: after one retry, still: removes the test \
+                 tests/out.bats::one_line; this step may change a test that is wrong, never remove one"
+            ),
+        "a fix that removes a test:\n{report}"
+    );
+    assert_eq!(
+        git(&fake, &["show", "HEAD:tests/out.bats"]),
+        tests,
+        "both tests reach the person's branch"
+    );
+
     // `apply: none` keeps the result on the job's branch.
     let fake = acting("");
     edit_table(&fake, &[("apply: commit", "apply: none")]);

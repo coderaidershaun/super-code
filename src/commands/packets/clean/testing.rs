@@ -106,7 +106,11 @@ fn said(record: &Path) -> Said {
 }
 
 /// The tests in `files`, read from HEAD when `at_head`, else from the tree.
-fn tests_of(cleanup: &Cleanup<'_>, files: &BTreeSet<String>, at_head: bool) -> Vec<Test> {
+pub(super) fn tests_of(
+    cleanup: &Cleanup<'_>,
+    files: &BTreeSet<String>,
+    at_head: bool,
+) -> Vec<Test> {
     let mut tests = Vec::new();
     for file in files {
         let text = match at_head {
@@ -142,7 +146,11 @@ fn project(cleanup: &Cleanup<'_>) -> PathBuf {
 
 /// Runs the suite with coverage in the project; the coverage it wrote, or why
 /// there is none.
-fn measure(cleanup: &Cleanup<'_>, command: &str, name: &str) -> Result<Coverage, String> {
+pub(super) fn measure(
+    cleanup: &Cleanup<'_>,
+    command: &str,
+    name: &str,
+) -> Result<Coverage, String> {
     let output = cleanup.folder.join(format!("coverage-{name}.out"));
     remove_old(&output).map_err(|error| error.to_string())?;
     let check = Check {
@@ -209,6 +217,11 @@ fn measure(cleanup: &Cleanup<'_>, command: &str, name: &str) -> Result<Coverage,
 
 /// Measures coverage on the tree as HEAD holds it, before the lens runs.
 pub(super) fn before(cleanup: &Cleanup<'_>) -> Before {
+    before_named(cleanup, "before")
+}
+
+/// As [`before`], with the coverage written under `name`.
+pub(super) fn before_named(cleanup: &Cleanup<'_>, name: &str) -> Before {
     let project = project(cleanup);
     let rule = cleanup.settings.tests.as_ref().and_then(|rule| {
         rule.coverage
@@ -217,7 +230,7 @@ pub(super) fn before(cleanup: &Cleanup<'_>) -> Before {
     });
     let coverage = match rule {
         None => Err("no rule of clean.tests.coverage matches this project".to_owned()),
-        Some(rule) => measure(cleanup, &rule.run, "before")
+        Some(rule) => measure(cleanup, &rule.run, name)
             .map(|coverage| (rule.run.clone(), coverage))
             .map_err(|why| format!("{why}\n(before the lens)")),
     };

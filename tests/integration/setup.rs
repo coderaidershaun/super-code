@@ -141,7 +141,7 @@ fn install_and_init_set_a_project_up_once_and_never_overwrite_a_persons_file() {
         "the statement names the config"
     );
     assert_eq!(
-        lines[9], "It was there already, and differs from the example super-code writes.",
+        lines[9], "It was there already, and differs from super-code's defaults.",
         "the statement says the config is the person's"
     );
     assert!(
@@ -172,7 +172,7 @@ fn install_and_init_set_a_project_up_once_and_never_overwrite_a_persons_file() {
     let config = real(&fake.config_path("default").display().to_string());
     assert!(
         real(&first).contains(&format!(
-            "\nConfig file: {config}\nsuper-code init created it just now; its models are examples.\n"
+            "\nConfig file: {config}\nsuper-code init created it just now, with super-code's default models.\n"
         )),
         "init says it created the config:\n{first}"
     );
@@ -186,8 +186,8 @@ fn install_and_init_set_a_project_up_once_and_never_overwrite_a_persons_file() {
     );
     let (_, second, _) = init();
     assert!(
-        second.contains("It was there already, and is still the example super-code writes: its models are examples.\n"),
-        "init says the config is still the example:\n{second}"
+        second.contains("It was there already, and still holds super-code's default models.\n"),
+        "init says the config still holds the defaults:\n{second}"
     );
 
     // A repository named by the environment does not replace the folder given.
@@ -209,5 +209,60 @@ fn install_and_init_set_a_project_up_once_and_never_overwrite_a_persons_file() {
         stderr_of(&output).contains("not in a git repository"),
         "init under a hook looks at its own folder: {}",
         stderr_of(&output)
+    );
+}
+
+#[test]
+fn every_command_finds_the_project_from_a_subfolder_and_a_nested_project_keeps_its_own() {
+    let fake = Fake::without_vendor();
+    let made = test_git()
+        .args(["init", "-q"])
+        .current_dir(fake.work())
+        .status()
+        .expect("git");
+    assert!(made.success(), "a repository");
+    let deep = fake.work().join("src/deep");
+    fs::create_dir_all(&deep).expect("a subfolder");
+    let in_folder = |folder: &std::path::Path, args: &[&str]| {
+        let output = fake
+            .super_code(args)
+            .current_dir(folder)
+            .env_remove("SUPER_CODE_STORE")
+            .output()
+            .expect("super-code");
+        assert!(
+            output.status.success(),
+            "{args:?} in {}: {}",
+            folder.display(),
+            stderr_of(&output)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    // A halt raised at the top is seen from a subfolder, which gains no folder of its own.
+    fake.super_code(&["halt", "raise", "test-halt", "raised at the top"])
+        .env_remove("SUPER_CODE_STORE")
+        .assert()
+        .code(3);
+    let seen = in_folder(&deep, &["halt", "show"]);
+    assert!(seen.contains("test-halt"), "the store of the top: {seen}");
+    let listed = in_folder(&deep, &["config", "list"]);
+    assert!(
+        listed.contains("purpose="),
+        "the configs of the top: {listed}"
+    );
+    assert!(
+        !deep.join(".super-code").exists() && !fake.work().join("src/.super-code").exists(),
+        "nothing new in the subfolder"
+    );
+
+    // A nested project's own folder wins over the outer repository's top.
+    let inner = fake.work().join("inner");
+    fs::create_dir_all(inner.join(".super-code")).expect("a nested project");
+    fs::create_dir_all(inner.join("x")).expect("its subfolder");
+    in_folder(&inner.join("x"), &["config", "list"]);
+    assert!(
+        inner.join(".super-code/config-default.yaml").is_file(),
+        "the nested project's own folder wins over the outer repository's top"
     );
 }

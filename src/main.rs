@@ -52,10 +52,17 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let cwd = PathBuf::from(".");
+    let here = PathBuf::from(".");
+    // Every command but the outline of the folder works from the project.
+    let root = super_code::config::root::project_root(&here);
+    // Where the root is the folder itself, `.` keeps the paths it prints short.
+    let cwd = match std::fs::canonicalize(&here).is_ok_and(|at| at == root) {
+        true => here.clone(),
+        false => root,
+    };
 
     match cli.command {
-        Command::Codebase(options) => finish(codebase::run(&cwd, options)),
+        Command::Codebase(options) => finish(codebase::run(&here, options)),
         Command::Run(options) => finish(run::run(&cwd, *options)),
         Command::Runs(options) => finish(runs::run(&cwd, &options)),
         Command::Show(options) => finish(show::run(&cwd, &options)),

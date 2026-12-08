@@ -292,7 +292,7 @@ fn the_screen_of_a_ready_job_ends_with_the_config_to_check_and_the_line_to_run()
     let again = fake.stdout_of(&["packets", "ready", "1"]);
     assert!(
         again.contains(
-            "super-code created it when this job started, because there was none; its models are examples.\n"
+            "super-code created it when this job started, because there was none, with super-code's default models.\n"
         ),
         "a config this job created:\n{again}"
     );
