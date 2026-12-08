@@ -22,10 +22,16 @@ pub(super) enum Next {
 pub(super) struct VendorProcess {
     child: Child,
     lines: Receiver<(Stream, String)>,
+    /// Since when the child has ended and written nothing more.
+    ended_quiet_since: Option<Instant>,
 }
 
-/// How long a stopped child gets to end by itself before it is killed.
+/// How long a stopped child and the tools it started get to end by
+/// themselves before they are killed.
 const GRACE: Duration = Duration::from_secs(3);
+/// How long after the child ended its output may stay open and silent before
+/// the run is over: a tool the child left behind can hold it open for ever.
+const ENDED_QUIET: Duration = Duration::from_secs(1);
 
 impl VendorProcess {
     /// Starts `binary` in `cwd`. `stdin` is written to the child and closed;
@@ -74,24 +80,45 @@ impl VendorProcess {
             // all of it closes the pipe, and its exit status tells the rest.
             thread::spawn(move || pipe.write_all(prompt.as_bytes()).is_ok());
         }
-        Ok(VendorProcess { child, lines })
+        Ok(VendorProcess {
+            child,
+            lines,
+            ended_quiet_since: None,
+        })
     }
 
-    pub(super) fn next(&self, wait: Duration) -> Next {
+    pub(super) fn next(&mut self, wait: Duration) -> Next {
         match self.lines.recv_timeout(wait) {
-            Ok((stream, line)) => Next::Line(stream, line),
-            Err(RecvTimeoutError::Timeout) => Next::Quiet,
+            Ok((stream, line)) => {
+                self.ended_quiet_since = None;
+                Next::Line(stream, line)
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                    return Next::Quiet;
+                }
+                // The child has ended, and all it wrote was read long ago.
+                let since = *self.ended_quiet_since.get_or_insert_with(Instant::now);
+                match since.elapsed() >= ENDED_QUIET {
+                    true => Next::Closed,
+                    false => Next::Quiet,
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => Next::Closed,
         }
     }
 
-    /// Asks the child's whole process group to end, and kills it if it has
-    /// not ended after a grace period.
+    /// Asks the child's whole process group to end, and kills what is left of
+    /// it after a grace period: the child, or a tool it started that ignores
+    /// the request though the child itself has ended.
     pub(super) fn stop(&mut self) {
         self.signal_group("TERM");
         let deadline = Instant::now() + GRACE;
         while Instant::now() < deadline {
-            if !matches!(self.child.try_wait(), Ok(None)) {
+            // Reaps the child when it has ended, so that it no longer counts
+            // as a member of its group.
+            let child_ended = !matches!(self.child.try_wait(), Ok(None));
+            if child_ended && !self.signal_group("0") {
                 return;
             }
             thread::sleep(Duration::from_millis(50));
@@ -99,16 +126,17 @@ impl VendorProcess {
         self.signal_group("KILL");
     }
 
-    /// A signal that cannot be sent means the group is already gone, which is
-    /// what stopping wants, so the result of `kill` is not looked at.
-    fn signal_group(&self, signal: &str) {
+    /// Sends `signal` to the child's process group; `0` only asks whether
+    /// the group has a member. False means the group is gone, which is what
+    /// stopping wants.
+    fn signal_group(&self, signal: &str) -> bool {
         let group = format!("-{}", self.child.id());
-        let sent = Command::new("kill")
+        Command::new("kill")
             .args(["-s", signal, "--", &group])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
-        drop(sent);
+            .status()
+            .is_ok_and(|status| status.success())
     }
 
     /// # Errors

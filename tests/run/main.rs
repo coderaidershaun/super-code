@@ -14,6 +14,7 @@ mod fit;
 mod halt;
 mod orchestration;
 mod packets;
+mod process;
 mod purpose;
 mod record;
 mod refuse;
