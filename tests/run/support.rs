@@ -248,6 +248,21 @@ impl Fake {
             .expect("start super-code")
     }
 
+    /// Waits until no run of the store is live: the orchestrators that
+    /// `packets start` left running have ended, however slowly the machine
+    /// started them. A test that goes on before that races them.
+    pub fn wait_for_runs_to_end(&self) {
+        let started = std::time::Instant::now();
+        loop {
+            let runs = self.stdout_of(&["watch", "--once"]);
+            if !runs.contains("status=running") {
+                return;
+            }
+            assert!(started.elapsed().as_secs() < 300, "still running: {runs}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
     /// Runs `super-code` with `args`, expects success, and returns its stdout.
     pub fn stdout_of(&self, args: &[&str]) -> String {
         let assert = self.super_code(args).assert().success();
@@ -258,7 +273,7 @@ impl Fake {
 /// A run that passed its `--timeout` after its vendor had done what the test
 /// is about. How long a vendor takes to start depends on the machine, so no
 /// one timeout is both short and sure: the run is made in a fresh fake with
-/// 1 s, and again with 4 s and 16 s while `reached` says the vendor was
+/// 1 s, and again with 4, 16 and 64 s while `reached` says the vendor was
 /// stopped too early. The last attempt is returned as it is, for the test to
 /// judge.
 pub fn timed_out(
@@ -267,7 +282,7 @@ pub fn timed_out(
     reached: &dyn Fn(&Fake, &str) -> bool,
 ) -> (Fake, std::process::Output) {
     let mut attempt = None;
-    for seconds in ["1", "4", "16"] {
+    for seconds in ["1", "4", "16", "64"] {
         let fake = make();
         let output = fake
             .super_code(&["run", "--purpose", purpose, "--timeout", seconds, "x"])

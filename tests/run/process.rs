@@ -30,9 +30,9 @@ fn a_tool_that_ignores_the_request_to_end_is_killed_with_a_stopped_run() {
         // The vendor ends at once when asked; the tool it started does not.
         fake.set(
             "act",
-            "(trap '' TERM; sleep 120) >/dev/null 2>&1 &\necho $! > \"$FAKE_STATE/tool\"\n",
+            "(trap '' TERM; sleep 900) >/dev/null 2>&1 &\necho $! > \"$FAKE_STATE/tool\"\n",
         );
-        fake.set("sleep", "60");
+        fake.set("sleep", "900");
         fake
     };
 

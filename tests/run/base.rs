@@ -22,6 +22,7 @@ fn a_tracked_file_that_an_ignore_rule_matches_stays_in_the_base() {
     let index_before = git(&fake, &["diff", "--cached", "--name-only"]);
 
     fake.stdout_of(&["packets", "start", "1"]);
+    fake.wait_for_runs_to_end();
 
     let base = git(
         &fake,

@@ -32,6 +32,7 @@ fn a_project_inside_a_larger_repository_is_checked_and_merged_in_its_own_folder(
     git(&fake, &["-C", "..", "commit", "-q", "-m", "base"]);
 
     let printed = fake.stdout_of(&["packets", "start", "1"]);
+    fake.wait_for_runs_to_end();
     let packets: Vec<(i64, PathBuf)> = printed
         .lines()
         .map(|line| {

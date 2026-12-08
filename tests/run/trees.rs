@@ -45,6 +45,9 @@ pub fn started_job(validation: &str, files: &[(&str, &str)]) -> (Fake, Vec<(i64,
     git(&fake, &["commit", "-q", "-m", "base"]);
     fs::write(fake.project_file("draft.txt"), "draft\n").expect("draft");
     let printed = fake.stdout_of(&["packets", "start", "1"]);
+    // The fake orchestrators end by themselves; what a test does next must
+    // not depend on how soon.
+    fake.wait_for_runs_to_end();
     let packets = printed
         .lines()
         .map(|line| {
@@ -397,7 +400,7 @@ fn wait_and_merge_wait_for_a_run_that_outlives_check_done() {
         .stdout_of(&["watch", "--once"])
         .contains("purpose=freehand")
     {
-        assert!(started.elapsed().as_secs() < 10, "the late run never ran");
+        assert!(started.elapsed().as_secs() < 300, "the late run never ran");
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     finish(&fake, "o1", &packets[0], "hello\n");
