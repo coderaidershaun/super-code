@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::orchestration::checked_table;
 use super::JobPlace;
-use super::clean::{Setting, run_in};
+use super::clean::{Setting, minutes, run_in, spend};
 use super::merge::worktree_failed;
 use crate::config::orchestration::Rounds;
 use crate::error::Error;
@@ -145,9 +145,19 @@ impl<'a> Mending<'a> {
             // Half a change from a run that did not end is nobody's work.
             git::discard(self.merged).map_err(failed)?;
         }
+        let recorded = self.store.runs(None, 50)?;
+        let recorded: Vec<_> = recorded
+            .into_iter()
+            .filter(|run| run.run == ran.run)
+            .collect();
+        let time = recorded.first().map_or(0, |run| run.elapsed_ms);
         Ok(format!(
-            "Fix {number} on the merged tree: run {} ({purpose}) was given {names}; it ended {}.\n",
-            ran.run, ran.status
+            "Fix {number} on the merged tree: run {} ({purpose}) was given {names}; it ended {} \
+             ({}, {}).\n",
+            ran.run,
+            ran.status,
+            minutes(time),
+            spend(&recorded)
         ))
     }
 

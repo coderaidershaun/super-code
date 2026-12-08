@@ -470,8 +470,9 @@ fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_en
             ))
             && report
                 .contains("M1 FAIL on the merged tree (passed in o1's tree): exit 1 (expected 0)")
-            && report.contains(" (tier-strong) was given o1 M1, o2 M1; it ended completed.\nFix 3")
-            && report.contains(" (tier-frontier) was given o1 M1, o2 M1; it ended completed.\n"),
+            && report.contains(" (tier-strong) was given o1 M1, o2 M1; it ended completed (")
+            && report.contains(", cost not reported).\nFix 3 on the merged tree: run ")
+            && report.contains(" (tier-frontier) was given o1 M1, o2 M1; it ended completed ("),
         "verify of a result no agent fixed:\n{report}{}",
         stderr_of(&failed)
     );
