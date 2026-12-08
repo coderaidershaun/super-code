@@ -1,5 +1,5 @@
 # How to write a prompt for each vendor, model and effort. `super-code start`, `super-code
-# prompt` and `super-code run` read this file; `super-code` writes it when it is missing and
+# packets ready` and `super-code run` read this file; `super-code` writes it when it is missing and
 # never overwrites it. Edit it freely. The evidence for each entry is in docs/prompt-research.md
 # of the super-code repository.
 #

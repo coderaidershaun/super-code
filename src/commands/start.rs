@@ -32,8 +32,8 @@ environment). Its model and effort are --model and --effort, else what the sessi
 (Claude Code: the effort), else the purpose code-lead of the config when that names
 the same vendor. What is still unknown takes the vendor's notes in config-prompt.yaml.
 
-The request is checked by system-1 and, on yes, rewritten by prompt-improve (see `super-code
-prompt`). The job folder .super-code/jobs/<N>/ holds prompt.md, the request as typed, and
+The request is checked by system-1 and, on yes, rewritten by prompt-improve with the notes of
+config-prompt.yaml. The job folder .super-code/jobs/<N>/ holds prompt.md, the request as typed, and
 improved.md when it was rewritten; the orchestrator saves the brief there as brief.md.
 
 stdout: the note that names the skill files of code-lead, the job folder, and the

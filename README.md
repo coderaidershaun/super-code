@@ -4,8 +4,6 @@ super-code is a small CLI for running coding agents. An orchestrating agent call
 
 It replaces a much heavier harness. The aim is to decide as little as possible for the agent: say what the work is for, check the result, and keep a record.
 
-> This README is written as the design is agreed. Sections marked *in progress* describe work that is being built.
-
 ## The process, end to end
 
 One request, from `/super-code` to a result committed on your branch. The ground rules below say why each step is as it is; the number of the rule is given at each step.

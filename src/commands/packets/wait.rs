@@ -47,7 +47,7 @@ fn packet_line(packet: &PacketRecord) -> String {
     )
 }
 
-/// The text of design 9.4 for a request stopped by a block.
+/// What the lead reads when a block stopped the request.
 fn stop_text(place: &JobPlace, packets: &[PacketRecord], stop: &Value) -> String {
     let by = match stop["by"].as_str() {
         Some("super-code") => format!("by super-code: {}", stop["reason"].as_str().unwrap_or("")),

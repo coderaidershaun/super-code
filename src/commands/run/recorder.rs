@@ -1,5 +1,5 @@
 //! Provides the one place a run's events leave from, to support the rule that
-//! what is printed is what is stored so that `follow` and `show` replay a run exactly.
+//! what is printed is what is stored so that `watch` and `show` replay a run exactly.
 
 use super::super::stdout::print_line_to_stdout;
 use crate::error::Error;

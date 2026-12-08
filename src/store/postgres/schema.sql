@@ -80,7 +80,7 @@ CREATE TABLE run (
     -- named: the skills it was given and opened. NULL = none.
     skills_read    jsonb,
     -- The step of the workflow a decision of super-code's own belongs to,
-    -- such as 'fit-request' or 'choose-pattern'; 'ask' for an agent's own
+    -- such as 'fit-request' or 'count-orchestrators'; 'ask' for an agent's own
     -- `super-code decision`. NULL = not a decision.
     step           text,
     PRIMARY KEY (project, id)
@@ -137,13 +137,14 @@ CREATE TABLE halt (
 CREATE INDEX halt_open ON halt (project) WHERE cleared_at IS NULL;
 
 -- One request of a person, from `super-code start` on: the job folder
--- .super-code/jobs/<id>/ and what was confirmed for it.
+-- .super-code/jobs/<id>/ and what may start for it.
 CREATE TABLE job (
     project        text        NOT NULL REFERENCES project (id),
     id             text        NOT NULL,
     dir            text        NOT NULL,
     status         text        NOT NULL,
-    -- The hash the person confirmed, when, and their words.
+    -- The hash of the screen that may start, when it was recorded, and the person's
+    -- words, or that no approval was asked.
     confirmed_hash text,
     confirmed_at   timestamptz,
     said           text,
@@ -178,7 +179,7 @@ CREATE TABLE packet (
     -- sha256 of job.md when it was last fitted, and the record of the fitting.
     job_hash        text,
     fit             jsonb,
-    -- The pattern decision.
+    -- The pattern the orchestrator recorded, with its additions and reason.
     decision        jsonb,
     -- sha256 of validation.yaml as the person confirmed it.
     validation_hash text,
@@ -212,14 +213,16 @@ CREATE TABLE check_record (
 );
 CREATE INDEX check_by_packet ON check_record (project, job, packet, id);
 
--- Each step of a job's clean-up, in order: a lens, the audit, its fix, or the push.
+-- Each step of a job's clean-up, in order: the plan, each change kept or discarded,
+-- each concern's outcome, the orchestrator's run, the push and the apply.
 CREATE TABLE clean_step (
     project     text        NOT NULL REFERENCES project (id),
     job         text        NOT NULL,
     step        text        NOT NULL,
     position    bigint      NOT NULL,
-    -- committed, unchanged, discarded, failed, answered, audited, pushed, not_pushed.
+    -- How the step ended, such as committed, discarded, done, pushed or applied.
     status      text        NOT NULL,
+    -- The concern the step belongs to, when it has one.
     purpose     text,
     -- The runs of the step.
     runs        jsonb       NOT NULL,
