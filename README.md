@@ -6,6 +6,89 @@ It replaces a much heavier harness. The aim is to decide as little as possible f
 
 > This README is written as the design is agreed. Sections marked *in progress* describe work that is being built.
 
+## The process, end to end
+
+One request, from `/super-code` to a pushed branch. The ground rules below say why each step is as it is; the number of the rule is given at each step.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor P as You
+    participant L as Lead
+    participant C as super-code
+    participant S as system-1
+    participant O as Orchestrators
+    participant W as Workers
+    participant K as Clean-up lenses
+    participant G as Git
+
+    P->>L: /super-code and your request
+    L->>C: start
+    C->>S: does the prompt fit the lead's model?
+    S-->>C: reasons, and so yes or no
+    C-->>L: fitted request, job folder, skills (rule 5)
+
+    loop until both share one understanding (rule 6)
+        L->>P: questions
+        P-->>L: answers
+    end
+    L->>C: orchestrators (the brief)
+    C->>S: how many features?
+    S-->>C: one label for each orchestrator (rule 7)
+
+    L->>C: packets new, then a job and a validation file for each
+    L->>C: packets ready
+    C->>S: eight yes/no questions about each job
+    S-->>C: answers
+    Note over C: The table and the config turn the answers into<br/>a pattern and the vendor, model and effort of each role (rule 10)
+    C-->>L: one confirmation screen and its hash
+    L->>P: every job, its musts, its pattern and models
+    P-->>L: yes
+    L->>C: packets confirm, then packets start (rule 9)
+
+    C->>G: snapshot of your tree, one worktree for each orchestrator (rule 12)
+    C->>O: a run for each: fitted job, validation, pattern
+
+    loop until check done accepts the job (rule 11)
+        O->>C: run (a worker, by purpose)
+        C->>W: the vendor's agent, in the worktree
+        W-->>O: the work
+        O->>C: check run
+        C-->>O: each check's exit status, and the meter
+    end
+    alt every must passes, every negotiable has a result
+        O->>C: check done
+    else a must cannot be met
+        C-->>L: the whole request stops, with the reason
+        L->>P: what stopped it
+    end
+
+    L->>C: packets wait, merge, verify
+    C->>G: merge every orchestrator's branch
+    Note over C: Every command check is run again on the merged tree
+    C->>G: the validated commit, on the job's branch (rule 12)
+
+    loop prune, ergonomics, architecture, commenting, audit (rule 13)
+        C->>K: one freehand agent with one lens, on the job's diff
+        K-->>C: fixes, and labels for what it left
+        Note over C: Every check is run again
+        alt all pass
+            C->>G: the lens's own commit
+        else still failing after one retry
+            Note over C: The lens's work is discarded
+        end
+    end
+
+    C->>G: push the job's branch
+    C-->>L: the report
+    L->>P: the report, unchanged
+```
+
+- **You** speak only to the lead: the session where you typed `/super-code`.
+- **super-code** is the only thing that starts an agent, runs a check, commits or pushes. Every arrow from it to an agent is a recorded run.
+- **A halt** (rule 8) can end the process at any step: a fault of the workflow itself stops every run until you clear it.
+- The process ends at the pushed branch. Nothing is merged into your branches.
+
 ## Ground rules
 
 ### 1. Vendor agnostic
@@ -185,6 +268,7 @@ The same purpose and the same config always give the same vendor call.
 Every command starts with `super-code`. `--help` on each gives its flags; `super-code vendors` shows what is installed and the purposes of the default config.
 
 ```
+super-code init [--vendor claude|codex|agy] [--force]      # make a project ready: configs, /super-code, check
 super-code install [--vendor claude|codex|agy] [--force]   # the /super-code command, per vendor
 super-code start "<request>"                 # what /super-code runs: fit, job folder, skills
 super-code prompt --vendor V [--model M] [--effort E] "<prompt>"   # fit one prompt to a model
@@ -211,6 +295,8 @@ super-code check pass <ID> --evidence "<where, and what>"
 super-code check fail <N-ID> --reason "<why>" | block <M-ID> --reason "<why>"
 super-code tree new [--label L] | merge <PATH>              # the orchestrator: a worktree per writer
 ```
+
+**Init.** Run `super-code init` once in a project, from its root. It writes the default config, the prompt notes and the orchestration table into `.super-code/`, writes the `/super-code` command for each vendor, and checks every config, skill names included. A file that is there is left as it is, so it is safe to run again. It is the same as `config init`, `install` and `config check`, in that order. The models in the default config are examples: edit `.super-code/config-default.yaml` before the first job. A folder that is not in a git repository gets a note, since a job needs one.
 
 **Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default, and `none` for the purpose `freehand`. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run; `--raw` adds the vendor's own lines to the stream. `--allow-inexact` runs a model and effort that would be refused, and records why.
 

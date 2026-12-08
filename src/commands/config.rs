@@ -137,6 +137,14 @@ pub fn run(cwd: &Path, options: &ConfigOptions) -> Result<(), Error> {
     }
 }
 
+/// Checks every config of the project at `cwd`; shared with `super-code init`.
+///
+/// # Errors
+/// As for `super-code config check`.
+pub(super) fn check_all(cwd: &Path) -> Result<(), Error> {
+    check(cwd, &configs_of(cwd)?)
+}
+
 /// One purpose of one config as a line; shared with `super-code vendors`.
 pub(super) fn purpose_line(purpose: &str, agent: &Agent) -> String {
     [

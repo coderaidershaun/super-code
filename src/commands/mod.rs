@@ -8,6 +8,7 @@ mod fields;
 mod fit;
 pub mod follow;
 pub mod halt;
+pub mod init;
 pub mod install;
 mod links;
 mod orchestration;

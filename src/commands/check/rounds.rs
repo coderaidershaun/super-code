@@ -4,13 +4,14 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
 use super::PacketPlace;
 use super::run::Ran;
 use crate::error::Error;
+use crate::packets::git::git_in;
 use crate::packets::scratch_path;
 use crate::packets::validation::Level;
 use crate::store::{CheckRecord, JobField, PacketField};
@@ -44,9 +45,8 @@ fn stops_request(decision: Option<&Value>) -> bool {
 /// that nothing of the person's is touched; `None` outside git.
 pub(super) fn tree_hash(tree: &Path) -> Option<String> {
     let git = |args: &[&str], index: &Path| {
-        Command::new("git")
+        git_in(tree)
             .args(args)
-            .current_dir(tree)
             .env("GIT_INDEX_FILE", index)
             .stdin(Stdio::null())
             .stderr(Stdio::null())

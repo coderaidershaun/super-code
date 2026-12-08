@@ -3,13 +3,12 @@
 //! work only, steps up, blocks at the cap and stops the request.
 
 use std::fs;
-use std::process::Command;
 
 use crate::packets::{VALIDATION, answers, confirmed, written};
 use crate::support::{Fake, stderr_of};
 
 fn git(fake: &Fake, args: &[&str]) {
-    let status = Command::new("git")
+    let status = crate::support::test_git()
         .args(args)
         .current_dir(fake.project_file(""))
         .env("GIT_AUTHOR_NAME", "test")

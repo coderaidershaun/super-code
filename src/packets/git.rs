@@ -28,13 +28,32 @@ const IDENTITY: [(&str, &str); 4] = [
     ("GIT_COMMITTER_EMAIL", ""),
 ];
 
-fn command(dir: &Path, args: &[&str], index: Option<&Path>) -> Command {
+/// The variables by which git is told which repository to act on. Git sets
+/// them for a hook, so a `super-code` started under a hook, as a test run by
+/// a pre-push hook is, would otherwise act on the hook's repository and not
+/// on the folder it was given.
+pub const REPOSITORY_VARIABLES: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+];
+
+/// `git` in `dir`, deaf to an inherited choice of repository.
+pub fn git_in(dir: &Path) -> Command {
     let mut command = Command::new("git");
+    command.current_dir(dir);
+    for variable in REPOSITORY_VARIABLES {
+        command.env_remove(variable);
+    }
     command
-        .args(args)
-        .current_dir(dir)
-        .envs(IDENTITY)
-        .stdin(Stdio::null());
+}
+
+fn command(dir: &Path, args: &[&str], index: Option<&Path>) -> Command {
+    let mut command = git_in(dir);
+    command.args(args).envs(IDENTITY).stdin(Stdio::null());
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }

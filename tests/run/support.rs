@@ -43,6 +43,26 @@ ask-cursor: { vendor: cursor, model: gpt-5.4-low, effort: low }
 ask-copilot: { vendor: copilot, model: gpt-6-luna, effort: low }
 ";
 
+/// What git sets for a hook to name its repository. A test's own `git` must
+/// not inherit them, or it would act on the repository being pushed.
+pub const GIT_REPOSITORY_VARIABLES: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+];
+
+/// `git` for a test's own use, deaf to a hook's repository.
+pub fn test_git() -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    for variable in GIT_REPOSITORY_VARIABLES {
+        command.env_remove(variable);
+    }
+    command
+}
+
 /// Prompt notes with no vendor, so a run's prompt goes to the vendor as the
 /// test wrote it; the tests of fitting write notes of their own.
 pub const NO_PROMPT_NOTES: &str = "vendors: {}\n";
@@ -196,6 +216,10 @@ impl Fake {
         command.args(args);
         // A test that runs inside an agent's session must not see its marks.
         for variable in HARNESS_VARIABLES {
+            command.env_remove(variable);
+        }
+        // Nor, when a git hook runs the tests, the hook's repository.
+        for variable in GIT_REPOSITORY_VARIABLES {
             command.env_remove(variable);
         }
         command
