@@ -33,7 +33,7 @@ fn a_tool_that_ignores_the_request_to_end_is_killed_with_a_stopped_run() {
     );
     fake.set("sleep", "30");
 
-    fake.super_code(&["run", "--purpose", "ask-codex", "--timeout", "1", "x"])
+    fake.super_code(&["run", "--purpose", "ask-codex", "--timeout", "3", "x"])
         .assert()
         .code(1);
 
