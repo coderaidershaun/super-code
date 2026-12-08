@@ -73,7 +73,7 @@ sequenceDiagram
         K->>C: clean keep
         Note over C: Every must, the scope, the flags and the tests are checked
         alt all hold
-            C->>G: a commit for the concern
+            C->>G: a commit named by what changed
         else
             Note over C: The change is discarded, and why is told
         end
@@ -82,6 +82,7 @@ sequenceDiagram
 
     C->>G: push the job's branch
     C->>G: the job's commits onto the branch you started on (rule 12)
+    C->>G: then the job's own worktrees and local branches are removed
     C-->>L: the report, everything not done first
     L->>P: the report, unchanged, and no question
 ```
