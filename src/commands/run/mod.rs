@@ -104,7 +104,7 @@ pub struct RunOptions {
     /// How the prompt of a new session is fitted to its model: none; append, the
     /// fixed texts that config-prompt.yaml names for the model, with no model call;
     /// or improve, a check by system-1 and on yes a rewrite by prompt-improve
-    /// [default: append]
+    /// [default: append; none for the purpose freehand]
     #[arg(long, value_enum, value_name = "HOW")]
     fit_prompt: Option<FitMode>,
 
@@ -145,7 +145,9 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
     let prompt = prompt::read_prompt(options.prompt.as_deref(), options.prompt_file.as_deref())?;
     let store = options.store.open(cwd)?;
     let plan = plan::plan(cwd, &options, &store)?;
-    let fit_mode = options.fit_prompt.unwrap_or(fit::RUN_DEFAULT);
+    let fit_mode = options
+        .fit_prompt
+        .unwrap_or_else(|| fit::run_default(&plan.purpose));
     let (prompt, prompt_fit) = match &plan.session {
         // A resumed session was fitted when it started.
         Some(_) => (prompt, None),

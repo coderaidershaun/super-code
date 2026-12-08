@@ -228,6 +228,7 @@ pub fn harness_of_environment() -> Option<VendorName> {
 pub(crate) const AGENTS_SKILL_PATH: &str = ".agents/skills/super-code/SKILL.md";
 pub(crate) const AGENTS_SKILL_TEXT: &str = concat!(
     include_str!("entry/agents-skill.md"),
+    "\n",
     include_str!("entry/steps.md")
 );
 

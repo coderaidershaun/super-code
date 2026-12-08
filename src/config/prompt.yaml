@@ -252,7 +252,6 @@ vendors:
             method_list: [minor, "Does it prescribe a list of method steps where the user's goal would do?"]
           guide: "A planner writes the method; give the goal, the scope and the check, not steps."
       gemini-pro-orchestrator-neon: {base: *orchestrator}
-      gemini-pro-orchestrator-argon: {base: *orchestrator}
       claude-opus-5-5:
         like: claude/claude-opus-5-5
         base: {append: [headless_agy, stops_opus]}

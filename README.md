@@ -46,6 +46,7 @@ The default config has these purposes:
 | `code-clean-ergonomics` | Improves names, types, signatures and comments. |
 | `code-clean-architecture` | Looks for a better shape for the code. |
 | `code-clean-audit` | Reviews the change with a model from a different vendor. |
+| `freehand` | Does the work with no skills and no added instructions. |
 | `prompt-improve` | Rewrites a prompt that needs improving for its model (rule 5). |
 | `system-1` | Answers quick decisions in a fixed format (rule 4). |
 
@@ -64,10 +65,10 @@ Sometimes an agent needs a small decision, not a piece of work: which of three o
 Different models read a prompt in different ways. A prompt that suits one model can make another do worse.
 
 - `.super-code/config-prompt.yaml` holds short prompt-writing notes for each vendor, model and effort level: yes/no checks, a guide for the improver, and fixed texts. The lookup is fixed: the same vendor, model and effort always give the same notes. An effort's notes add to its model's, and a model's to its vendor's, so a model the file does not name still gets its vendor's notes. `super-code` writes the file when it is missing and never overwrites it.
-- When you type `/super-code <prompt>`, your prompt is checked before the orchestrator works on it. The `system-1` model reads the checks and your prompt and names the checks your prompt fails. If one of them is major, the prompt needs improving.
+- When you type `/super-code <prompt>`, your prompt is checked before the orchestrator works on it. The `system-1` model reads the checks and your prompt and names the checks your prompt fails. If one of them is major, the answer is yes: the prompt needs improving. The yes or no is shown and recorded.
 - Then an improver agent rewrites it and the orchestrator receives the improved prompt. Otherwise your prompt goes through unchanged.
 - The improver makes the goal, the evidence of done, the scope and the limits clear. It never changes your facts and never adds requirements: a rewrite that drops or adds a path, a command or a number is thrown away, and your prompt goes through as you wrote it.
-- A vendor with no notes, or a check that fails, also leaves your prompt unchanged, and says so.
+- A vendor the file has no entry for gets only the checks that apply to every model, and nothing appended. A check that fails leaves your prompt unchanged, and says so.
 - A sub-agent started with `super-code run` gets only the fixed texts that the notes name for its model, with no model call. `--fit-prompt improve` checks and rewrites its prompt as well.
 
 ### 6. The orchestrator asks until the work is clear
@@ -126,7 +127,7 @@ super-code config show --purpose <purpose> [--config NAME]   # the vendor comman
 super-code vendors [VENDOR]                  # installed, version, models, efforts
 ```
 
-**Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run; `--raw` adds the vendor's own lines to the stream. `--allow-inexact` runs a model and effort that would be refused, and records why.
+**Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default, and `none` for the purpose `freehand`. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run; `--raw` adds the vendor's own lines to the stream. `--allow-inexact` runs a model and effort that would be refused, and records why.
 
 **The `/super-code` command.** `super-code install` writes it into the project; a file that is there and differs is left as it is unless `--force` is given.
 

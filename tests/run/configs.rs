@@ -71,6 +71,7 @@ fn a_command_that_needs_the_default_writes_it_first_and_says_so() {
             "purpose=code-validation-bdd",
             "purpose=code-validation-tests",
             "purpose=code-writing",
+            "purpose=freehand",
             "purpose=prompt-improve",
             "purpose=system-1",
         ]

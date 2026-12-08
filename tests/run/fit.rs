@@ -81,7 +81,7 @@ fn a_prompt_with_a_major_finding_is_improved_and_both_texts_are_recorded() {
     let stderr = stderr_of(output);
     assert!(
         stderr.starts_with(
-            "note: prompt improved for claude/claude-opus-5-5/- (no_done, tier); runs 1 and 2\n"
+            "note: improve=yes for claude/claude-opus-5-5/- (no_done, tier): prompt improved (runs 1 and 2)\n"
         ),
         "{stderr}"
     );
@@ -92,9 +92,11 @@ fn a_prompt_with_a_major_finding_is_improved_and_both_texts_are_recorded() {
     let (_, check) = fake.call(1);
     assert!(check.contains("- no_done (major): Does it lack a way to tell it is done?"));
     assert!(check.contains(&format!("<prompt>\n{VAGUE}\n</prompt>")));
+    assert!(!check.contains("force_words"), "a minor check is not asked");
     let (_, rewrite) = fake.call(2);
     assert!(rewrite.contains("Guidance: Say the result wanted. Claude reads never as absolute."));
     assert!(rewrite.contains("- no_done: Does it lack"));
+    assert!(rewrite.contains("Also fix any of these that the prompt has:\n- force_words:"));
     assert!(
         !rewrite.contains("- tier:"),
         "advice is not for the improver"
@@ -115,10 +117,10 @@ fn a_prompt_with_a_major_finding_is_improved_and_both_texts_are_recorded() {
 }
 
 #[test]
-fn a_prompt_with_only_minor_findings_goes_through_unchanged_after_one_call() {
+fn a_prompt_with_no_major_finding_goes_through_unchanged_after_one_call() {
     let fake = fitting();
     // The model's own yes is overruled: only a major finding improves.
-    answers(&fake, &["force_words"], true, IMPROVED);
+    answers(&fake, &["tier"], true, IMPROVED);
 
     let assert = fake
         .super_code(&["prompt", "--vendor", "claude", VAGUE])
@@ -130,7 +132,9 @@ fn a_prompt_with_only_minor_findings_goes_through_unchanged_after_one_call() {
         String::from_utf8_lossy(&output.stdout),
         format!("{VAGUE}\n")
     );
-    assert!(stderr_of(output).contains("no major finding, so it goes through unchanged (run 1)"));
+    assert!(stderr_of(output).starts_with(
+        "note: improve=no for claude/(default)/- (tier): the prompt goes through unchanged (run 1)\n"
+    ));
     assert_eq!(fake.calls(), 1);
 }
 
@@ -176,8 +180,9 @@ fn a_rewrite_with_the_same_words_is_not_called_improved() {
 }
 
 #[test]
-fn a_vendor_with_no_notes_gets_the_prompt_unchanged_and_no_model_is_called() {
+fn a_vendor_with_no_notes_is_checked_with_the_default_layers_only() {
     let fake = fitting();
+    answers(&fake, &[], false, "");
 
     let assert = fake
         .super_code(&["prompt", "--vendor", "cursor", VAGUE])
@@ -191,9 +196,22 @@ fn a_vendor_with_no_notes_gets_the_prompt_unchanged_and_no_model_is_called() {
     );
     assert_eq!(
         stderr_of(output),
-        "note: config-prompt.yaml has no notes for vendor cursor; the prompt goes through unchanged\n"
+        "note: improve=no for default (no finding): the prompt goes through unchanged (run 1)\n"
     );
-    assert_eq!(fake.calls(), 0);
+    let (_, check) = fake.call(1);
+    assert!(check.contains("- no_done (major)"));
+    // Nothing is appended for a harness nothing is known about.
+    fake.set("stdout", &claude_stream("done"));
+    fake.write_config(
+        "default",
+        "ask-cursor: { vendor: cursor, model: gpt-5.4-low, effort: low }\n",
+    );
+    fake.install("cursor-agent");
+    fake.super_code(&["run", "--purpose", "ask-cursor", "Add a test."])
+        .assert()
+        .success();
+    let args = fake.args().expect("cursor ran");
+    assert!(args.contains(&"Add a test.".to_owned()), "{args:?}");
 }
 
 #[test]
@@ -303,4 +321,35 @@ fn run_with_improve_checks_rewrites_then_runs_the_rewritten_prompt() {
     assert_eq!(started["prompt_fit"]["how"], "improved");
     assert_eq!(started["prompt_fit"]["check_run"], 1);
     assert_eq!(started["prompt_fit"]["improve_run"], 2);
+}
+
+#[test]
+fn freehand_gets_nothing_appended_unless_the_caller_asks() {
+    let fake = fitting();
+    fake.write_config(
+        "default",
+        "freehand: { vendor: claude, model: haiku, effort: low }\n",
+    );
+    fake.set("stdout", &claude_stream("done"));
+
+    let stream = fake.stdout_of(&["run", "--purpose", "freehand", "Add a test."]);
+
+    assert_eq!(fake.stdin(), "Add a test.");
+    assert!(
+        only(&events(&stream), "started")
+            .get("prompt_fit")
+            .is_none()
+    );
+    fake.stdout_of(&[
+        "run",
+        "--purpose",
+        "freehand",
+        "--fit-prompt",
+        "append",
+        "Add a test.",
+    ]);
+    assert_eq!(
+        fake.stdin(),
+        "Add a test.\n\nStop when the tests pass. Report what you ran."
+    );
 }

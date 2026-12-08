@@ -207,13 +207,23 @@ impl PromptNotes {
         Some((entry, entry.models.get(model)?))
     }
 
-    /// The notes for `receiver`, or `None` when the file has no entry for its
-    /// vendor. The lookup never fails otherwise: an unknown model takes the
-    /// vendor's layers, and an effort no layer names adds nothing.
+    /// The notes for `receiver`. The lookup never fails: a vendor the file
+    /// has no entry for gets the `default` layers and nothing appended, since
+    /// nothing is known about its harness; an unknown model takes its
+    /// vendor's layers; an effort no layer names adds nothing.
     #[must_use]
-    pub fn lookup(&self, receiver: &Receiver) -> Option<Notes> {
-        let vendor = self.vendors.get(&receiver.vendor)?;
+    pub fn lookup(&self, receiver: &Receiver) -> Notes {
         let (model, effort) = model_and_effort(receiver);
+        let Some(vendor) = self.vendors.get(&receiver.vendor) else {
+            let mut layers: Vec<&Layer> = vec![&self.default.base];
+            layers.extend(at_effort(&self.default.effort, effort));
+            if receiver.attended {
+                layers.push(&self.attended);
+            }
+            let mut notes = self.merge("default".to_owned(), &layers);
+            notes.append.clear();
+            return notes;
+        };
         let model = model.map(|model| vendor.aliases.get(&model).cloned().unwrap_or(model));
         let model_entry = model
             .as_deref()
@@ -244,7 +254,7 @@ impl PromptNotes {
         };
         let effort_name = effort.map_or("-", Effort::as_str);
         let resolved = format!("{}/{model_name}/{effort_name}", receiver.vendor.as_str());
-        Some(self.merge(resolved, &layers))
+        self.merge(resolved, &layers)
     }
 
     fn merge(&self, resolved: String, layers: &[&Layer]) -> Notes {
@@ -345,7 +355,6 @@ vendors:
     fn layered(model: Option<&str>, effort: Option<Effort>) -> Notes {
         let file = PromptNotes::parse(LAYERED, Path::new("test.yaml")).expect("valid");
         file.lookup(&receiver(VendorName::Claude, model, effort))
-            .expect("claude has notes")
     }
 
     #[test]
@@ -376,12 +385,13 @@ vendors:
     }
 
     #[test]
-    fn a_vendor_with_no_entry_has_no_notes_and_a_text_must_exist() {
+    fn a_vendor_with_no_entry_gets_the_default_layers_and_a_text_must_exist() {
         let file = PromptNotes::parse(LAYERED, Path::new("test.yaml")).expect("valid");
-        assert!(
-            file.lookup(&receiver(VendorName::Codex, None, None))
-                .is_none()
-        );
+        let codex = file.lookup(&receiver(VendorName::Codex, Some("gpt-6-luna"), None));
+        assert_eq!(codex.resolved, "default");
+        assert_eq!(codex.guide, "All.");
+        assert_eq!(codex.checks.len(), 2);
+        assert!(codex.append.is_empty());
         let broken = "vendors: { claude: { base: { append: [missing] } } }";
         assert!(PromptNotes::parse(broken, Path::new("test.yaml")).is_err());
     }
@@ -408,22 +418,17 @@ vendors:
             Some(Effort::High),
         ));
         assert_eq!(alias, full);
-        assert_eq!(
-            alias.expect("claude").resolved,
-            "claude/claude-opus-5-5/high"
-        );
+        assert_eq!(alias.resolved, "claude/claude-opus-5-5/high");
     }
 
     #[test]
     fn agy_takes_the_effort_from_the_model_id() {
         let notes = PromptNotes::built_in();
-        let suffixed = notes
-            .lookup(&receiver(
-                VendorName::Agy,
-                Some("gemini-4-hydrogen-xhigh"),
-                None,
-            ))
-            .expect("agy");
+        let suffixed = notes.lookup(&receiver(
+            VendorName::Agy,
+            Some("gemini-4-hydrogen-xhigh"),
+            None,
+        ));
         assert_eq!(suffixed.resolved, "agy/gemini-4-hydrogen/xhigh");
         assert!(suffixed.checks.contains_key("overthink"));
     }
@@ -431,13 +436,11 @@ vendors:
     #[test]
     fn a_like_target_gives_its_base_but_not_its_append() {
         let notes = PromptNotes::built_in();
-        let inside_agy = notes
-            .lookup(&receiver(
-                VendorName::Agy,
-                Some("claude-sonnet-5-5"),
-                Some(Effort::Low),
-            ))
-            .expect("agy");
+        let inside_agy = notes.lookup(&receiver(
+            VendorName::Agy,
+            Some("claude-sonnet-5-5"),
+            Some(Effort::Low),
+        ));
         assert!(inside_agy.checks.contains_key("ideas_unmarked"));
         assert_eq!(inside_agy.append.len(), 2);
     }

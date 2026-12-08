@@ -29,11 +29,18 @@ fn quoted(prompt: &str) -> String {
     )
 }
 
-/// The text the system-1 model reads: the instruction, the checks, the prompt.
-pub(super) fn check_request(notes: &Notes, prompt: &str, attended: bool) -> String {
-    let checks: Vec<String> = notes
+/// The checks system-1 is asked. A minor check cannot make the answer yes,
+/// so it is left to the improver and not paid for on every call.
+fn asked(notes: &Notes) -> impl Iterator<Item = (&String, &Check)> {
+    notes
         .checks
         .iter()
+        .filter(|(_, check)| check.0 != Severity::Minor)
+}
+
+/// The text the system-1 model reads: the instruction, the checks, the prompt.
+pub(super) fn check_request(notes: &Notes, prompt: &str, attended: bool) -> String {
+    let checks: Vec<String> = asked(notes)
         .map(|(id, check)| format!("- {id} ({}): {}", severity(check), check.1))
         .collect();
     format!(
@@ -50,7 +57,7 @@ pub(super) fn check_request(notes: &Notes, prompt: &str, attended: bool) -> Stri
 
 /// The answer of the check: an id may only be one of the checks asked.
 pub(super) fn check_schema(notes: &Notes) -> Value {
-    let ids: Vec<&str> = notes.checks.keys().map(String::as_str).collect();
+    let ids: Vec<&str> = asked(notes).map(|(id, _)| id.as_str()).collect();
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -83,6 +90,19 @@ pub(super) fn improve_request(
         .iter()
         .map(|(id, check)| format!("- {id}: {}", check.1))
         .collect();
+    let minors: Vec<String> = notes
+        .checks
+        .iter()
+        .filter(|(_, check)| check.0 == Severity::Minor)
+        .map(|(id, check)| format!("- {id}: {}", check.1))
+        .collect();
+    let minors = match minors.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\n\nAlso fix any of these that the prompt has:\n{}",
+            minors.join("\n")
+        ),
+    };
     let never = match never.is_empty() {
         true => String::new(),
         false => format!("Rules for this model:\n{}\n\n", never.join("\n")),
@@ -102,7 +122,7 @@ pub(super) fn improve_request(
          If a finding cannot be fixed without inventing facts, leave it and list it as \
          unresolved. Keep the result short: no longer than needed to fix the findings. Reply \
          only with JSON that matches the schema.\n\n\
-         Guidance: {}\n\n{never}Findings to fix:\n{}\n\n{}",
+         Guidance: {}\n\n{never}Findings to fix:\n{}{minors}\n\n{}",
         audience(attended),
         match attended {
             true => "",

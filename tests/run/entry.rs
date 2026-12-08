@@ -43,6 +43,8 @@ fn install_writes_one_file_for_claude_and_one_that_codex_and_agy_share() {
     assert!(claude.contains("```!\nsuper-code start --vendor claude <<'SUPER_CODE_REQUEST'\n$ARGUMENTS\nSUPER_CODE_REQUEST\n```"));
     let agents = fs::read_to_string(fake.project_file(AGENTS_ENTRY)).expect("skill file");
     assert!(agents.starts_with("---\nname: super-code\n"));
+    assert!(claude.contains("SUPER_CODE_REQUEST\n```\n\nYou are the orchestrator"));
+    assert!(agents.contains("outside the sandbox.\n\nYou are the orchestrator"));
     for text in [&claude, &agents] {
         assert!(text.contains("super-code orchestrators --brief-file <job folder>/brief.md"));
     }
@@ -121,7 +123,7 @@ fn start_in_a_claude_session_fits_the_request_and_prints_skills_job_and_task() {
         "{stdout}"
     );
     // Model from the config, which names the same vendor; effort from the session.
-    assert!(stderr_of(output).contains("prompt checked for claude/claude-opus-5-5/low"));
+    assert!(stderr_of(output).contains("improve=no for claude/claude-opus-5-5/low"));
     let job = fake.project_file(".super-code/jobs/1");
     assert_eq!(
         fs::read_to_string(job.join("prompt.md")).expect("prompt"),
@@ -162,6 +164,7 @@ fn start_with_no_person_present_says_so_and_keeps_the_improved_request() {
 #[test]
 fn start_finds_codex_before_a_claude_session_it_runs_inside() {
     let fake = orchestrating();
+    answers(&fake, &[], false, "");
 
     let assert = fake
         .super_code(&["start", "do it"])
@@ -170,8 +173,8 @@ fn start_finds_codex_before_a_claude_session_it_runs_inside() {
         .assert()
         .success();
 
-    assert!(stderr_of(assert.get_output()).contains("no notes for vendor codex"));
-    assert_eq!(fake.calls(), 0);
+    // The test notes hold no codex entry, so codex gets the default layers.
+    assert!(stderr_of(assert.get_output()).contains("improve=no for default"));
 }
 
 #[test]

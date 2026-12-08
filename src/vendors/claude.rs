@@ -27,6 +27,7 @@ static FACTS: Facts = Facts {
         entry_path: ".claude/commands/super-code.md",
         entry_text: concat!(
             include_str!("entry/claude.md"),
+            "\n",
             include_str!("entry/steps.md")
         ),
     }),

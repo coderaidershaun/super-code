@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::config::prompt_notes_of;
 use super::decision::{Ask, PURPOSE as CHECK_PURPOSE, decide};
-use crate::config::prompt::{Notes, PromptNotes, Receiver, Severity};
+use crate::config::prompt::{Check, Notes, PromptNotes, Receiver, Severity};
 use crate::error::Error;
 use crate::store::Store;
 
@@ -29,8 +29,17 @@ pub enum FitMode {
     Improve,
 }
 
-/// What `run` does when the caller does not say; one place to change it.
-pub const RUN_DEFAULT: FitMode = FitMode::Append;
+/// The purpose whose agent gets the task with nothing added to it.
+pub const FREEHAND: &str = "freehand";
+
+/// What `run` does when the caller does not say: the one place that decides it.
+#[must_use]
+pub fn run_default(purpose: &str) -> FitMode {
+    match purpose {
+        FREEHAND => FitMode::None,
+        _ => FitMode::Append,
+    }
+}
 
 /// The prompt to send, and what was done to it.
 pub(in crate::commands) struct Fitted {
@@ -65,19 +74,11 @@ pub(in crate::commands) struct Calls<'a> {
     pub(in crate::commands) config: &'a str,
 }
 
-/// The notes for `receiver`, or why there are none, as a note for stderr.
-fn notes_for(
-    cwd: &Path,
-    receiver: &Receiver,
-) -> Result<Result<(PromptNotes, Notes), String>, Error> {
-    let notes = prompt_notes_of(cwd)?;
-    match notes.lookup(receiver) {
-        Some(found) => Ok(Ok((notes, found))),
-        None => Ok(Err(format!(
-            "config-prompt.yaml has no notes for vendor {}; the prompt goes through unchanged",
-            receiver.vendor.as_str()
-        ))),
-    }
+/// The notes file and the notes for `receiver`.
+fn notes_for(cwd: &Path, receiver: &Receiver) -> Result<(PromptNotes, Notes), Error> {
+    let file = prompt_notes_of(cwd)?;
+    let notes = file.lookup(receiver);
+    Ok((file, notes))
 }
 
 /// Adds the fixed texts of the notes to the end of `prompt`, with no model call.
@@ -90,10 +91,7 @@ pub(in crate::commands) fn append(
     receiver: &Receiver,
     prompt: &str,
 ) -> Result<Fitted, Error> {
-    let (_, notes) = match notes_for(cwd, receiver)? {
-        Ok(found) => found,
-        Err(note) => return Ok(Fitted::unchanged(prompt, json!({"how": "no-notes"}), note)),
-    };
+    let (_, notes) = notes_for(cwd, receiver)?;
     let added: Vec<&String> = notes
         .append
         .iter()
@@ -135,19 +133,17 @@ pub(in crate::commands) fn improve(calls: &Calls<'_>, receiver: &Receiver, promp
 }
 
 fn try_improve(calls: &Calls<'_>, receiver: &Receiver, prompt: &str) -> Result<Fitted, Error> {
-    let (file, notes) = match notes_for(calls.cwd, receiver)? {
-        Ok(found) => found,
-        Err(note) => return Ok(Fitted::unchanged(prompt, json!({"how": "no-notes"}), note)),
-    };
+    let (file, notes) = notes_for(calls.cwd, receiver)?;
+    let resolved = &notes.resolved;
     let has_major = notes
         .checks
         .values()
         .any(|check| check.0 == Severity::Major);
     if !has_major {
-        let record = json!({"how": "unchanged", "resolved": notes.resolved, "reasons": []});
+        let record =
+            json!({"how": "unchanged", "improve": false, "resolved": resolved, "reasons": []});
         let note = format!(
-            "no major check for {}; the prompt goes through unchanged",
-            notes.resolved
+            "improve=no for {resolved}: no major check to ask; the prompt goes through unchanged"
         );
         return Ok(Fitted::unchanged(prompt, record, note));
     }
@@ -169,7 +165,7 @@ fn try_improve(calls: &Calls<'_>, receiver: &Receiver, prompt: &str) -> Result<F
         .as_array()
         .map(|reasons| reasons.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let fired: Vec<(&str, &crate::config::prompt::Check)> = reasons
+    let fired: Vec<(&str, &Check)> = reasons
         .iter()
         .filter_map(|id| Some((*id, notes.checks.get(*id)?)))
         .collect();
@@ -178,10 +174,12 @@ fn try_improve(calls: &Calls<'_>, receiver: &Receiver, prompt: &str) -> Result<F
         .filter(|(_, check)| check.0 == Severity::Advice)
         .map(|(id, check)| format!("{id}: {}", check.1))
         .collect();
+    // The yes or no is super-code's own, from the severities of the notes.
     let improve = fired.iter().any(|(_, check)| check.0 == Severity::Major);
     let mut record = json!({
         "how": "unchanged",
-        "resolved": notes.resolved,
+        "improve": improve,
+        "resolved": resolved,
         "reasons": reasons,
         "check_run": checked.run,
     });
@@ -189,22 +187,29 @@ fn try_improve(calls: &Calls<'_>, receiver: &Receiver, prompt: &str) -> Result<F
         // The model's own yes or no is kept only to measure how often it is wrong.
         record["model_said_improve"] = checked.answer["improve"].clone();
     }
+    let verdict = format!(
+        "improve={} for {resolved} ({})",
+        if improve { "yes" } else { "no" },
+        if reasons.is_empty() {
+            "no finding".to_owned()
+        } else {
+            reasons.join(", ")
+        }
+    );
+    let finish = |prompt: &str, record: Value, outcome: String| Fitted {
+        prompt: prompt.to_owned(),
+        record,
+        note: format!("{verdict}: {outcome}"),
+        advice: advice.clone(),
+    };
     if !improve {
-        let note = format!(
-            "prompt checked for {}: no major finding, so it goes through unchanged (run {})",
-            notes.resolved, checked.run
-        );
-        return Ok(Fitted {
-            prompt: prompt.to_owned(),
-            record,
-            note,
-            advice,
-        });
+        let outcome = format!("the prompt goes through unchanged (run {})", checked.run);
+        return Ok(finish(prompt, record, outcome));
     }
 
-    let findings: Vec<(&str, &crate::config::prompt::Check)> = fired
+    let majors: Vec<(&str, &Check)> = fired
         .into_iter()
-        .filter(|(_, check)| check.0 != Severity::Advice)
+        .filter(|(_, check)| check.0 == Severity::Major)
         .collect();
     let improved = decide(
         calls.cwd,
@@ -213,54 +218,35 @@ fn try_improve(calls: &Calls<'_>, receiver: &Receiver, prompt: &str) -> Result<F
             purpose: IMPROVE_PURPOSE,
             label: Some("prompt improve"),
             config: calls.config,
-            text: &text::improve_request(&notes, &findings, prompt, receiver.attended),
+            text: &text::improve_request(&notes, &majors, prompt, receiver.attended),
             schema: &text::improve_schema(),
             retries: 2,
             timeout_seconds: None,
         },
     )?;
+    let runs = format!("runs {} and {}", checked.run, improved.run);
     record["improve_run"] = improved.run.into();
     record["unresolved"] = improved.answer["unresolved"].clone();
     let rewritten = improved.answer["prompt"].as_str().unwrap_or_default();
     if rewritten.split_whitespace().eq(prompt.split_whitespace()) {
-        let note = format!(
-            "the improver left the prompt as it was, so it goes through unchanged (runs {} and {})",
-            checked.run, improved.run
+        let outcome = format!(
+            "the improver left the prompt as it was, so it goes through unchanged ({runs})"
         );
-        return Ok(Fitted {
-            prompt: prompt.to_owned(),
-            record,
-            note,
-            advice,
-        });
+        return Ok(finish(prompt, record, outcome));
     }
     let fixed_texts: Vec<&str> = file.texts().collect();
     if let Some(fault) = guard::fault(prompt, rewritten, &fixed_texts) {
         record["how"] = "kept".into();
         record["guard"] = fault.clone().into();
-        let note = format!(
-            "the improved prompt was thrown away because {fault}; the original goes through (runs {} and {})",
-            checked.run, improved.run
+        let outcome = format!(
+            "the improved prompt was thrown away because {fault}; the original goes through ({runs})"
         );
-        return Ok(Fitted {
-            prompt: prompt.to_owned(),
-            record,
-            note,
-            advice,
-        });
+        return Ok(finish(prompt, record, outcome));
     }
     record["how"] = "improved".into();
-    let note = format!(
-        "prompt improved for {} ({}); runs {} and {}",
-        notes.resolved,
-        reasons.join(", "),
-        checked.run,
-        improved.run
-    );
-    Ok(Fitted {
-        prompt: rewritten.to_owned(),
+    Ok(finish(
+        rewritten,
         record,
-        note,
-        advice,
-    })
+        format!("prompt improved ({runs})"),
+    ))
 }

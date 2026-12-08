@@ -45,9 +45,10 @@ code-clean-prune:
   effort: medium
   skills: [code-smells]
 
+# gpt-6-luna is the only current model Codex lists; gpt-5.6-terra is legacy.
 code-clean-audit:
   vendor: codex
-  model: gpt-5.6-terra
+  model: gpt-6-luna
   effort: high
   skills: []
 
@@ -62,6 +63,13 @@ code-validation-tests:
   model: opus
   effort: high
   skills: [code-tdd]
+
+# For work given to an agent with no skills and no added instructions.
+freehand:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: []
 
 # Rewrites a prompt that system-1 found needs improving for its model (`super-code prompt`).
 prompt-improve:
