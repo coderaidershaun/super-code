@@ -56,6 +56,13 @@ fn subject(place: &JobPlace) -> String {
     if first.is_empty() {
         return format!("super-code job {}", place.job);
     }
+    subject_line(first)
+}
+
+/// One line of text as the subject of a commit in a person's `git log`: it
+/// starts with a capital, and a long one is cut where its first sentence or
+/// clause ends, else at a word.
+pub(in crate::commands::packets) fn subject_line(first: &str) -> String {
     let mut chars = first.chars();
     let first: String = chars
         .next()
@@ -64,11 +71,12 @@ fn subject(place: &JobPlace) -> String {
     if first.chars().count() <= SUBJECT_LIMIT {
         return first;
     }
-    // A long goal whose first sentence fits is cut at that sentence.
-    if let Some((sentence, _)) = first.split_once(". ")
-        && sentence.chars().count() < SUBJECT_LIMIT
-    {
-        return format!("{sentence}.");
+    for (end, mark) in [(". ", "."), ("; ", "")] {
+        if let Some((head, _)) = first.split_once(end)
+            && head.chars().count() < SUBJECT_LIMIT
+        {
+            return format!("{head}{mark}");
+        }
     }
     let mut cut = String::new();
     for word in first.split_whitespace() {

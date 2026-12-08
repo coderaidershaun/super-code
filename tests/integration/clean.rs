@@ -93,10 +93,16 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     );
 
     let subjects = git(&fake, &["log", "--format=%s", "HEAD"]);
-    assert!(subjects.starts_with("super-code clean-up of job 1: ergonomics\nsuper-code clean-up of job 1: prune\nWrite out.txt.\n"), "{subjects}");
+    assert!(
+        subjects.starts_with("Say it plainly.\nRemove the unused function.\nWrite out.txt.\n"),
+        "each commit is named by what changed:\n{subjects}"
+    );
     let message = git(&fake, &["log", "-1", "--format=%B", "HEAD"]);
     assert!(
-        message.contains("Files: kept.txt. Lines: +1 -1.\nOutside the job's diff: kept.txt.\n"),
+        message.contains(
+            "\n\nsuper-code clean-up of job 1, concern ergonomics.\nFiles: kept.txt. Lines: +1 \
+             -1.\nOutside the job's diff: kept.txt.\n"
+        ),
         "{message}"
     );
     let lib = git(&fake, &["show", "HEAD:lib.sh"]);
@@ -144,7 +150,7 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     assert!(files.contains("lib/word.sh\n"), "{files}");
     assert_eq!(
         git(&fake, &["log", "--format=%s", "HEAD"])
-            .matches("clean-up")
+            .matches("Move the word.")
             .count(),
         1,
         "only the change whose new file was named is committed"

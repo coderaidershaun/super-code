@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use super::super::merge::{project_in, worktree_failed};
+use super::super::validated::subject_line;
 use super::{CLEAN_ORCHESTRATION, Cleanup, Done, Outcome, position, testing};
 use crate::commands::codebase::{MAX_OPENING_LINES, opening_fault};
 use crate::error::Error;
@@ -188,10 +189,18 @@ pub(super) fn keep(
     let at = position::KEEP + i64::try_from(number).unwrap_or(0);
     let files: Vec<&str> = change.files.iter().map(|(_, path)| path.as_str()).collect();
     if problems.is_empty() {
+        // The subject says what changed, as a person reads it in `git log`;
+        // the job and the concern are facts for the body.
+        let said = message.trim();
+        let subject = subject_line(said.lines().next().unwrap_or_default());
+        let whole = match said == subject {
+            true => String::new(),
+            false => format!("{said}\n\n"),
+        };
         let mut text = format!(
-            "super-code clean-up of job {}: {concern}\n\n{}\n\nFiles: {}. Lines: +{} -{}.\n",
+            "{subject}\n\n{whole}super-code clean-up of job {}, concern {concern}.\nFiles: {}. \
+             Lines: +{} -{}.\n",
             cleanup.place.job,
-            message.trim(),
             files.join(", "),
             change.added,
             change.removed
@@ -208,8 +217,7 @@ pub(super) fn keep(
             Committed::Done { hash, .. } => {
                 git::discard(tree).map_err(failed)?;
                 let short = &hash[..hash.len().min(10)];
-                let said = message.trim().lines().next().unwrap_or_default();
-                let detail = format!("{short}: {said}");
+                let detail = format!("{short}: {subject}");
                 let mut done = Done::new("committed", &[], detail);
                 done.commit = Some(hash.clone());
                 cleanup.record(&step, at, Some(concern), &done)?;
