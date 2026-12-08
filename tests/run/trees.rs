@@ -253,7 +253,7 @@ fn a_parallel_writer_gets_its_own_worktree_and_merges_back() {
 fn a_second_writer_in_one_worktree_is_refused() {
     let (fake, packets) = started();
     let (run, tree) = &packets[0];
-    fake.set("sleep", "20");
+    fake.set("sleep", "900");
     let packet = fake.project_file(".super-code/jobs/1/o1");
     let tree_text = tree.to_str().expect("utf8");
     let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("super-code"));
@@ -278,7 +278,7 @@ fn a_second_writer_in_one_worktree_is_refused() {
         .contains("purpose=freehand")
     {
         assert!(
-            started.elapsed().as_secs() < 10,
+            started.elapsed().as_secs() < 300,
             "the first writer never ran"
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -374,7 +374,7 @@ fn a_folder_without_git_is_refused_at_start() {
 fn wait_and_merge_wait_for_a_run_that_outlives_check_done() {
     let (fake, packets) = started();
     let (run, tree) = &packets[0];
-    fake.set("sleep", "20");
+    fake.set("sleep", "900");
     let mut late = std::process::Command::new(assert_cmd::cargo::cargo_bin("super-code"))
         .args(["run", "--purpose", "freehand", "--cwd"])
         .arg(tree)

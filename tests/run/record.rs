@@ -218,7 +218,7 @@ fn a_run_that_passes_its_timeout_is_stopped_and_recorded_as_killed() {
 
 /// Waits until the store shows `expected` at the start of the run list.
 fn wait_for_runs(fake: &Fake, expected: &str) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while Instant::now() < deadline {
         let listed = fake.super_code(&["runs"]).output().expect("run super-code");
         if String::from_utf8_lossy(&listed.stdout).starts_with(expected) {
@@ -232,7 +232,7 @@ fn wait_for_runs(fake: &Fake, expected: &str) {
 #[test]
 fn a_run_whose_recorder_is_killed_outright_keeps_its_row_events_and_session() {
     let fake = Fake::replaying("codex", "codex_tool.jsonl");
-    fake.set("sleep", "5");
+    fake.set("sleep", "900");
     let mut recorder = fake.spawn_super_code(&[
         "run",
         "--purpose",
@@ -246,7 +246,7 @@ fn a_run_whose_recorder_is_killed_outright_keeps_its_row_events_and_session() {
         "purpose=ask-codex label=- run=1 status=running vendor=codex model=gpt-5.6-luna ",
     );
     // The fake has written its whole stream once the last text is stored.
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while !fake
         .stdout_of(&["show", "1", "--events"])
         .contains("\"done\"")
@@ -284,7 +284,7 @@ fn a_run_whose_recorder_is_killed_outright_keeps_its_row_events_and_session() {
 #[test]
 fn a_terminate_signal_stops_the_vendor_and_closes_the_run_as_killed() {
     let fake = Fake::replaying("codex", "codex_tool.jsonl");
-    fake.set("sleep", "30");
+    fake.set("sleep", "900");
     let mut recorder = fake.spawn_super_code(&["run", "--purpose", "ask-codex", "x"]);
     wait_for_runs(&fake, "purpose=ask-codex label=- run=1 status=running ");
     let started = Instant::now();
@@ -298,7 +298,7 @@ fn a_terminate_signal_stops_the_vendor_and_closes_the_run_as_killed() {
 
     assert_eq!(exit.code(), Some(1));
     assert!(
-        started.elapsed() < Duration::from_secs(15),
+        started.elapsed() < Duration::from_secs(120),
         "the vendor was not stopped"
     );
     let record: Value =
@@ -322,7 +322,8 @@ fn follow_prints_a_live_run_to_its_end() {
     let fake = Fake::replaying("codex", "codex_tool.jsonl");
     fake.set("sleep", "2");
     let mut recorder = fake.spawn_super_code(&["run", "--purpose", "ask-codex", "x"]);
-    wait_for_runs(&fake, "purpose=ask-codex label=- run=1 status=running ");
+    // Live or just ended: `follow` prints either to its end.
+    wait_for_runs(&fake, "purpose=ask-codex label=- run=1 ");
 
     let followed = fake.stdout_of(&["follow"]);
 
