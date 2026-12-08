@@ -268,6 +268,7 @@ The same purpose and the same config always give the same vendor call.
 Every command starts with `super-code`. `--help` on each gives its flags; `super-code vendors` shows what is installed and the purposes of the default config.
 
 ```
+super-code init [--vendor claude|codex|agy] [--force]      # make a project ready: configs, /super-code, check
 super-code install [--vendor claude|codex|agy] [--force]   # the /super-code command, per vendor
 super-code start "<request>"                 # what /super-code runs: fit, job folder, skills
 super-code prompt --vendor V [--model M] [--effort E] "<prompt>"   # fit one prompt to a model
@@ -294,6 +295,8 @@ super-code check pass <ID> --evidence "<where, and what>"
 super-code check fail <N-ID> --reason "<why>" | block <M-ID> --reason "<why>"
 super-code tree new [--label L] | merge <PATH>              # the orchestrator: a worktree per writer
 ```
+
+**Init.** Run `super-code init` once in a project, from its root. It writes the default config, the prompt notes and the orchestration table into `.super-code/`, writes the `/super-code` command for each vendor, and checks every config, skill names included. A file that is there is left as it is, so it is safe to run again. It is the same as `config init`, `install` and `config check`, in that order. The models in the default config are examples: edit `.super-code/config-default.yaml` before the first job. A folder that is not in a git repository gets a note, since a job needs one.
 
 **Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default, and `none` for the purpose `freehand`. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run; `--raw` adds the vendor's own lines to the stream. `--allow-inexact` runs a model and effort that would be refused, and records why.
 

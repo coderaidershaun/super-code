@@ -232,3 +232,66 @@ fn orchestrators_refuses_an_empty_list_a_long_label_or_extra_fields() {
         assert_eq!(fake.calls(), 3, "asked again twice: {answer}");
     }
 }
+
+#[test]
+fn init_writes_what_is_missing_and_the_command_then_checks_and_is_safe_to_run_again() {
+    let fake = Fake::without_vendor();
+    fake.install_super_skills();
+    // The person's own config and table are there; the prompt notes are not.
+    fake.write_config(
+        "default",
+        "code-writing: { vendor: claude, model: opus, effort: high, skills: [code-tdd] }\n",
+    );
+    fake.write_config(
+        "orchestration",
+        "questions: { hard: Is it hard? }\n\
+         step_up: { when_any: [hard] }\n\
+         roles: { freehand: { worker: { purpose: code-writing } } }\n\
+         loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }\n\
+         clean: { small_below: 50, small: code-writing, lenses: [], lens_timeout_s: 60 }\n",
+    );
+    fs::remove_file(fake.config_path("prompt")).expect("remove the prompt notes");
+
+    let first = fake.stdout_of(&["init"]);
+
+    let lines: Vec<&str> = first.lines().collect();
+    assert!(lines[0].starts_with("unchanged ") && lines[0].ends_with("config-default.yaml"));
+    assert!(lines[1].starts_with("wrote ") && lines[1].ends_with("config-prompt.yaml"));
+    assert!(lines[2].starts_with("unchanged ") && lines[2].ends_with("config-orchestration.yaml"));
+    assert_eq!(
+        lines[3],
+        format!("wrote path={CLAUDE_ENTRY} vendors=claude")
+    );
+    assert_eq!(
+        lines[4],
+        format!("wrote path={AGENTS_ENTRY} vendors=codex,agy")
+    );
+    assert_eq!(
+        lines[5..],
+        [
+            "ok config-orchestration.yaml",
+            "ok config-default.yaml purposes=1"
+        ]
+    );
+    assert!(fake.config_path("prompt").is_file());
+
+    let second = fake.stdout_of(&["init"]);
+
+    assert!(!second.contains("wrote "));
+    assert!(second.contains(&format!("unchanged path={CLAUDE_ENTRY} vendors=claude")));
+}
+
+#[test]
+fn init_reports_a_config_that_names_a_missing_skill_after_writing_the_files() {
+    let fake = orchestrating();
+    fake.write_config(
+        "default",
+        "code-lead: { vendor: claude, model: opus, effort: high, skills: [no-such-skill] }\n",
+    );
+
+    let output = fake.super_code(&["init"]).output().expect("run init");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr_of(&output).contains("invalid config-default.yaml"));
+    assert!(fake.project_file(CLAUDE_ENTRY).is_file());
+}
