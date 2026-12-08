@@ -64,8 +64,8 @@ apply: commit
 # freehand agent of its purpose, run in this order on the job's branch. A lens may change
 # only the files the job changed, and its work is kept only when every must still passes.
 # Drop or reorder lenses here. The lens names are fixed: prune, ergonomics, architecture
-# (it answers whether the change calls for a new structure of the repository, and edits
-# nothing), tests (it leaves the fewest tests that still catch what the job's tests caught,
+# (it answers whether the change calls for a new structure of the repository, and on yes
+# makes it), tests (it leaves the fewest tests that still catch what the job's tests caught,
 # after architecture so that tests follow the final structure), and commenting, last of the
 # writers so that comments match the final code.
 # small_below: a change of fewer changed lines (added plus removed) gets one run of the

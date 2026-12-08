@@ -1,5 +1,6 @@
-//! Prints a command's output to stdout. Kept in one place so every command
-//! treats a reader that stops early the same way.
+//! Provides the printing of a command's output to stdout, to support commands
+//! whose output is piped so that every command treats a reader that stops early
+//! the same way.
 
 use std::io::{self, ErrorKind, Write};
 

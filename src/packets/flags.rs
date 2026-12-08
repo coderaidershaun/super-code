@@ -142,11 +142,6 @@ pub(super) fn comments_only(diffs: &[FileDiff]) -> bool {
 /// of code after it in the old file is removed too. A flag that is reworded,
 /// or moved within its file, is kept: an added line holds the same marker.
 /// `old_text` gives the old file of a path.
-#[cfg(test)]
-fn removed_flags(diff: &str, old_text: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
-    flag_faults(&parse_diff(diff), old_text)
-}
-
 pub(super) fn flag_faults(
     diffs: &[FileDiff],
     old_text: &dyn Fn(&str) -> Option<String>,
@@ -208,68 +203,96 @@ fn reads_fields() {}
 fn unsafe_bit() {}
 ";
 
-    fn old(_: &str) -> Option<String> {
-        Some(OLD.to_owned())
+    fn removed_flags(diff: &str) -> Vec<String> {
+        flag_faults(&parse_diff(diff), &|_| Some(OLD.to_owned()))
     }
 
+    /// Kept as a unit test: a lens's work is discarded on what this parser reads
+    /// from a `-U0` diff, and each case below is a shape of diff (a reworded flag,
+    /// a flag fixed with its code, a `--` comment that looks like a file header)
+    /// that would take a whole job with an agent to reach from the command line.
     #[test]
-    fn labels_are_the_flags_a_change_adds_and_a_reworded_flag_is_none() {
+    fn the_diff_is_read_whole_and_a_flag_may_go_only_with_its_code() {
         let diff = "--- a/a.rs\n+++ b/a.rs\n@@ -3 +3 @@\n-// SAFETY: old words.\n+// SAFETY: new words.\n@@ -8,0 +9 @@\n+// SMELL: reads globals; the callers set them.\n--- /dev/null\n+++ b/c.rs\n@@ -0,0 +1 @@\n+fn c() {}\n";
         let diffs = parse_diff(diff);
         assert_eq!(
             added_flags(&diffs),
-            vec!["a.rs:9 // SMELL: reads globals; the callers set them."]
+            vec!["a.rs:9 // SMELL: reads globals; the callers set them."],
+            "the labels are the flags a change adds; a reworded flag is none"
         );
-        assert_eq!(diffs[1].path, "c.rs");
-        assert!(!comments_only(&diffs));
-    }
+        assert_eq!(diffs[1].path, "c.rs", "a new file is named by its new path");
+        assert!(
+            !comments_only(&diffs),
+            "a change with code is not comments only"
+        );
 
-    #[test]
-    fn a_flag_whose_code_is_fixed_in_place_may_go() {
         let fixed = "--- a/a.rs\n+++ b/a.rs\n@@ -3,2 +3 @@\n-// SMELL: this reads the viewer's fields directly.\n-fn reads_fields() {}\n+fn reads_fields() { viewer.fields() }\n";
-        assert_eq!(removed_flags(fixed, &old), Vec::<String>::new());
-        let kept = "--- a/a.rs\n+++ b/a.rs\n@@ -4 +4 @@\n-fn reads_fields() {}\n+fn reads_fields() { viewer.fields() }\n";
-        assert_eq!(removed_flags(kept, &old), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_flag_may_go_only_with_its_code() {
-        let only_flag = "--- a/a.rs\n+++ b/a.rs\n@@ -3 +2,0 @@\n-// SMELL: this reads the viewer's fields directly.\n";
-        let faults = removed_flags(only_flag, &old);
         assert_eq!(
-            faults,
+            removed_flags(fixed),
+            Vec::<String>::new(),
+            "a flag fixed in place with its code may go"
+        );
+        let kept = "--- a/a.rs\n+++ b/a.rs\n@@ -4 +4 @@\n-fn reads_fields() {}\n+fn reads_fields() { viewer.fields() }\n";
+        assert_eq!(
+            removed_flags(kept),
+            Vec::<String>::new(),
+            "code changed under a kept flag"
+        );
+        let only_flag = "--- a/a.rs\n+++ b/a.rs\n@@ -3 +2,0 @@\n-// SMELL: this reads the viewer's fields directly.\n";
+        assert_eq!(
+            removed_flags(only_flag),
             vec![
                 "removes the flag `// SMELL: this reads the viewer's fields directly.` at a.rs:3 \
                  while the code it flags stays"
-            ]
+            ],
+            "a flag removed without its code"
         );
         let with_code = "--- a/a.rs\n+++ b/a.rs\n@@ -3,2 +2,0 @@\n-// SMELL: this reads the viewer's fields directly.\n-fn reads_fields() {}\n";
-        assert_eq!(removed_flags(with_code, &old), Vec::<String>::new());
+        assert_eq!(
+            removed_flags(with_code),
+            Vec::<String>::new(),
+            "a flag removed with its code"
+        );
         let reworded = "--- a/a.rs\n+++ b/a.rs\n@@ -6 +6 @@\n-// SAFETY: the index is checked above.\n+// SAFETY: `check` proves the index is in bounds.\n";
-        assert_eq!(removed_flags(reworded, &old), Vec::<String>::new());
-    }
+        assert_eq!(
+            removed_flags(reworded),
+            Vec::<String>::new(),
+            "a reworded flag stays a flag"
+        );
 
-    #[test]
-    fn a_removed_line_that_starts_with_two_dashes_is_content_not_a_file_header() {
         // In SQL, Lua or Haskell a comment starts `--`, so its removal reads `--- ...`.
         let old = |_: &str| Some("-- WARNING: drops the table.\nDROP TABLE x;\n".to_owned());
         let diff =
             "--- a/a.sql\n+++ b/a.sql\n@@ -1 +1 @@\n--- WARNING: drops the table.\n+++ quiet\n";
         let diffs = parse_diff(diff);
-        assert_eq!(diffs.len(), 1, "one file, not one for each such line");
-        assert_eq!(diffs[0].added, vec![(1, "++ quiet".to_owned())]);
+        assert_eq!(
+            diffs.len(),
+            1,
+            "a removed `--` line is content, not a file header"
+        );
+        assert_eq!(
+            diffs[0].added,
+            vec![(1, "++ quiet".to_owned())],
+            "an added `++` line is content"
+        );
         assert_eq!(
             flag_faults(&diffs, &old),
             vec![
                 "removes the flag `-- WARNING: drops the table.` at a.sql:1 while the code it \
                  flags stays"
-            ]
+            ],
+            "a `--` flag removed without its code"
         );
-    }
 
-    #[test]
-    fn a_string_that_says_warning_is_no_flag() {
-        assert_eq!(flag_of("    eprintln!(\"warning: {reason}\");"), None);
-        assert_eq!(flag_of("    # Hazard: deletes the cache"), Some("hazard:"));
+        assert_eq!(
+            flag_of("    eprintln!(\"warning: {reason}\");"),
+            None,
+            "a string is no flag"
+        );
+        assert_eq!(
+            flag_of("    # Hazard: deletes the cache"),
+            Some("hazard:"),
+            "a `#` flag"
+        );
     }
 }

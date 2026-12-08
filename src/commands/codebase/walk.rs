@@ -1,5 +1,6 @@
-//! Walks the working directory the same way for every command that reads it:
-//! dotfiles and gitignored paths are skipped, and entries come sorted by name.
+//! Provides one walk of the working directory for every command that reads it, to
+//! support the same view of a project everywhere so that dotfiles and gitignored
+//! paths are skipped, and entries come sorted by name.
 
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
