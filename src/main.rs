@@ -29,6 +29,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Codebase(codebase::CodebaseOptions),
+    Smells(codebase::SmellsOptions),
     Run(Box<run::RunOptions>),
     Runs(runs::RunsOptions),
     Show(show::ShowOptions),
@@ -62,6 +63,7 @@ fn main() -> ExitCode {
 
     match cli.command {
         Command::Codebase(options) => finish(codebase::run(&here, options)),
+        Command::Smells(options) => finish(codebase::smells(&here, options)),
         Command::Run(options) => finish(run::run(&cwd, *options)),
         Command::Runs(options) => finish(runs::run(&cwd, &options)),
         Command::Show(options) => finish(show::run(&cwd, &options)),

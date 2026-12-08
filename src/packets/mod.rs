@@ -3,7 +3,7 @@
 //! that every orchestrator is held to what the person confirmed.
 
 pub mod coverage;
-mod flags;
+pub mod flags;
 pub mod git;
 pub mod newfiles;
 pub mod runner;

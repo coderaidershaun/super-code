@@ -180,7 +180,7 @@ fn each_lens_resolves_or_labels_inside_its_limits_and_the_branch_is_pushed() {
         "  - Flaw not fixed: F1 blocking lib.sh:2 greet says hello. Reason: the fix was not kept: discarded: after one retry",
     );
     has("  - The ergonomics clean-up's work was not kept: discarded: ");
-    has("  - Label left in the code: lib.sh:");
+    has("  - Label left in the code (`super-code smells` lists them all): lib.sh:");
     has("Applied: 5 commit(s) on your branch ");
 }
 
