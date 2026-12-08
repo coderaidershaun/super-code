@@ -53,7 +53,7 @@ pub fn started_with(files: &[(&str, &str)]) -> (Fake, Vec<(i64, PathBuf)>) {
 }
 
 /// `super-code` as the orchestrator of packet `packet`, run `run`.
-fn as_orchestrator(fake: &Fake, packet: &str, run: i64, args: &[&str]) -> assert_cmd::Command {
+pub fn as_orchestrator(fake: &Fake, packet: &str, run: i64, args: &[&str]) -> assert_cmd::Command {
     let mut command = fake.super_code(args);
     command
         .env(

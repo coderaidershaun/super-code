@@ -84,16 +84,23 @@ pub fn run(cwd: &Path, options: &TreeOptions) -> Result<(), Error> {
         Action::New { label } => {
             let top = git::main_top(&tree).map_err(failed)?;
             let folder = git::trees_root(&top).join(&packet.job);
-            let taken = fs::read_dir(&folder)
-                .map(|entries| {
-                    let prefix = format!("{}-w", packet.id);
-                    entries
-                        .filter_map(Result::ok)
-                        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
-                        .count()
-                })
-                .unwrap_or(0);
-            let name = format!("{}-w{}", packet.id, taken + 1);
+            // Making the folder is what takes the name: two writers asked for
+            // at once each get their own, where a count of the folders there
+            // would give both the same one.
+            fs::create_dir_all(&folder).map_err(|source| Error::Io {
+                path: folder.clone(),
+                source,
+            })?;
+            let mut number = 1;
+            let (name, path) = loop {
+                let name = format!("{}-w{number}", packet.id);
+                let path = folder.join(&name);
+                match fs::create_dir(&path) {
+                    Ok(()) => break (name, path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+                    Err(source) => return Err(Error::Io { path, source }),
+                }
+            };
             let message = format!(
                 "super-code: the start of {name}{}",
                 label
@@ -102,7 +109,6 @@ pub fn run(cwd: &Path, options: &TreeOptions) -> Result<(), Error> {
                     .unwrap_or_default()
             );
             let start = git::snapshot(&tree, &message).map_err(failed)?;
-            let path = folder.join(&name);
             let branch = format!("super-code/{}/{name}", packet.job);
             git::add_worktree(&top, &path, &branch, &start).map_err(failed)?;
             print_to_stdout(&format!("{}\n", path.display()))

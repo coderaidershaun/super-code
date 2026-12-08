@@ -77,6 +77,19 @@ fn marked_files(tree: &Path) -> Vec<String> {
 pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(), Error> {
     let packets = packets_of(place, store)?;
     refuse_while_working(place, store, &packets)?;
+    if store.validated_commit(&place.job)?.is_some() {
+        // The job's branch now holds the validated commit and the clean-up:
+        // the orchestrators' branches merged on top would be work nobody
+        // verified, and the job could then be neither verified nor applied.
+        return Err(job_error(
+            &place.job,
+            &format!(
+                "it is verified and committed already; run `super-code clean {}` to resume its \
+                 clean-up, or `super-code packets apply {}`",
+                place.job, place.job
+            ),
+        ));
+    }
     let (job, top) = started(place, store)?;
     let failed = |error: GitError| worktree_failed(store, &error);
     let merged = git::trees_root(&top).join(&place.job).join("merged");
@@ -221,14 +234,17 @@ pub(super) fn remove(place: &JobPlace, store: &Store) -> Result<(), Error> {
     let (_, top) = started(place, store)?;
     let failed = |error: GitError| worktree_failed(store, &error);
     let folder = git::trees_root(&top).join(&place.job);
+    // Only what git knows as a worktree is removed: any other file in the
+    // folder is not super-code's, and is no fault of the workflow.
+    git::git(&top, &["worktree", "prune"]).map_err(failed)?;
+    let listed = git::git(&top, &["worktree", "list", "--porcelain"]).map_err(failed)?;
     let mut removed = 0;
-    for entry in fs::read_dir(&folder)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
+    for path in listed
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .filter(|path| Path::new(path).starts_with(&folder))
     {
-        let path = entry.path().display().to_string();
-        git::git(&top, &["worktree", "remove", "--force", &path]).map_err(failed)?;
+        git::git(&top, &["worktree", "remove", "--force", path]).map_err(failed)?;
         removed += 1;
     }
     let prefix = format!("refs/heads/super-code/{}/", place.job);
