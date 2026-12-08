@@ -244,27 +244,42 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
                 .is_none(),
         "--fit-prompt none fits nothing"
     );
-    // Freehand gets nothing appended unless the caller asks.
-    let stream = fake.stdout_of(&["run", "--purpose", "freehand", "Add a test."]);
-    assert!(
-        fake.stdin() == "Add a test."
-            && only(&events(&stream), "started")
-                .get("prompt_fit")
-                .is_none(),
-        "freehand gets nothing appended"
+    // A tier runs its model with the skills given, and refuses too many or unknown ones.
+    fake.install_super_skills();
+    fake.write_config(
+        "default",
+        "tier-small: { vendor: claude, model: haiku, effort: low, skills: [code-essentials] }\n",
     );
-    fake.stdout_of(&[
+    let stream = fake.stdout_of(&[
         "run",
-        "--purpose",
-        "freehand",
-        "--fit-prompt",
-        "append",
+        "--tier",
+        "small",
+        "--skills",
+        "code-tdd",
         "Add a test.",
     ]);
+    let started = only(&events(&stream), "started").clone();
     assert_eq!(
-        fake.stdin(),
-        "Add a test.\n\nStop when the tests pass. Report what you ran.",
-        "freehand with --fit-prompt append"
+        (&started["purpose"], &started["model"], &started["skills"]),
+        (
+            &serde_json::json!("tier-small"),
+            &serde_json::json!("haiku"),
+            &serde_json::json!(["code-tdd"])
+        ),
+        "a tier runs its model with the skills given in place of the purpose's"
+    );
+    let too_many = fake.refused(&["run", "--tier", "small", "--skills", "a,b,c,d", "x"], 1);
+    assert!(
+        too_many.contains("--skills names 4 skills; at most 3"),
+        "too many skills: {too_many}"
+    );
+    let unknown = fake.refused(
+        &["run", "--tier", "small", "--skills", "code-magic", "x"],
+        1,
+    );
+    assert!(
+        unknown.contains("does not hold the skill `code-magic`"),
+        "an unknown skill: {unknown}"
     );
 
     // `run --fit-prompt improve` checks, rewrites, then runs the rewritten prompt.

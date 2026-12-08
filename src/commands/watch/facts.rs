@@ -2,7 +2,7 @@
 //! to support a look at one agent so that its tokens and skills show in full.
 
 use super::data::{PacketData, WatchData};
-use super::nav::Node;
+use super::nav::{Kind, Node};
 use super::view::{
     Spent, counted, dash, duration_text, hit_text, model_of, short_count, short_model, spend_text,
     started_text, step_sentence,
@@ -193,10 +193,19 @@ impl WatchData {
             .and_then(|packet| packet.decided.as_ref())
         {
             facts.push(("pattern", decided.reasons.clone()));
-            if let Some(by) = &decided.stepped_up_by {
-                facts.push(("stepped up", format!("from the start, by {by}")));
-            }
-            facts.push(("roles", decided.roles.clone()));
+        }
+        let job = run.job.as_deref().and_then(|job| self.job(job));
+        if let (Kind::CleanUp, Some(job)) = (self.kind(&Node::Run(run.run)), job) {
+            let plan = job
+                .plan
+                .clone()
+                .unwrap_or_else(|| "not recorded yet".to_owned());
+            facts.push(("plan", plan));
+            let outcomes = match job.outcomes.is_empty() {
+                true => "none recorded yet".to_owned(),
+                false => job.outcomes.join(", "),
+            };
+            facts.push(("concerns", outcomes));
         }
         facts.extend([
             ("tokens", tokens_text(&own)),

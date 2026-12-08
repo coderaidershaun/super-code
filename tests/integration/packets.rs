@@ -6,9 +6,7 @@
 
 use std::fs;
 
-use crate::support::job::{
-    CONFIG, VALIDATION, commit_base, edit_table, hash_of, pattern_answers, project, written,
-};
+use crate::support::job::{CONFIG, VALIDATION, commit_base, edit_table, hash_of, project, written};
 use crate::support::{Fake, stderr_of};
 
 /// A validation that breaks every rule of a packet that one file can break.
@@ -162,108 +160,58 @@ fn a_job_is_made_ready_only_when_every_packet_keeps_the_rules_and_its_screen_is_
         "ready names a check of the validation file:\n{faults}"
     );
 
-    // A job that keeps the rules: the screen, its pattern and a hash that holds.
+    // A job that keeps the rules: the screen, the setup and a hash that holds.
     let fake = written(VALIDATION);
-    fake.set(
-        "stdout",
-        &pattern_answers(&["volume", "checkable", "hard_to_judge"]),
-    );
     let screen = fake.stdout_of(&["packets", "ready", "1"]);
     assert!(
-        screen.starts_with("Job 1: 2 orchestrator(s).\no1 \"Hello file\"\n")
-            && screen.contains("   M1 `out.txt` holds the word hello.\n      run: grep -q hello out.txt\n")
-            && screen.contains("   + 1 negotiable (super-code packets show 1 --all)")
-            && screen.contains(
-                "   pattern: harnessed (volume, checkable, not hard)\n   worker: worker = claude/sonnet/medium; \
-                 step-up freehand = claude/opus/high\n"
-            ),
+        screen.starts_with(
+            "Job 1: 2 orchestrator(s).\nOrchestrators: claude/sonnet/high, and the clean-up \
+             claude/sonnet/high, by .super-code/policy.md (sha "
+        ) && screen.contains(
+            "Tiers they start agents on: small claude/haiku/low, standard claude/sonnet/medium, \
+             strong claude/opus/high, frontier claude/fable/high.\no1 \"Hello file\"\n"
+        ) && screen
+            .contains("   M1 `out.txt` holds the word hello.\n      run: grep -q hello out.txt\n")
+            && screen.contains("   + 1 negotiable (super-code packets show 1 --all)"),
         "the screen of a ready job:\n{screen}"
-    );
-    let (args, stdin) = fake.call(1);
-    assert!(
-        args.contains(&"--json-schema".to_owned())
-            && stdin.contains("- volume: Is the work many small jobs that are alike?")
-            && stdin.contains("<checks>\nversion: 1"),
-        "system-1 is asked the table's questions about the checks:\n{stdin}"
     );
     assert_eq!(
         fs::read_to_string(fake.project_file(".super-code/jobs/1/o1/fitted.md")).expect("fitted"),
         "Write out.txt with the word hello.\n",
         "the job is fitted to its orchestrator"
     );
+    let calls = fake.calls();
     let again = fake.stdout_of(&["packets", "ready", "1"]);
     assert_eq!(
         (fake.calls(), &again),
-        (2, &screen),
+        (calls, &screen),
         "an unchanged packet is not asked again"
     );
 
-    // New models give a new screen and hash, without asking system-1 again.
+    // New models, or an edited policy, give a new screen and hash, without asking again.
     fake.write_config(
         "default",
         &CONFIG.replace(
-            "worker: { vendor: claude, model: sonnet",
-            "worker: { vendor: claude, model: haiku",
+            "tier-strong: { vendor: claude, model: opus",
+            "tier-strong: { vendor: claude, model: sonnet",
         ),
     );
     let after = fake.stdout_of(&["packets", "ready", "1"]);
+    fs::write(
+        fake.project_file(".super-code/policy.md"),
+        "Use one agent.\n",
+    )
+    .expect("policy");
+    let edited = fake.stdout_of(&["packets", "ready", "1"]);
     assert!(
-        after.contains("worker: worker = claude/haiku/medium;"),
+        after.contains("strong claude/sonnet/high"),
         "the new model is shown:\n{after}"
     );
-    assert_ne!(
-        hash_of(&screen),
-        hash_of(&after),
-        "new models give a new hash"
-    );
-    assert_eq!(
-        fake.calls(),
-        2,
-        "system-1 is not asked again for new models"
-    );
-
-    // A hard job starts on the step-up and says so.
-    let fake = written(VALIDATION);
-    fake.set("stdout", &pattern_answers(&["hard", "checkable"]));
-    let screen = fake.stdout_of(&["packets", "ready", "1"]);
     assert!(
-        screen.contains(
-            "   pattern: freehand (no reason to change)\n   worker: freehand-hard = claude/fable/high\n   \
-             stepped up from the start: hard\n"
-        ),
-        "a hard job:\n{screen}"
+        hash_of(&screen) != hash_of(&after) && hash_of(&after) != hash_of(&edited),
+        "new models and a new policy give a new hash"
     );
-
-    // An addition whose answers hold adds its roles.
-    for (yes, role) in [
-        (
-            &["hard_to_judge", "irreversible"][..],
-            "+ challenger (hard_to_judge, irreversible)\n   worker: freehand-hard = claude/fable/high; \
-             challenger: challenger = claude/fable/high\n",
-        ),
-        (
-            &["hard_to_judge"][..],
-            "; critic: critic = claude/opus/high\n",
-        ),
-    ] {
-        let fake = written(VALIDATION);
-        fake.set("stdout", &pattern_answers(yes));
-        let screen = fake.stdout_of(&["packets", "ready", "1"]);
-        assert!(
-            screen.contains(role),
-            "the answers {yes:?} add `{role}`:\n{screen}"
-        );
-    }
-
-    // No answer from system-1 halts.
-    let fake = written(VALIDATION);
-    fake.set("stdout", "");
-    fake.set("exit", "1");
-    let halted = fake.refused(&["packets", "ready", "1"], 3);
-    assert!(
-        halted.contains("\nsuper-code HALT: pattern-decision-failed: o1: no decision: "),
-        "no answer from system-1: {halted}"
-    );
+    assert_eq!(fake.calls(), calls, "system-1 is not asked again");
 }
 
 /// The project made ready in a repository with one commit, and the screen's hash.
@@ -346,13 +294,13 @@ fn a_build_starts_only_on_the_files_and_models_shown_and_a_person_confirms_only_
     fake.write_config(
         "default",
         &CONFIG.replace(
-            "freehand: { vendor: claude, model: opus",
-            "freehand: { vendor: claude, model: sonnet",
+            "tier-strong: { vendor: claude, model: opus",
+            "tier-strong: { vendor: claude, model: sonnet",
         ),
     );
     let models = fake.refused(&["packets", "start", "1"], 1);
     assert!(
-        models.contains("models of o1, o2 changed since"),
+        models.contains("the models or the policy changed since `packets ready` showed them"),
         "start after the models changed: {models}"
     );
 
@@ -423,8 +371,9 @@ fn a_build_starts_only_on_the_files_and_models_shown_and_a_person_confirms_only_
     );
     let prompt = fs::read_to_string(folder.join("o1/prompt.md")).expect("prompt");
     assert!(
-        prompt.contains("/my trees/1/o1' --label \"<few words>\""),
-        "the path with a space is quoted for the shell:\n{prompt}"
+        prompt.contains("- Your worktree: ")
+            && prompt.contains("/my trees/1/o1. All work happens in it."),
+        "the worktree in the folder named:\n{prompt}"
     );
     fake.wait_for_runs_to_end();
 }

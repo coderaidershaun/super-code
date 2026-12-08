@@ -85,17 +85,13 @@ pub fn is_tally(run: &RunRecord) -> bool {
     run.tokens_from.as_deref() == Some("turns")
 }
 
-/// The pattern `packets ready` decided for a packet, as the view words it.
+/// The pattern a packet's orchestrator recorded, as the view words it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decided {
     /// `fan-out+critic`, short enough for a row.
     pub tag: String,
-    /// `fan-out (decomposable, not sequential) + critic (hard_to_judge)`.
+    /// `fan-out+critic: <the orchestrator's reason>`.
     pub reasons: String,
-    /// Each role with its vendor, model and effort.
-    pub roles: String,
-    /// The facts that started every role on its step-up, if any did.
-    pub stepped_up_by: Option<String>,
 }
 
 /// One orchestrator's packet of a job.
@@ -128,6 +124,10 @@ pub struct JobData {
     /// Why the request stopped, when it did.
     pub stop_reason: Option<String>,
     pub packets: Vec<PacketData>,
+    /// The clean-up orchestrator's plan, and each concern's outcome as
+    /// `prune done`, once recorded.
+    pub plan: Option<String>,
+    pub outcomes: Vec<String>,
 }
 
 /// Everything the view shows, read at one moment.
@@ -182,6 +182,8 @@ impl WatchData {
                     base: None,
                     stop_reason: None,
                     packets: Vec::new(),
+                    plan: None,
+                    outcomes: Vec::new(),
                 });
             }
         }
@@ -203,6 +205,18 @@ impl WatchData {
                 .into_iter()
                 .map(|packet| packet_data(store, packet))
                 .collect::<Result<Vec<_>, Error>>()?;
+            let steps = store.clean_steps(&job.id)?;
+            let plan = steps
+                .iter()
+                .find(|step| step.step == "plan")
+                .map(|step| step.detail.split_whitespace().collect::<Vec<_>>().join(" "));
+            let outcomes = steps
+                .iter()
+                .filter_map(|step| {
+                    let title = step.step.strip_prefix("concern:")?;
+                    Some(format!("{title} {}", step.status))
+                })
+                .collect();
             jobs.push(JobData {
                 request: first_line_of(&Path::new(&job.dir).join("prompt.md")),
                 id: job.id,
@@ -211,6 +225,8 @@ impl WatchData {
                 base: job.base,
                 stop_reason: job.stop_reason.as_deref().map(stop_text),
                 packets,
+                plan,
+                outcomes,
             });
         }
         let halts = store
@@ -300,13 +316,11 @@ fn packet_data(store: &Store, packet: crate::store::PacketRecord) -> Result<Pack
     let pattern = packet
         .decision
         .as_ref()
-        .and_then(|decision| decision["choice"]["pattern"].as_str().map(str::to_owned));
+        .and_then(|decision| decision["pattern"]["pattern"].as_str().map(str::to_owned));
     let decided = packet.decision.as_ref().and_then(|decision| {
         Some(Decided {
             tag: orchestration::pattern_tag(decision)?,
             reasons: orchestration::pattern_reasons(decision)?,
-            roles: orchestration::roles_text(decision)?,
-            stepped_up_by: orchestration::stepped_up_by(decision),
         })
     });
     Ok(PacketData {

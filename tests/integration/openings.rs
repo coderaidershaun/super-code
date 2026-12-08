@@ -1,19 +1,23 @@
 //! Provides the test of the rule for the comment that opens each code file of a job —
-//! the commenting pass is told the form, and its gate holds every such file to at most
-//! two lines, a shebang, a generated file and a non-code file allowed — to support a
-//! clean-up whose result reads well so that no code file is left without its purpose.
+//! `clean keep` holds every code file a change touches to at most two lines, a shebang,
+//! a generated file and a non-code file allowed — to support a clean-up whose result
+//! reads well so that no code file is left without its purpose.
 
 use std::fs;
 
 use crate::support::Fake;
 use crate::support::job::{VALIDATION, finish, git, started};
 
-/// The small pass changes nothing; told what is missing, it writes the comments.
+/// The orchestrator keeps a change to lib.sh and long.ts without the comments, then
+/// with them, writing what `clean keep` said to `$LOG`.
 const ACT: &str = r#"prompt=$(cat)
 case "$prompt" in
-  *"super-code checked your work"*)
-    printf '# Used for greeting by printing hello.\n' | cat - lib.sh > lib.tmp; mv lib.tmp lib.sh
-    printf '// Used for one constant.\nexport const a = 1;\n' > long.ts ;;
+  *"You are the clean-up orchestrator of job"*)
+    echo 'greet() { echo hi; }' > lib.sh; printf '// one\n// two\n// three\nexport const a = 2;\n' > long.ts
+    super-code clean keep --concern commenting --message "Say hi." >> "$LOG" 2>&1
+    printf '# Used for greeting by printing hi.\ngreet() { echo hi; }\n' > lib.sh
+    printf '// Used for one constant.\nexport const a = 2;\n' > long.ts
+    super-code clean keep --concern commenting --message "Say hi." >> "$LOG" 2>&1 ;;
 esac
 "#;
 
@@ -44,36 +48,33 @@ fn merged() -> Fake {
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");
     fake.stdout_of(&["packets", "merge", "1"]);
-    fake.set("act", ACT);
+    let log = fake.path("keeps.log");
+    fake.set(
+        "act",
+        &ACT.replace("\"$LOG\"", &format!("'{}'", log.display())),
+    );
     fake
 }
 
 #[test]
-fn every_code_file_of_the_job_must_open_with_a_short_comment_after_the_commenting_pass() {
+fn every_code_file_a_kept_change_touches_must_open_with_a_short_comment() {
     let fake = merged();
 
     let report = fake.stdout_of(&["packets", "verify", "1"]);
 
-    let clean = fake.project_file(".super-code/jobs/1/clean");
-    let first = fs::read_to_string(clean.join("small.md")).expect("the pass's prompt");
-    let retry = fs::read_to_string(clean.join("small-retry.md")).expect("the retry's prompt");
+    let kept = fs::read_to_string(fake.path("keeps.log")).expect("the keeps' output");
     assert!(
-        first.contains("along the lines of: used for what, by doing what, so that what outcome"),
-        "the pass is told the form: {first}"
-    );
-    assert!(
-        retry.contains(
+        kept.contains(
             "these code files do not open with a comment of at most 2 lines that says what the \
-             file is for: lib.sh (no opening comment), long.ts (an opening comment of 3 lines)\n"
+             file is for: lib.sh (no opening comment), long.ts (an opening comment of 3 lines)"
         ),
-        "the retry names each file that breaks the rule: {retry}"
+        "{kept}"
     );
+    assert!(kept.contains("\nkept "), "{kept}");
     assert!(
-        report.contains("after one retry, committed "),
-        "the retry's work is committed: {report}"
+        report.contains("keep-2 (commenting): committed "),
+        "{report}"
     );
-    assert!(
-        git(&fake, &["show", "super-code/1/merged:lib.sh"]).starts_with("# Used for greeting"),
-        "the comment reaches the result"
-    );
+    assert!(!report.contains("Opening comment missing"), "{report}");
+    assert!(git(&fake, &["show", "super-code/1/merged:lib.sh"]).starts_with("# Used for greeting"));
 }

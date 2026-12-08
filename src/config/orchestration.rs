@@ -1,32 +1,53 @@
-//! Provides the table of `.super-code/config-orchestration.yaml`, which turns yes/no
-//! facts about a job into a pattern and the purposes of its roles, to support the
-//! choice of pattern and models so that a file, not a model's whim, decides them.
+//! Provides the table of `.super-code/config-orchestration.yaml`, the limits every job
+//! runs within, to support a pipeline held by program so that rounds, skills, approval,
+//! the clean-up and the commit are a file's to set and no agent's to negotiate.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 pub use super::switches::{Apply, Confirm};
 use super::{ConfigError, FOLDER, ensure_folder, file_name};
 
 /// The name of the table among the configs; no purpose config may take it.
 pub const NAME: &str = "orchestration";
-/// The pattern when no rule matches.
-pub const FREEHAND: &str = "freehand";
+/// The most skills one agent may be given when the table does not say.
+pub const SKILLS_MAX: usize = 3;
+/// The keys of tables written before the policy chose the pattern and the
+/// clean-up was given concerns; they are read and ignored, so an old table
+/// does not break a job.
+pub const LEGACY_KEYS: [&str; 11] = [
+    "questions",
+    "patterns",
+    "adds",
+    "step_up",
+    "roles",
+    "clean.small_below",
+    "clean.small",
+    "clean.lenses",
+    "clean.audit",
+    "clean.lens_timeout_s",
+    "clean.tests.breaks_max",
+];
 pub(super) const DEFAULT_TEXT: &str = include_str!("orchestration.yaml");
 
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Table {
-    pub questions: BTreeMap<String, String>,
+    #[serde(default, rename = "questions")]
+    legacy_questions: Option<serde_yaml_ng::Value>,
+    #[serde(default, rename = "patterns")]
+    legacy_patterns: Option<serde_yaml_ng::Value>,
+    #[serde(default, rename = "adds")]
+    legacy_adds: Option<serde_yaml_ng::Value>,
+    #[serde(default, rename = "step_up")]
+    legacy_step_up: Option<serde_yaml_ng::Value>,
+    #[serde(default, rename = "roles")]
+    legacy_roles: Option<serde_yaml_ng::Value>,
+    /// The most skills one agent may be given; left out, [`SKILLS_MAX`].
     #[serde(default)]
-    pub patterns: Vec<PatternRule>,
-    #[serde(default)]
-    pub adds: Vec<AddRule>,
-    pub step_up: StepUp,
-    pub roles: BTreeMap<String, BTreeMap<String, Role>>,
+    pub skills_max: Option<usize>,
     #[serde(rename = "loop")]
     pub rounds: Rounds,
     /// Left out by tables written before the clean-up existed; those get the
@@ -50,31 +71,56 @@ pub struct NewFilesRule {
     pub never: Vec<String>,
 }
 
-/// The names of the lenses super-code has a prompt for.
-pub const LENSES: [&str; 5] = ["prune", "ergonomics", "architecture", "tests", "commenting"];
-
-/// The clean-up after the validated commit.
+/// The clean-up after the validated commit, as the table writes it. A key
+/// left out takes the built-in table's value; the keys of the clean-up of
+/// lenses are read and ignored.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Clean {
-    pub small_below: u64,
-    pub small: String,
-    pub lenses: Vec<Lens>,
-    pub audit: Option<Audit>,
-    pub lens_timeout_s: u64,
-    /// Left out by tables written before the tests lens existed; those get
-    /// the built-in table's.
+    pub concerns: Option<Vec<Concern>>,
+    /// How long the clean-up orchestrator may take, in minutes.
+    pub minutes: Option<u64>,
+    /// The most agents it may start.
+    pub max_runs: Option<usize>,
     pub tests: Option<TestsRule>,
+    #[serde(default, rename = "small_below")]
+    legacy_small_below: Option<serde_yaml_ng::Value>,
+    #[serde(default, rename = "small")]
+    legacy_small: Option<serde_yaml_ng::Value>,
+    #[serde(default, rename = "lenses")]
+    legacy_lenses: Option<serde_yaml_ng::Value>,
+    #[serde(default, rename = "audit")]
+    legacy_audit: Option<serde_yaml_ng::Value>,
+    #[serde(default, rename = "lens_timeout_s")]
+    legacy_lens_timeout_s: Option<serde_yaml_ng::Value>,
 }
 
-/// How the tests lens is held to the coverage it found.
+/// One thing the clean-up must see to: a goal, not a method.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Concern {
+    pub title: String,
+    pub description: String,
+}
+
+/// The clean-up a job runs: the table's, each key it leaves out from the
+/// built-in table.
+#[derive(Debug, Clone)]
+pub struct Cleanup {
+    pub concerns: Vec<Concern>,
+    pub minutes: u64,
+    pub max_runs: usize,
+    pub coverage: Vec<CoverageRule>,
+}
+
+/// How a change that removes tests is held to the coverage it found.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct TestsRule {
     /// The first rule whose file is in the project measures its coverage.
     pub coverage: Vec<CoverageRule>,
-    /// The most breaks super-code runs after the lens, one suite run each.
-    pub breaks_max: usize,
+    #[serde(default, rename = "breaks_max")]
+    legacy_breaks_max: Option<serde_yaml_ng::Value>,
 }
 
 /// A coverage command, for a project that holds the file `when`. It writes
@@ -84,47 +130,6 @@ pub struct TestsRule {
 pub struct CoverageRule {
     pub when: String,
     pub run: String,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct Lens {
-    pub lens: String,
-    pub purpose: String,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct Audit {
-    pub purpose: String,
-    pub fix: String,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct PatternRule {
-    pub pattern: String,
-    pub when: Vec<String>,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct AddRule {
-    pub add: String,
-    pub when: Vec<String>,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct StepUp {
-    pub when_any: Vec<String>,
-}
-
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Role {
-    pub purpose: String,
-    pub step_up: Option<String>,
 }
 
 /// What a blocked must stops.
@@ -144,29 +149,6 @@ pub struct Rounds {
     pub block_after: u32,
     pub max_rounds: u32,
     pub on_block: OnBlock,
-}
-
-/// One role of a decision: the purpose it starts on, and its step-up.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-pub struct ChosenRole {
-    /// The pattern or addition the role belongs to.
-    pub of: String,
-    pub role: String,
-    pub purpose: String,
-    pub step_up: Option<String>,
-}
-
-/// The table's answer for one set of facts.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-pub struct Choice {
-    pub pattern: String,
-    /// The conditions of the rule that chose the pattern; none for freehand.
-    pub because: Vec<String>,
-    /// Each addition with the conditions that applied it.
-    pub adds: Vec<(String, Vec<String>)>,
-    /// The facts that started every role on its step-up purpose.
-    pub stepped_up_by: Vec<String>,
-    pub roles: Vec<ChosenRole>,
 }
 
 /// The patterns of new files never committed in the project at `project`:
@@ -201,17 +183,6 @@ pub fn write_default(project: &Path) -> Result<bool, ConfigError> {
     Ok(true)
 }
 
-fn holds(condition: &str, answers: &BTreeMap<String, bool>) -> bool {
-    match condition.strip_prefix("not ") {
-        Some(fact) => answers.get(fact.trim()) == Some(&false),
-        None => answers.get(condition) == Some(&true),
-    }
-}
-
-fn all_hold(when: &[String], answers: &BTreeMap<String, bool>) -> bool {
-    when.iter().all(|condition| holds(condition, answers))
-}
-
 impl Table {
     /// Reads the project's table, without checking its purposes.
     ///
@@ -237,47 +208,43 @@ impl Table {
         })
     }
 
-    /// Every fault of the table: a condition that names no question, a
-    /// pattern or addition with no roles, a purpose that `is_purpose` refuses,
-    /// and counts that cannot work.
+    /// The keys of an older table that are read and ignored.
     #[must_use]
-    pub fn faults(&self, is_purpose: &dyn Fn(&str) -> bool) -> Vec<String> {
+    pub fn ignored_keys(&self) -> Vec<&'static str> {
+        let clean = self.clean.as_ref();
+        let tests = clean.and_then(|clean| clean.tests.as_ref());
+        let present = [
+            self.legacy_questions.is_some(),
+            self.legacy_patterns.is_some(),
+            self.legacy_adds.is_some(),
+            self.legacy_step_up.is_some(),
+            self.legacy_roles.is_some(),
+            clean.is_some_and(|clean| clean.legacy_small_below.is_some()),
+            clean.is_some_and(|clean| clean.legacy_small.is_some()),
+            clean.is_some_and(|clean| clean.legacy_lenses.is_some()),
+            clean.is_some_and(|clean| clean.legacy_audit.is_some()),
+            clean.is_some_and(|clean| clean.legacy_lens_timeout_s.is_some()),
+            tests.is_some_and(|tests| tests.legacy_breaks_max.is_some()),
+        ];
+        LEGACY_KEYS
+            .into_iter()
+            .zip(present)
+            .filter_map(|(key, present)| present.then_some(key))
+            .collect()
+    }
+
+    /// The most skills one agent may be given.
+    #[must_use]
+    pub fn skills_max(&self) -> usize {
+        self.skills_max.unwrap_or(SKILLS_MAX)
+    }
+
+    /// Every fault of the table: limits that cannot work, and concerns that
+    /// cannot be named on a command line.
+    #[must_use]
+    pub fn faults(&self) -> Vec<String> {
         let mut faults = Vec::new();
-        let conditions = self
-            .patterns
-            .iter()
-            .flat_map(|rule| &rule.when)
-            .chain(self.adds.iter().flat_map(|rule| &rule.when))
-            .chain(&self.step_up.when_any);
-        for condition in conditions {
-            let fact = condition.strip_prefix("not ").unwrap_or(condition).trim();
-            if !self.questions.contains_key(fact) {
-                faults.push(format!("`{condition}` names no question"));
-            }
-        }
-        let named = self
-            .patterns
-            .iter()
-            .map(|rule| &rule.pattern)
-            .chain(self.adds.iter().map(|rule| &rule.add));
-        for name in named.chain(std::iter::once(&FREEHAND.to_owned())) {
-            if self.roles.get(name).is_none_or(BTreeMap::is_empty) {
-                faults.push(format!("`{name}` has no roles"));
-            }
-        }
-        for (of, roles) in &self.roles {
-            for (role, chosen) in roles {
-                let purposes = std::iter::once(&chosen.purpose).chain(&chosen.step_up);
-                for purpose in purposes {
-                    if !is_purpose(purpose) {
-                        faults.push(format!(
-                            "{of}.{role} names `{purpose}`, which no config holds"
-                        ));
-                    }
-                }
-            }
-        }
-        faults.extend(self.clean_faults(is_purpose));
+        faults.extend(self.clean_faults());
         let rounds = self.rounds;
         let ordered = 0 < rounds.step_up_after
             && rounds.step_up_after < rounds.block_after
@@ -288,28 +255,25 @@ impl Table {
         faults
     }
 
-    /// The clean-up of this table, or of the built-in one when it has none.
-    ///
-    /// # Errors
-    /// [`ConfigError::Parse`] of the built-in table, which a test rules out.
-    pub fn clean(&self) -> Result<Clean, ConfigError> {
-        let built_in = || {
-            Table::built_in()?.clean.ok_or_else(|| ConfigError::Parse {
-                path: PathBuf::from(file_name(NAME)),
-                source: serde::de::Error::custom("the built-in table has no clean-up"),
-            })
-        };
-        match &self.clean {
-            Some(clean) if clean.tests.is_some() => Ok(clean.clone()),
-            Some(clean) => Ok(Clean {
-                tests: built_in()?.tests,
-                ..clean.clone()
-            }),
-            None => built_in(),
+    /// The clean-up of this table, each key it leaves out from the built-in one.
+    #[must_use]
+    pub fn clean(&self) -> Cleanup {
+        let built_in = Table::built_in().ok().and_then(|table| table.clean);
+        let layers: Vec<&Clean> = self.clean.iter().chain(built_in.iter()).collect();
+        Cleanup {
+            concerns: layers
+                .iter()
+                .find_map(|clean| clean.concerns.clone())
+                .unwrap_or_default(),
+            minutes: layers.iter().find_map(|clean| clean.minutes).unwrap_or(60),
+            max_runs: layers.iter().find_map(|clean| clean.max_runs).unwrap_or(12),
+            coverage: layers
+                .iter()
+                .find_map(|clean| clean.tests.as_ref().map(|tests| tests.coverage.clone()))
+                .unwrap_or_default(),
         }
     }
 
-    /// The faults of the clean-up this table runs, its own or the built-in one.
     /// The patterns of new files never committed, of this table or the built-in one.
     #[must_use]
     pub fn never(&self) -> Vec<String> {
@@ -323,95 +287,30 @@ impl Table {
         }
     }
 
-    fn clean_faults(&self, is_purpose: &dyn Fn(&str) -> bool) -> Vec<String> {
-        let clean = match self.clean() {
-            Ok(clean) => clean,
-            Err(error) => return vec![error.to_string()],
-        };
-        let clean = &clean;
+    fn clean_faults(&self) -> Vec<String> {
+        let clean = self.clean();
         let mut faults = Vec::new();
-        let mut named = vec![("clean.small", &clean.small)];
-        for lens in &clean.lenses {
-            if !LENSES.contains(&lens.lens.as_str()) {
+        if clean.concerns.is_empty() {
+            faults.push("clean.concerns names no concern".to_owned());
+        }
+        for (at, concern) in clean.concerns.iter().enumerate() {
+            if !super::is_purpose_name(&concern.title) {
                 faults.push(format!(
-                    "clean.lenses names `{}`; a lens is one of {}",
-                    lens.lens,
-                    LENSES.join(", ")
+                    "clean.concerns has the title `{}`; a title is lowercase words joined by \
+                     hyphens, such as dead-code",
+                    concern.title
                 ));
             }
-            if clean
-                .lenses
+            if clean.concerns[..at]
                 .iter()
-                .filter(|other| other.lens == lens.lens)
-                .count()
-                > 1
+                .any(|other| other.title == concern.title)
             {
-                faults.push(format!("clean.lenses names `{}` twice", lens.lens));
-            }
-            named.push(("clean.lenses", &lens.purpose));
-        }
-        if let Some(audit) = &clean.audit {
-            named.push(("clean.audit", &audit.purpose));
-            named.push(("clean.audit.fix", &audit.fix));
-        }
-        for (place, purpose) in named {
-            if !is_purpose(purpose) {
-                faults.push(format!("{place} names `{purpose}`, which no config holds"));
+                faults.push(format!("clean.concerns names `{}` twice", concern.title));
             }
         }
-        if clean.lens_timeout_s == 0 {
-            faults.push("clean.lens_timeout_s must be more than 0".to_owned());
+        if clean.minutes == 0 || clean.max_runs == 0 {
+            faults.push("clean.minutes and clean.max_runs must be more than 0".to_owned());
         }
-        faults.dedup();
         faults
-    }
-
-    /// The pattern, additions and roles that `answers` lead to.
-    #[must_use]
-    pub fn choose(&self, answers: &BTreeMap<String, bool>) -> Choice {
-        let matched = self
-            .patterns
-            .iter()
-            .find(|rule| all_hold(&rule.when, answers));
-        let (pattern, because) = match matched {
-            Some(rule) => (rule.pattern.clone(), rule.when.clone()),
-            None => (FREEHAND.to_owned(), Vec::new()),
-        };
-        let adds: Vec<(String, Vec<String>)> = self
-            .adds
-            .iter()
-            .filter(|rule| all_hold(&rule.when, answers))
-            .map(|rule| (rule.add.clone(), rule.when.clone()))
-            .collect();
-        let stepped_up_by: Vec<String> = self
-            .step_up
-            .when_any
-            .iter()
-            .filter(|condition| holds(condition, answers))
-            .cloned()
-            .collect();
-        let groups = std::iter::once(&pattern).chain(adds.iter().map(|(add, _)| add));
-        let mut roles = Vec::new();
-        for of in groups {
-            for (role, chosen) in self.roles.get(of).into_iter().flatten() {
-                let (purpose, step_up) = match (&chosen.step_up, stepped_up_by.is_empty()) {
-                    (Some(higher), false) => (higher.clone(), None),
-                    _ => (chosen.purpose.clone(), chosen.step_up.clone()),
-                };
-                roles.push(ChosenRole {
-                    of: of.clone(),
-                    role: role.clone(),
-                    purpose,
-                    step_up,
-                });
-            }
-        }
-        Choice {
-            pattern,
-            because,
-            adds,
-            stepped_up_by,
-            roles,
-        }
     }
 }

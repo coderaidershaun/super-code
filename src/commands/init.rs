@@ -8,15 +8,16 @@ use std::process::Stdio;
 
 use super::stdout::{print_line_to_stdout, print_to_stdout};
 use super::{config, install};
-use crate::config::{Configs, DEFAULT_NAME, is_default_text, orchestration, prompt};
+use crate::config::{Configs, DEFAULT_NAME, is_default_text, orchestration, policy, prompt};
 use crate::error::Error;
 use crate::packets::git::git_in;
 
 /// Make this project ready: write the configs and the `/super-code` command, then check them.
 #[derive(clap::Args)]
 #[command(after_help = "\
-In this order: writes the default config, the prompt notes and the orchestration table in
-.super-code/, leaving a file that is there as it is; writes the /super-code command for each
+In this order: writes the default config, the prompt notes, the orchestration table and the
+policy in .super-code/, leaving a file that is there as it is (the policy is replaced with
+--force); writes the /super-code command for each
 vendor's interactive session (--vendor, --force); then checks every config as
 `super-code config check` does: its keys, purposes, vendors, efforts and skill names.
 
@@ -47,6 +48,12 @@ pub fn run(cwd: &Path, options: &InitOptions) -> Result<(), Error> {
         let outcome = if wrote { "wrote" } else { "unchanged" };
         print_line_to_stdout(&format!("{outcome} {}", path.display()))?;
     }
+    let policy = policy::write_default(cwd, options.install.force)?;
+    print_line_to_stdout(&format!(
+        "{} {}",
+        policy.as_str(),
+        policy::path(cwd).display()
+    ))?;
 
     let installed = install::run(cwd, &options.install);
     super::codebase::agents_md::write(cwd)?;

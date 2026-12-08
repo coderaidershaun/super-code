@@ -1,7 +1,7 @@
 //! Provides line coverage read from the report of a coverage tool — LCOV, or a Go cover
-//! profile — and carried across a change by its diff, to support a tests lens that may
-//! remove tests only while every line they ran is still run so that a program, not the
-//! lens, says whether coverage held.
+//! profile — and carried across a change by its diff, to support a clean-up that may
+//! remove tests only while every line they ran is still run so that a program, not an
+//! agent, says whether coverage held.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -155,24 +155,12 @@ pub fn lost(before: &Coverage, after: &Coverage, diff: &str) -> Vec<String> {
     lost
 }
 
-/// The lines of `diff` that the change wrote, by file and new line number.
-#[must_use]
-pub fn written(diff: &str) -> BTreeMap<String, BTreeSet<usize>> {
-    parse_diff(diff)
-        .into_iter()
-        .map(|file| {
-            let lines = file.added.iter().map(|(number, _)| *number).collect();
-            (file.path, lines)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Kept as a unit test: the carry of lines across a diff decides whether a
-    /// lens is discarded, and no outer test can reach its offsets cheaply: insertions, removals
+    /// change is discarded, and no outer test can reach its offsets cheaply: insertions, removals
     /// and a rewrite in one file, and a file the change deleted.
     #[test]
     fn covered_lines_are_carried_across_a_diff_and_only_a_line_still_there_is_lost() {
@@ -193,7 +181,6 @@ mod tests {
             &paths,
         );
         assert_eq!(lost(&before, &after, diff), vec!["src/a.js:10"]);
-        assert_eq!(written(diff)["src/a.js"], BTreeSet::from([2, 4, 5]));
         let go = Coverage::parse(
             "mode: set\nexample.com/m/sum/sum.go:3.20,5.2 2 1\nexample.com/m/sum/sum.go:7.1,7.9 1 0\n",
             &Paths {

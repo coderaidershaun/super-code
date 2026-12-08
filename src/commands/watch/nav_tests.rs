@@ -53,6 +53,8 @@ pub(super) fn run(id: i64, purpose: &str, parent: Option<i64>, job: Option<&str>
 
 pub(super) fn job(id: &str) -> JobData {
     JobData {
+        plan: None,
+        outcomes: Vec::new(),
         id: id.to_owned(),
         status: Some("running".to_owned()),
         request: Some("Add a --json flag to show.".to_owned()),
@@ -74,19 +76,19 @@ fn counted(mut run: RunRecord, output: i64, from: &str, status: &str) -> RunReco
 }
 
 /// Job 1: a request check, an orchestrator that started a worker, which
-/// started a helper, and a lens. Run 7 started on its own, outside any job.
+/// started a helper, and a clean-up. Run 7 started on its own, outside any job.
 pub(super) fn sample() -> WatchData {
     let mut worker = run(4, "freehand", Some(3), Some("1"));
     worker.skills = ["code-essentials", "code-tdd", "code-philosophy"]
         .map(str::to_owned)
         .to_vec();
     worker.skills_read = vec!["code-tdd/SKILL.md".to_owned()];
-    let mut lens = run(6, "code-clean-prune", None, Some("1"));
-    lens.skills = vec!["code-smells".to_owned()];
-    lens.skills_read = vec!["code-smells/SKILL.md".to_owned()];
+    let mut clean = run(6, "code-clean-orchestration", None, Some("1"));
+    clean.skills = vec!["code-smells".to_owned()];
+    clean.skills_read = vec!["code-smells/SKILL.md".to_owned()];
     let runs = vec![
         run(7, "freehand", None, None),
-        lens,
+        clean,
         counted(
             run(5, "freehand", Some(4), Some("1")),
             500,
@@ -156,7 +158,7 @@ fn the_tree_hangs_names_and_counts_each_run_and_the_keys_move_through_it() {
             Kind::Orchestrator,
             Kind::Worker,
             Kind::Helper,
-            Kind::Lens,
+            Kind::CleanUp,
             Kind::Agent
         ],
         "the kind of each run"
@@ -193,7 +195,7 @@ fn the_tree_hangs_names_and_counts_each_run_and_the_keys_move_through_it() {
     // Tokens: a job adds up what is below it and marks a tally; no count is a dash.
     let row = data.row_text(&Node::Job("1".into())).expect("a job row");
     let worker = data.row_text(&Node::Run(4)).expect("a worker row");
-    let lens: RowText = data.row_text(&Node::Run(6)).expect("a lens row");
+    let clean: RowText = data.row_text(&Node::Run(6)).expect("a clean-up row");
     assert_eq!(
         row.tokens, "≈2.7k",
         "10 + 500 + 1000 and 10 + 200 + 1000, one a tally"
@@ -216,7 +218,11 @@ fn the_tree_hangs_names_and_counts_each_run_and_the_keys_move_through_it() {
         "the model as reported, shortened"
     );
     assert_eq!(
-        (lens.tokens.as_str(), lens.spend.as_str(), lens.hit.as_str()),
+        (
+            clean.tokens.as_str(),
+            clean.spend.as_str(),
+            clean.hit.as_str()
+        ),
         ("-", "-", "-"),
         "a run with no count says so with a dash"
     );

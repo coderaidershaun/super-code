@@ -1,5 +1,5 @@
-//! Provides the contract of the orchestration table and the prompt notes as files a
-//! person edits — a table that names what does not exist, and notes merged layer by
+//! Provides the contract of the orchestration table, the policy and the prompt notes as
+//! files a person edits — a faulty concern or command named, and notes merged layer by
 //! layer — to support files read strictly so that a fault is named before a job or a
 //! run is built on it.
 
@@ -52,38 +52,32 @@ fn fitted(fake: &Fake, vendor: &str, model: &str, effort: &str) -> (String, Stri
 
 #[test]
 fn the_table_and_the_prompt_notes_are_read_as_their_formats_say() {
-    // A table that names a missing purpose, an unknown question or an unknown lens.
+    // A table with a faulty concern, and a policy that names no command.
     let fake = Fake::without_vendor();
     fake.install_super_skills();
     fake.write_config(
         "default",
-        "freehand: { vendor: claude, model: opus, effort: high }\n",
+        "code-lens: { vendor: claude, model: opus, effort: high }\n",
     );
-    let errors = fake.refused(&["config", "check"], 1);
-    assert!(
-        errors.contains("the orchestration table")
-            && errors.contains(
-                "invalid config-orchestration.yaml: challenger.challenger names `challenger`, which no config holds;"
-            ),
-        "a table that names a purpose no config holds: {errors}"
-    );
-    let table = fs::read_to_string(fake.config_path("orchestration")).expect("the written table");
     fake.write_config(
         "orchestration",
-        &table
-            .replace(
-                "when: [volume, checkable, not hard]",
-                "when: [volume, checkable, not shiny]",
-            )
-            .replace("lens: prune,", "lens: polish,"),
+        "loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }\n\
+         clean: { concerns: [{ title: Dead Code, description: Remove it. }, { title: x, description: y }, { title: x, description: y }] }\n",
     );
+    fs::write(
+        fake.work().join(".super-code/policy.md"),
+        "Start agents with `super-code run`, and judge with `super-code judge`.\n",
+    )
+    .expect("a policy");
     let errors = fake.refused(&["config", "check"], 1);
     assert!(
-        errors.contains("`not shiny` names no question")
-            && errors.contains(
-                "clean.lenses names `polish`; a lens is one of prune, ergonomics, architecture, tests, commenting"
-            ),
-        "a table that names an unknown question and lens: {errors}"
+        errors.contains(
+            "invalid config-orchestration.yaml: clean.concerns has the title `Dead Code`; a \
+             title is lowercase words joined by hyphens"
+        ) && errors.contains("clean.concerns names `x` twice")
+            && errors
+                .contains("invalid policy.md: it names `super-code judge`, which is no command"),
+        "a faulty concern and policy: {errors}"
     );
 
     // The notes of a vendor, model and effort are their layers merged in order.

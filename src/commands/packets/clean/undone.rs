@@ -1,21 +1,16 @@
 //! Provides the section of a job's final message that lists everything not done, to
-//! support a pipeline that asks the person nothing so that each flaw left, each check
-//! not met and each step that did not happen is still seen, first, at the end.
+//! support a pipeline that asks the person nothing so that each concern not done, each
+//! check not met and each step that did not happen is still seen, first, at the end.
 
 use std::path::Path;
 
 use super::super::packets_of;
 use super::Cleanup;
-use super::audit;
-use super::lens::record_path;
-use super::record::read_record;
+use crate::commands::codebase::opening_fault;
 use crate::error::Error;
 use crate::packets::git;
 use crate::packets::{VALIDATION_FILE, read_validation};
-use crate::store::Store;
-
-/// Steps whose work was not kept.
-const NOT_KEPT: [&str; 3] = ["discarded", "labelled", "failed"];
+use crate::store::{CleanStep, Store};
 
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default().trim()
@@ -56,41 +51,53 @@ fn negotiables(cleanup: &Cleanup<'_>) -> Result<Vec<String>, Error> {
     Ok(items)
 }
 
-/// Each finding of the audit that is not fixed, with the fixer's reason or
-/// why no fix was kept.
-fn findings(cleanup: &Cleanup<'_>, steps: &[crate::store::CleanStep]) -> Vec<String> {
-    let findings = audit::listed(cleanup);
-    if findings.is_empty() {
-        return Vec::new();
-    }
-    let fix = steps.iter().find(|step| step.step == "audit-fix");
-    let record = read_record(&record_path(cleanup, "audit-fix"));
-    let resolved: Vec<String> = record
-        .resolved
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
-        .collect();
+/// Each concern with no outcome or not done, then each change discarded for
+/// a concern that did not end done.
+fn concerns(cleanup: &Cleanup<'_>, steps: &[CleanStep]) -> Vec<String> {
+    let outcome = |title: &str| {
+        steps
+            .iter()
+            .find(|step| step.step == format!("concern:{title}"))
+    };
     let mut items = Vec::new();
-    for (at, finding) in findings.iter().enumerate() {
-        let id = format!("F{}", at + 1);
-        let reason = match fix {
-            None => "no fix ran".to_owned(),
-            Some(step) if NOT_KEPT.contains(&step.status.as_str()) => {
-                format!("the fix was not kept: {}", first_line(&step.detail))
-            }
-            Some(_) => match record.left.iter().find(|(left, _)| *left == id) {
-                Some((_, reason)) => format!("left by the fixer: {reason}"),
-                None if resolved.contains(&id) => continue,
-                None => "the fixer neither fixed it nor said why".to_owned(),
-            },
-        };
-        items.push(format!(
-            "Flaw not fixed: {id} {}. Reason: {reason}",
-            finding.trim_end_matches('.')
-        ));
+    for concern in &cleanup.settings.concerns {
+        let title = &concern.title;
+        match outcome(title) {
+            None => items.push(format!(
+                "Concern not done: {title}. Reason: no outcome recorded"
+            )),
+            Some(step) if step.status == "not-done" => items.push(format!(
+                "Concern not done: {title}. Reason: {}",
+                first_line(&step.detail)
+            )),
+            Some(_) => {}
+        }
+    }
+    for step in steps {
+        let concern = step.purpose.as_deref().unwrap_or_default();
+        let ended_done = outcome(concern).is_some_and(|ended| ended.status == "done");
+        if step.step.starts_with("keep-") && step.status == "discarded" && !ended_done {
+            items.push(format!(
+                "Change not kept ({concern}): {}",
+                first_line(&step.detail)
+            ));
+        }
     }
     items
+}
+
+/// Each code file of the job that does not open with a short comment saying
+/// what it is for, on the job's branch at the end.
+fn openings(cleanup: &Cleanup<'_>) -> Vec<String> {
+    cleanup
+        .change
+        .files
+        .iter()
+        .filter_map(|file| {
+            opening_fault(&cleanup.tree.join(file))
+                .map(|fault| format!("Opening comment missing: {file} ({fault})"))
+        })
+        .collect()
 }
 
 /// Each `SMELL:` label the job's result adds, as `file:line text`.
@@ -123,35 +130,6 @@ fn labels(cleanup: &Cleanup<'_>) -> Vec<String> {
     labels
 }
 
-/// What the tests lens's kept work left undone, from its report lines: each
-/// test it left though it should go, coverage it could not measure, and
-/// breaks past the cap.
-fn tests_left(detail: &str) -> Vec<String> {
-    let said = [
-        (
-            "left, though it should go (its word): ",
-            "The tests lens left a test that should go (its word): ",
-        ),
-        (
-            "coverage not measured: ",
-            "The tests lens's coverage was not measured: ",
-        ),
-        (
-            "breaks not run, past clean.tests.breaks_max: ",
-            "Breaks of the tests lens not run, past clean.tests.breaks_max: ",
-        ),
-    ];
-    detail
-        .lines()
-        .map(str::trim_start)
-        .filter_map(|line| {
-            said.iter().find_map(|(found, item)| {
-                line.strip_prefix(found).map(|rest| format!("{item}{rest}"))
-            })
-        })
-        .collect()
-}
-
 /// The section, ending in a blank line: a count and one line per thing not
 /// done, or one line that says nothing was left.
 ///
@@ -161,33 +139,24 @@ pub(super) fn section(cleanup: &Cleanup<'_>) -> Result<String, Error> {
     let steps = cleanup.store.clean_steps(&cleanup.place.job)?;
     let mut items = negotiables(cleanup)?;
     for step in &steps {
-        let not_kept = NOT_KEPT.contains(&step.status.as_str());
         match step.step.as_str() {
-            "audit" if step.status == "failed" => {
-                items.push(format!(
-                    "The audit did not finish: {}",
-                    first_line(&step.detail)
-                ));
-            }
-            "audit" | "audit-fix" => {}
-            "push" if step.status == "not_pushed" => {
-                items.push(first_line(&step.detail).to_owned())
-            }
-            "apply" if step.status != "applied" => items.push(first_line(&step.detail).to_owned()),
-            "push" | "apply" => {}
-            "tests" if !not_kept => items.extend(tests_left(&step.detail)),
-            lens if not_kept => items.push(format!(
-                "The {lens} clean-up's work was not kept: {}",
+            "orchestrate" if step.status != "ended" => items.push(format!(
+                "The clean-up orchestrator did not finish: {}",
                 first_line(&step.detail)
             )),
+            "push" if step.status == "not_pushed" => {
+                items.push(first_line(&step.detail).to_owned());
+            }
+            "apply" if step.status != "applied" => items.push(first_line(&step.detail).to_owned()),
             _ => {}
         }
     }
-    items.extend(findings(cleanup, &steps));
+    items.extend(concerns(cleanup, &steps));
+    items.extend(openings(cleanup));
     items.extend(labels(cleanup));
     if items.is_empty() {
         return Ok(
-            "Not done: nothing. Every check is met, every flaw found was fixed, and every step finished.\n\n"
+            "Not done: nothing. Every check is met, every concern is done, and every step finished.\n\n"
                 .to_owned(),
         );
     }

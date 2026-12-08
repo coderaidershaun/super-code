@@ -25,7 +25,7 @@ fn reading_error(yaml: &str) -> String {
     error
 }
 
-/// An orchestration table whose every role is code-lens.
+/// An orchestration table written before the policy and the concerns.
 const ONE_ROLE_TABLE: &str = "\
 questions: { hard: Is it hard? }
 step_up: { when_any: [hard] }
@@ -90,29 +90,22 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     assert_eq!(
         purposes,
         [
-            "purpose=challenger",
-            "purpose=code-clean-architecture",
-            "purpose=code-clean-audit",
-            "purpose=code-clean-commenting",
-            "purpose=code-clean-ergonomics",
-            "purpose=code-clean-prune",
-            "purpose=code-clean-small",
-            "purpose=code-clean-tests",
+            "purpose=code-clean-orchestration",
             "purpose=code-lead",
             "purpose=code-orchestration",
-            "purpose=critic",
-            "purpose=freehand",
-            "purpose=freehand-hard",
             "purpose=prompt-improve",
             "purpose=system-1",
-            "purpose=worker",
+            "purpose=tier-frontier",
+            "purpose=tier-small",
+            "purpose=tier-standard",
+            "purpose=tier-strong",
         ],
         "the purposes of the default config"
     );
     assert!(
         listed.contains(
-            "config=default purpose=code-clean-prune vendor=claude model=opus effort=medium \
-             skills=code-smells\n"
+            "config=default purpose=tier-strong vendor=claude model=opus effort=medium \
+             skills=-\n"
         ),
         "a listed purpose:\n{listed}"
     );
@@ -229,7 +222,7 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     fake.write_config("orchestration", ONE_ROLE_TABLE);
     assert_eq!(
         fake.stdout_of(&["config", "check"]),
-        "ok config-orchestration.yaml\nok config-cheap.yaml purposes=1\nok config-default.yaml purposes=1\n",
+        "ok config-orchestration.yaml\nok policy.md\nok config-cheap.yaml purposes=1\nok config-default.yaml purposes=1\n",
         "config check of valid files"
     );
     fake.write_config(
@@ -248,7 +241,7 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "ok config-orchestration.yaml\nok config-default.yaml purposes=1\n",
+        "ok config-orchestration.yaml\nok policy.md\nok config-default.yaml purposes=1\n",
         "config check names only the valid files on stdout"
     );
     let errors = stderr_of(&output);
@@ -257,6 +250,11 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
             "invalid config-cheap.yaml: super-skills does not hold the skill `code-magic`"
         ) && errors.contains("invalid config-wrong.yaml: ")
             && errors.contains("missing field `effort`")
+            && errors.contains(
+                "note: config-orchestration.yaml still has questions, step_up, roles, \
+                 clean.small_below, clean.small, clean.lenses, clean.lens_timeout_s, which \
+                 policy.md and clean.concerns now decide; they are ignored\n"
+            )
             && errors.ends_with("error: 2 config file(s) are invalid\n"),
         "config check names each invalid file: {errors}"
     );

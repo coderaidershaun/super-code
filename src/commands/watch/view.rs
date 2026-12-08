@@ -201,7 +201,6 @@ pub fn step_word(run: &RunRecord) -> Option<&'static str> {
         step::FIT_JOB => Some("fit job"),
         step::FIT_PROMPT => Some("fit prompt"),
         step::COUNT_ORCHESTRATORS => Some("sizing"),
-        step::CHOOSE_PATTERN => Some("choosing"),
         step::ASK => Some("question"),
         _ => None,
     }
@@ -226,7 +225,6 @@ pub fn step_sentence(run: &RunRecord) -> Option<String> {
         ),
         step::FIT_PROMPT => format!("Fitting a prompt given to super-code. {}", fit("the prompt", "its agent")),
         step::COUNT_ORCHESTRATORS => "Sizing the work, after the brief: reads the brief and names one orchestrator per feature; packets new makes a packet for each.".to_owned(),
-        step::CHOOSE_PATTERN => "Choosing the pattern, at packets ready: answers yes/no questions about one orchestrator's job; the table turns them into its pattern and models, shown on the screen.".to_owned(),
         step::ASK => "An agent's own question, through super-code decision; super-code only held the answer to its schema.".to_owned(),
         _ => return None,
     };

@@ -80,10 +80,12 @@ pub(super) fn plan(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Pl
 }
 
 fn from_config(cwd: &Path, options: &RunOptions) -> Result<Plan, Error> {
+    let tier = options.tier.as_deref().map(crate::config::tier_purpose);
     let purpose = options
         .purpose
         .as_deref()
-        .expect("clap requires --purpose unless --resume is given");
+        .or(tier.as_deref())
+        .expect("clap requires --purpose or --tier unless --resume is given");
     let configs = configs_of(cwd)?;
     let config = options.config.as_deref().unwrap_or(DEFAULT_NAME);
     let resolved = configs.resolve(config, purpose)?;
@@ -104,7 +106,7 @@ fn from_config(cwd: &Path, options: &RunOptions) -> Result<Plan, Error> {
         model: chosen.model,
         effort: chosen.effort,
         overridden,
-        skills: agent.skills,
+        skills: options.skills.clone().unwrap_or(agent.skills),
         skills_version: None,
         // The agent works where the command was started, not at the project's top.
         cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(".")))?,

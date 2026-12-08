@@ -276,7 +276,8 @@ fn rounds_count_only_changed_work_step_up_at_two_block_at_four_and_stop_the_requ
     );
     assert!(
         rounds[2].contains(
-            "Step up: M1 failed 2 rounds in a row. Start the next attempt with purpose freehand-hard.\n"
+            "Step up: M1 failed 2 rounds in a row. Start the next attempt one tier higher, or at a \
+             higher effort, as the policy says.\n"
         ),
         "round 2 steps up: {}",
         rounds[2]

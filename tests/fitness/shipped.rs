@@ -1,6 +1,6 @@
 //! Provides the rules the shipped configs keep with each other and with the README —
-//! the repository's own default config is the one `super-code` writes, every purpose
-//! the orchestration table names is in it, every text the prompt notes append exists,
+//! the repository's own default config and policy are the ones `super-code` writes, the
+//! policy names only real commands, every text the prompt notes append exists,
 //! and the README lists the same purposes — to support configs edited in one place so
 //! that a purpose or text that drifts out of step fails here, not in a person's job.
 
@@ -62,19 +62,44 @@ fn the_shipped_configs_agree_with_each_other_with_the_repository_and_with_the_re
         ".super-code/config-default.yaml differs from src/config/default.yaml; copy it over"
     );
 
-    // Every purpose the orchestration table names is in the default config.
+    // The policy names only commands that exist, keeps to its budget, and the
+    // repository's own copy is the one super-code writes.
     let purposes = default_purposes();
-    let mut named = BTreeSet::new();
-    values_of(
-        &yaml("src/config/orchestration.yaml"),
-        &["purpose", "step_up", "small", "fix"],
-        &mut named,
+    let help = std::process::Command::new(env!("CARGO_BIN_EXE_super-code"))
+        .arg("--help")
+        .output()
+        .expect("super-code --help");
+    let help = String::from_utf8_lossy(&help.stdout).into_owned();
+    let mut commands: Vec<&str> = help
+        .split("Commands:")
+        .nth(1)
+        .expect("the help lists commands")
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.trim().is_empty())
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| *name != "help")
+        .collect();
+    commands.sort_unstable();
+    let mut named = super_code::config::policy::COMMANDS.to_vec();
+    named.sort_unstable();
+    assert_eq!(
+        named, commands,
+        "policy::COMMANDS and the commands of super-code"
     );
-    assert!(named.len() >= 12, "the table names its purposes: {named:?}");
-    let missing: Vec<&String> = named.difference(&purposes).collect();
+    let policy = super_code::config::policy::built_in();
+    assert_eq!(
+        super_code::config::policy::faults(policy),
+        Vec::<String>::new(),
+        "the built-in policy names only commands that exist"
+    );
     assert!(
-        missing.is_empty(),
-        "the table names purposes the default config lacks: {missing:?}"
+        policy.split_whitespace().count() < 1_420,
+        "the built-in policy keeps to its budget"
+    );
+    assert!(
+        read(".super-code/policy.md") == read("src/config/policy.md"),
+        ".super-code/policy.md differs from src/config/policy.md; copy it over"
     );
 
     // Every text the prompt notes append is under `texts`.

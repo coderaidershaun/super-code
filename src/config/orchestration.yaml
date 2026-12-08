@@ -1,44 +1,13 @@
-# Which pattern each orchestrator's job gets, from yes/no facts about the job.
-# `super-code packets ready` asks system-1 each question below about the job and its
-# checks, then applies the rules in order. Every vendor, model and effort still comes from
-# a purpose of the purpose configs, so `--config <name>` changes the models of every pattern.
-# Seeded from the "Task shape" questions of the agent-orchestration skill.
+# The limits every job runs within. super-code holds these by program; no agent can
+# change them. How an orchestrator picks its pattern, agents, models and skills is in
+# policy.md beside this file.
 
-questions:
-  decomposable: Can the work be divided into parts that each finish without the output of the other parts?
-  sequential: Does each step of the work need the result of the step before it?
-  checkable: Can a program, such as tests or a command, judge whether the result is right?
-  irreversible: Can a mistake do damage that reverting the code does not undo, such as lost data, money, or a message sent?
-  hard_to_judge: Could the author of the work miss its own error, as in design, security or subtle logic?
-  too_big: Is the work too large for one agent to hold in its context with room to spare?
-  volume: Is the work many small jobs that are alike?
-  hard: Does the work need the strongest judgement, such as architecture, a large migration or refactor, or subtle logic?
-
-# The first pattern whose `when` holds wins; no match is freehand. Every item of `when`
-# must hold; `not x` holds when x is false.
-patterns:
-  - { pattern: harnessed, when: [volume, checkable, not hard] }
-  - { pattern: fan-out, when: [decomposable, not sequential] }
-
-# Every addition whose `when` holds is applied.
-adds:
-  - { add: challenger, when: [hard_to_judge, irreversible] }
-  - { add: critic, when: [hard_to_judge, not checkable, not irreversible] }
-
-# When any of these holds, each role starts on its step-up purpose.
-step_up: { when_any: [hard, too_big, irreversible] }
-
-# The purposes of each pattern's and each addition's roles.
-roles:
-  freehand: { worker: { purpose: freehand, step_up: freehand-hard } }
-  harnessed: { worker: { purpose: worker, step_up: freehand } }
-  fan-out: { worker: { purpose: worker, step_up: freehand } }
-  critic: { critic: { purpose: critic } }
-  challenger: { challenger: { purpose: challenger } }
+# The most skills one agent may be given: each skill costs tokens in every turn.
+skills_max: 3
 
 # The rounds of an orchestrator's loop. A round is a `check run` or `check done` with a
 # failure, on a tree that changed since the last round.
-# step_up_after: failed rounds in a row of one must before super-code says to step up.
+# step_up_after: failed rounds in a row of one must before super-code says to step up a tier.
 # block_after: failed rounds in a row of one must before super-code blocks it.
 # max_rounds: rounds with any failed must before super-code blocks the most failed one.
 # on_block: request, a blocked must stops every orchestrator of the request; or packet,
@@ -60,46 +29,62 @@ confirm: none
 # none: the result stays on the job's branch, super-code/<N>/merged.
 apply: commit
 
-# The clean-up of a job, which super-code runs after the validated commit. Each lens is one
-# freehand agent of its purpose, run in this order on the job's branch. A lens may change
-# only the files the job changed, and its work is kept only when every must still passes.
-# Drop or reorder lenses here. The lens names are fixed: prune, ergonomics, architecture
-# (it answers whether the change calls for a new structure of the repository, and on yes
-# makes it), tests (it leaves the fewest tests that still catch what the job's tests caught,
-# after architecture so that tests follow the final structure), and commenting, last of the
-# writers so that comments match the final code.
-# small_below: a change of fewer changed lines (added plus removed) gets one run of the
-#   `small` purpose instead of the lenses and the audit.
-# audit: one read-only review of the whole result; each blocking finding goes to one fix
-#   run of the `fix` purpose. Leave it out for no audit.
-# lens_timeout_s: how long one run of a lens may take.
-# tests: how the tests lens is held. coverage: the first rule whose `when` file is in the
-#   project gives the command that runs the whole suite and writes line coverage, as LCOV or
-#   a Go cover profile, to $SUPER_CODE_COVERAGE. It runs before and after the lens; a line a
-#   test ran before and no longer runs discards the lens's work. With no rule, or a command
-#   that fails before the lens, coverage is not measured and the report says so.
-#   breaks_max: the most breaks the lens names that super-code runs, one suite run each.
+# The clean-up of a job, after the validated commit. super-code starts one clean-up
+# orchestrator on the job's branch with these concerns and policy.md. It plans which concerns
+# apply, in what order, and which agents do them; it keeps each change only through
+# `super-code clean keep`, which runs every must and the limits below, and it ends each
+# concern with an outcome: done, nothing to do, or not done with a reason. A concern with no
+# outcome is reported as not done.
+# concerns: goals, not methods. Add, drop or reword them; a title is lowercase words joined
+#   by hyphens.
+# minutes: how long the clean-up orchestrator may take. max_runs: the most agents it may start.
+# tests: a change that removes tests is kept only when no line a test ran before is run by no
+#   test after. coverage: the first rule whose `when` file is in the project gives the command
+#   that runs the whole suite and writes line coverage, as LCOV or a Go cover profile, to
+#   $SUPER_CODE_COVERAGE. With no rule, a change that removes tests is not kept.
 clean:
-  small_below: 50
-  small: code-clean-small
-  lenses:
-    - { lens: prune, purpose: code-clean-prune }
-    - { lens: ergonomics, purpose: code-clean-ergonomics }
-    - { lens: architecture, purpose: code-clean-architecture }
-    - { lens: tests, purpose: code-clean-tests }
-    - { lens: commenting, purpose: code-clean-commenting }
-  audit: { purpose: code-clean-audit, fix: freehand }
-  lens_timeout_s: 1800
+  concerns:
+    - title: prune
+      description: Remove what the job's change left unneeded, such as dead code, unused
+        parameters, old paths and duplicates. Behaviour stays the same; the musts prove it.
+    - title: ergonomics
+      description: Names, signatures and the shape of the changed code read plainly and
+        follow the code's own philosophy. A reader new to the code understands each function
+        from its name and signature.
+    - title: architecture
+      description: Decide whether the changed code calls for a different structure, and
+        resolve it. Make the change when it is worth its size, else leave the code and say
+        why; a move may update callers outside the job's diff, kept as a recorded exception.
+    - title: tests
+      description: As few tests as possible, with coverage as high as possible. Integration,
+        contract and fitness tests through the public surface; a unit test only for dense logic
+        that no broader test reaches. Merge or remove the rest, and lose no line of coverage.
+    - title: commenting
+      description: Comments match the final code and say why, not what. Every code file of the
+        job opens with a comment of at most two lines that says what the file is for.
+    - title: smells
+      description: Find smells and rot in the changed code and fix them. Label a smell with
+        `SMELL:` and its reason only when it cannot be fixed within the limits.
+    - title: review
+      description: A last independent review of the whole result, by an agent in a fresh
+        context that made none of it. Fix what it shows is wrong, and give a reason for each
+        finding left.
+  minutes: 60
+  max_runs: 12
   tests:
     coverage:
       - { when: package.json, run: 'node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination="$SUPER_CODE_COVERAGE"' }
       - { when: Cargo.toml, run: 'cargo llvm-cov --lcov --output-path "$SUPER_CODE_COVERAGE"' }
       - { when: go.mod, run: 'go test ./... -coverprofile="$SUPER_CODE_COVERAGE"' }
       - { when: pyproject.toml, run: 'python3 -m coverage run -m pytest -q && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
-    breaks_max: 12
+      - { when: setup.py, run: 'python3 -m coverage run -m pytest -q && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
+      - { when: setup.cfg, run: 'python3 -m coverage run -m pytest -q && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
+      - { when: pytest.ini, run: 'python3 -m coverage run -m pytest -q && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
+      - { when: requirements.txt, run: 'python3 -m coverage run -m pytest -q && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
+      - { when: tests/__init__.py, run: 'python3 -m coverage run -m unittest discover -s tests -t . && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
 
 # New files that work leaves in a worktree. One that git does not ignore is committed, by
-# the merge of the orchestrators' work and by the architecture lens, unless it matches one
+# the merge of the orchestrators' work and by `super-code clean keep`, unless it matches one
 # of these: a pattern ending in / names a folder anywhere in the path, any other a file
 # name; * stands for any run of characters. Every new file committed or left out is listed.
 new_files:

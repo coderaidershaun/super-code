@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::super::orchestration::{checked_table, role_lines, stale};
+use super::super::orchestration::checked_table;
 use super::super::run::ORCHESTRATION;
 use super::super::stdout::print_to_stdout;
-use super::screen::job_hash;
+use super::screen::{job_hash, recorded_setup, setup_lines};
 use super::{JobPlace, job_error, packets_of};
 use crate::config::orchestration::Confirm;
+use crate::config::policy;
 use crate::error::Error;
 use crate::halt;
 use crate::packets::{BRIEF_FILE, FITTED_FILE, VALIDATION_FILE, file_hash, git};
@@ -38,54 +39,49 @@ const START_LIMIT: Duration = Duration::from_secs(120);
 const NO_WRITING: &str =
     " You do not write the work yourself; a small fix also goes to a worker, by resuming its run.";
 
-/// The fixed text every orchestrator gets after its fitted job (design 9.2).
-fn fixed_text(packet: &PacketRecord, brief: &Path, tree: &Path) -> String {
-    let tree_text = tree.display().to_string();
-    let roles = packet
-        .decision
-        .as_ref()
-        .map(|decision| role_lines(decision, &tree_text))
-        .unwrap_or_default()
-        .join("\n");
+/// The fixed text every orchestrator gets after its fitted job (design 9.2):
+/// the limits super-code holds, then the policy, which says how to orchestrate.
+fn fixed_text(packet: &PacketRecord, brief: &Path, tree: &Path, policy: &str) -> String {
     format!(
         "\
 ## How this job runs
 
-You are the orchestrator of this job. Workers do the work. You start them, read their work, and judge it against the validation file.{NO_WRITING}
+You are the orchestrator of this job. Agents do the work. You start them, read their work, and judge it against the validation file.{NO_WRITING}
 
 Files:
 - Validation: {packet}/{VALIDATION_FILE}. Do not change it.
 - The whole request, for context only: {brief}.
-- Your worktree: {tree_text}. All work happens in it.
-
-{roles}
+- Your worktree: {tree}. All work happens in it.
 
 Rules:
-- [ ] Start every agent with `super-code run`, with a purpose from `super-code config list`. Do not use the sub-agent tool of your own harness.
-- [ ] Give each parallel writer its own worktree: `super-code tree new`, then `super-code tree merge <path>`.
-- [ ] Read the diff of each worker, not only its summary.
+- [ ] Start every agent with `super-code run`, as the policy below says. Do not use the sub-agent tool of your own harness.
+- [ ] Record your pattern once, before the first agent: `super-code check pattern <pattern> --reason \"<why>\"`.
 
 Loop:
-1. Start the worker.
-2. When it ends, run `super-code check run`. Super-code runs every check that has a command.
+1. Start the agents.
+2. When they end, run `super-code check run`. Super-code runs every check that has a command.
 3. For each check without a command, read the work. IF it passes, THEN run `super-code check pass <ID> --evidence \"<path:line, or command and output>\"`.
-4. IF a must fails, THEN give the failure to the worker: `super-code run --resume <run> \"<failure>\"`. Go to step 2.
+4. IF a must fails, THEN give the failure back, as the policy says. Go to step 2.
 5. IF a negotiable cannot pass, THEN run `super-code check fail <ID> --reason \"<why>\"`. Continue.
 6. Run `super-code check done`. IF it lists open checks, THEN go to step 2.
 Do this loop UNTIL `super-code check done` accepts the job, OR a must is blocked.
 
 Stops:
 - IF you know that a must cannot pass, THEN run `super-code check block <ID> --reason \"<why>\"`, and stop. This stops the whole request.
-- IF super-code tells you to step up, THEN start the next attempt with the step-up purpose.
 - IF super-code says that a must is blocked, THEN stop.
 - IF super-code prints a line that starts with `super-code HALT:`, THEN stop at once, and end with that line.
 
 Each `check` command prints a meter: the time, runs, tokens and cost of this job so far.
 
-When `super-code check done` accepts the job, end with a short report: the pattern and workers you used and why, what changed, and the reason for each negotiable that was not met.
-",
+When `super-code check done` accepts the job, end with the report the policy asks for, what changed, and the reason for each negotiable that was not met.
+
+# The policy
+
+{policy}",
         packet = packet.dir,
         brief = brief.display(),
+        tree = tree.display(),
+        policy = policy.trim_end(),
     )
 }
 
@@ -136,20 +132,19 @@ fn refuse_unless_startable(
             return Err(halt::raise(store, "validation-changed", &message));
         }
     }
-    if job_hash(packets) != confirmed {
+    if job_hash(place, packets) != confirmed {
         return Err(job_error(
             &place.job,
             &format!("its files changed since `packets ready` showed them; {again}"),
         ));
     }
-    let stale = stale(&place.project, config, packets)?;
-    if !stale.is_empty() {
+    let setup = setup_lines(&place.project, config)?.join("\n") + "\n";
+    if setup != recorded_setup(place) {
         return Err(job_error(
             &place.job,
             &format!(
-                "the job, checks, table or models of {} changed since `packets ready` showed \
-                 them, or it named another config; {again}",
-                stale.join(", ")
+                "the models or the policy changed since `packets ready` showed them, or this \
+                 start names another config; {again}"
             ),
         ));
     }
@@ -171,6 +166,7 @@ fn refuse_unless_startable(
 pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
     let packets = packets_of(place, store)?;
     refuse_unless_startable(place, store, &packets, config)?;
+    let policy = policy::text(&place.project);
     // Its .gitignore keeps the job folders and the store out of the base.
     let folder = place.project.join(crate::config::FOLDER);
     crate::config::ensure_folder(&folder).map_err(|source| Error::Io {
@@ -201,7 +197,7 @@ pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         }
     };
     store.set_job(&place.job, JobField::Status, &"running")?;
-    let started = start_each(place, store, &packets, config, &top, &base);
+    let started = start_each(place, store, &packets, (config, &policy), &top, &base);
     if started.is_err() {
         // The job can be started again once the cause is gone: the packets
         // that did start are left out of that start.
@@ -216,7 +212,7 @@ fn start_each(
     place: &JobPlace,
     store: &Store,
     packets: &[PacketRecord],
-    config: &str,
+    (config, policy): (&str, &str),
     top: &Path,
     base: &str,
 ) -> Result<String, Error> {
@@ -245,7 +241,7 @@ fn start_each(
             true => worktree,
             false => worktree.join(&inside),
         };
-        let run = start_one(place, store, packet, &tree, config, base)?;
+        let run = start_one(place, store, packet, &tree, (config, policy), base)?;
         let tree_text = tree.display().to_string();
         store.set_packet(&packet.job, &packet.id, PacketField::Tree, &tree_text)?;
         store.set_packet(&packet.job, &packet.id, PacketField::RunId, &run)?;
@@ -263,7 +259,7 @@ fn start_one(
     store: &Store,
     packet: &PacketRecord,
     tree: &Path,
-    config: &str,
+    (config, policy): (&str, &str),
     base: &str,
 ) -> Result<i64, Error> {
     let dir = PathBuf::from(&packet.dir);
@@ -276,7 +272,7 @@ fn start_one(
     let prompt = format!(
         "{}\n\n{}",
         fitted.trim_end(),
-        fixed_text(packet, &brief, tree)
+        fixed_text(packet, &brief, tree, policy)
     );
     let prompt_path = dir.join(PROMPT_FILE);
     fs::write(&prompt_path, prompt).map_err(io(&prompt_path))?;

@@ -7,15 +7,14 @@ use std::path::{Path, PathBuf};
 
 use super::super::merge::project_in;
 use super::super::start::START_BRANCH_FILE;
-use super::Cleanup;
-use super::record::Done;
-use super::runs::{Turn, run_agent_in};
+use super::runs::run_agent_in;
+use super::{Cleanup, Done};
 use crate::error::Error;
 use crate::packets::git::{self, GitError};
 
 /// The purpose of the agent that resolves a conflict between the job's
 /// commits and what the person's branch gained since the job started.
-const RESOLVER: &str = "freehand";
+const RESOLVER: &str = "tier-strong";
 
 /// Why the result was not brought over, for the final message.
 struct NotApplied(String);
@@ -268,8 +267,9 @@ fn resolve(
         cleanup,
         scratch,
         "apply-resolve",
-        Turn::New(RESOLVER),
+        RESOLVER,
         &prompt,
+        cleanup.settings.minutes * 60,
     )?;
     if !ran.completed {
         return Ok(Err(NotApplied(format!(
