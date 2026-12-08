@@ -338,6 +338,7 @@ fn with_pattern() -> WatchData {
         }),
         run: Some(3),
         musts: Some((0, 2)),
+        checks: Vec::new(),
         round: 0,
     }];
     WatchData::new(runs, vec![job], Vec::new(), String::new())
