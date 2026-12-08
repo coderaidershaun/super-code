@@ -1,4 +1,6 @@
-//! What language a source file is written in.
+//! Provides the language a source file is written in, to support the codebase
+//! map so that `--only` keeps a language's files and each opening comment is read
+//! by that language's rules.
 
 use std::path::Path;
 

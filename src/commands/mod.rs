@@ -1,4 +1,6 @@
-//! One module per `super-code` command, plus the helpers they share.
+//! Provides one module per `super-code` command, plus the helpers they share, to
+//! support a command line where each command is found by its name so that a
+//! change to one command stays in its own module.
 
 pub mod check;
 pub mod codebase;

@@ -1,5 +1,6 @@
-//! `super-code codebase`: reads the source files of the working directory, so
-//! an agent finds its way around a repo in one call.
+//! Provides `super-code codebase`, which reads the source files of the working
+//! directory, to support an agent new to a repository so that it finds its way
+//! around in one call.
 
 mod language;
 mod module_comment;

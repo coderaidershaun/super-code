@@ -1,5 +1,6 @@
-//! Reads the comment that opens a source file and says what the file is for.
-//! `super-code codebase --with-context` prints its first sentence beside the file.
+//! Provides the reading of the comment that opens a source file and says what the
+//! file is for, to support `super-code codebase --with-context` so that it prints
+//! the first sentence beside the file.
 
 /// How one family of languages writes the comment that opens a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
