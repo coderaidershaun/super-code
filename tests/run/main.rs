@@ -18,6 +18,7 @@ mod process;
 mod purpose;
 mod record;
 mod refuse;
+mod restart;
 mod stream;
 mod support;
 mod translate;

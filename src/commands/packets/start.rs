@@ -153,28 +153,66 @@ pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(),
     let worktree_failed =
         |error: git::GitError| halt::raise(store, "worktree-failed", &error.to_string());
     let top = git::top(&place.project).map_err(worktree_failed)?;
-    let message = format!("super-code: the base of job {}", place.job);
-    let base = git::snapshot(&top, &message).map_err(worktree_failed)?;
-    let base_ref = format!("refs/super-code/{}/base", place.job);
-    git::git(&top, &["update-ref", &base_ref, &base]).map_err(worktree_failed)?;
-    store.set_job(&place.job, JobField::Base, &base)?;
+    // An earlier start that failed half way made the base already; the
+    // orchestrators it did start work from it, so the others must too.
+    let earlier = store.job(&place.job)?.and_then(|job| job.base);
+    let base = match earlier {
+        Some(base) => base,
+        None => {
+            let message = format!("super-code: the base of job {}", place.job);
+            let base = git::snapshot(&top, &message).map_err(worktree_failed)?;
+            let base_ref = format!("refs/super-code/{}/base", place.job);
+            git::git(&top, &["update-ref", &base_ref, &base]).map_err(worktree_failed)?;
+            store.set_job(&place.job, JobField::Base, &base)?;
+            base
+        }
+    };
     store.set_job(&place.job, JobField::Status, &"running")?;
+    let started = start_each(place, store, &packets, config, &top, &base);
+    if started.is_err() {
+        // The job can be started again once the cause is gone: the packets
+        // that did start are left out of that start.
+        store.set_job(&place.job, JobField::Status, &"confirmed")?;
+    }
+    print_to_stdout(&started?)
+}
+
+/// Starts the orchestrator of each packet not yet started, in its own
+/// worktree, and returns one JSON line for each packet.
+fn start_each(
+    place: &JobPlace,
+    store: &Store,
+    packets: &[PacketRecord],
+    config: &str,
+    top: &Path,
+    base: &str,
+) -> Result<String, Error> {
+    let worktree_failed =
+        |error: git::GitError| halt::raise(store, "worktree-failed", &error.to_string());
     let inside = place
         .project
-        .strip_prefix(&top)
+        .strip_prefix(top)
         .unwrap_or(Path::new(""))
         .to_path_buf();
     let mut lines = String::new();
-    for packet in &packets {
-        let worktree = git::trees_root(&top).join(&place.job).join(&packet.id);
+    for packet in packets {
+        if let (Some(run), Some(tree)) = (packet.run_id, &packet.tree) {
+            // Started by an earlier start that failed at a later packet.
+            lines.push_str(&json!({"packet": packet.id, "run": run, "tree": tree}).to_string());
+            lines.push('\n');
+            continue;
+        }
+        let worktree = git::trees_root(top).join(&place.job).join(&packet.id);
         let branch = format!("super-code/{}/{}", place.job, packet.id);
-        git::add_worktree(&top, &worktree, &branch, &base).map_err(worktree_failed)?;
+        if !worktree.exists() {
+            git::add_worktree(top, &worktree, &branch, base).map_err(worktree_failed)?;
+        }
         store.set_packet(&packet.job, &packet.id, PacketField::Branch, &branch)?;
         let tree = match inside.as_os_str().is_empty() {
             true => worktree,
             false => worktree.join(&inside),
         };
-        let run = start_one(place, store, packet, &tree, config, &base)?;
+        let run = start_one(place, store, packet, &tree, config, base)?;
         let tree_text = tree.display().to_string();
         store.set_packet(&packet.job, &packet.id, PacketField::Tree, &tree_text)?;
         store.set_packet(&packet.job, &packet.id, PacketField::RunId, &run)?;
@@ -182,7 +220,7 @@ pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         lines.push_str(&json!({"packet": packet.id, "run": run, "tree": tree_text}).to_string());
         lines.push('\n');
     }
-    print_to_stdout(&lines)
+    Ok(lines)
 }
 
 /// Starts one orchestrator as a detached `super-code run`, and returns its
