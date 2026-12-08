@@ -104,6 +104,15 @@ CREATE TABLE IF NOT EXISTS job (
     stop_reason    TEXT
 );
 
+-- The commit that marks a job's validation as met: made by `packets verify`
+-- on the job's merged branch when every must passes on the merged tree.
+CREATE TABLE IF NOT EXISTS validated_commit (
+    job      TEXT    NOT NULL PRIMARY KEY REFERENCES job (id),
+    hash     TEXT    NOT NULL,
+    branch   TEXT    NOT NULL,
+    at       TEXT    NOT NULL
+);
+
 -- One orchestrator's packet: its job, prompt and validation, and how it went.
 CREATE TABLE IF NOT EXISTS packet (
     job             TEXT    NOT NULL REFERENCES job (id),

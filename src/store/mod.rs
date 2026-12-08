@@ -24,7 +24,7 @@ const SCHEMA: &str = include_str!("schema.sql");
 
 const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 /// The oldest store that can still be brought up to date.
 const OLDEST_UPGRADABLE: i64 = 2;
 /// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
@@ -333,7 +333,7 @@ mod tests {
         let old = Connection::open(&path).expect("open");
         old.execute_batch(SCHEMA).expect("tables");
         old.execute_batch(
-            "DROP TABLE halt; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; \
+            "DROP TABLE halt; DROP TABLE validated_commit; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; \
              ALTER TABLE run DROP COLUMN parent; ALTER TABLE run DROP COLUMN job; \
              ALTER TABLE run DROP COLUMN packet; PRAGMA user_version = 2; \
              INSERT INTO run (purpose, config, config_file, skills, vendor, model, effort, \

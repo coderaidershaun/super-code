@@ -219,6 +219,34 @@ impl Store {
         self.change(&sql, params![id, value]).map(|_| ())
     }
 
+    /// Records the commit that marks a job's validation as met.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn set_validated_commit(&self, job: &str, hash: &str, branch: &str) -> Result<(), Error> {
+        let sql = format!(
+            "INSERT OR REPLACE INTO validated_commit (job, hash, branch, at) \
+             VALUES (?1, ?2, ?3, {NOW})"
+        );
+        self.change(&sql, params![job, hash, branch]).map(|_| ())
+    }
+
+    /// The commit that marks a job's validation as met, when there is one.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn validated_commit(&self, job: &str) -> Result<Option<String>, Error> {
+        let found = self
+            .connection
+            .query_row(
+                "SELECT hash FROM validated_commit WHERE job = ?1",
+                params![job],
+                |row| row.get(0),
+            )
+            .optional();
+        found.map_err(|source| self.failure(source))
+    }
+
     /// Records the person's confirmation of a job.
     ///
     /// # Errors

@@ -413,7 +413,8 @@ For a freehand packet, the CLI could run the loop itself, with no orchestrator a
 - **Merge of the request.** `packets merge <N>` makes the worktree `<N>/merged` from the base and merges each `done` or `done_with_shortfalls` packet branch in order (o1, o2 and so on). On a conflict it stops, prints the files and exits 1. The lead resolves them in that tree and runs `packets merge <N> --continue`. `packets verify` then runs every packet's command checks on the merged tree.
 - **Apply.** `packets apply <N>` runs `git diff <base> <merged>`, checks it with `git apply --check` against the person's working tree, and applies it with `git apply` only if it applies cleanly (*as built*: without `--3way`, which would write the person's index). Otherwise it prints the branch `super-code/<N>/merged` for the person to merge by hand. CAUTION: this changes the person's working tree. The lead runs it only after the person says yes to the report.
 - **Left to the lead's judgement:** resolving merge conflicts, and whether to ask the person to apply a result that has shortfalls. **Left to the person:** applying, and `packets clean <N>`, which removes the job's worktrees and branches. Nothing is removed automatically.
-- A folder that is not a git repository raises the halt `no-git` at `packets start`.
+- A folder that is not a git repository is refused at `packets start` (*changed*: first designed as the halt `no-git`). It is a property of the project, not a fault of the workflow, so the lead is told to run `git init`.
+- **The commit of the validated work** (added after the first build, at the owner's rule "Once validation has passed, code should be committed"). See section 18.
 
 ## 8. Commands
 
@@ -610,7 +611,6 @@ The halt machinery is agreed but not built, and it is step 1 of the build. It pr
 | `prompt-fit-failed` | `packets ready` | The fitting step cannot run. No unfitted prompt is sent in its place. |
 | `pattern-decision-failed` | `packets ready` | system-1 gives no answer that fits the schema after its retries. |
 | `config-orchestration-invalid` | `packets ready`, `packets start` | The table names an unknown question, pattern or purpose. |
-| `no-git` | `packets start` | The folder is not a git repository, so there can be no worktrees. |
 | `check-cannot-run` | `check run`, `check done`, `packets verify` | `sh` cannot start, or the worktree is gone. A command that runs and fails, even with exit 127, is a failed check. |
 | `worktree-failed` | `packets start`, `tree new`, `packets merge` | git cannot make the base, a worktree or the merge tree, for a reason other than a merge conflict. |
 
@@ -719,3 +719,16 @@ Phase 2 built this design on the branch `feat/halt-packets-orchestration`, in fo
 - The store is opened by its real path, so a store named relative to one folder is the same store to a run started in a worktree. A real run found two stores before this.
 
 **Not built.** `--json` on the lead's commands; the `packets start --direct` variant of 6.7; the seeded-skill hash warning; the resume of a stopped request; and `wait`'s suggestion of a one-time resume for an `unfinished` packet (it reports the status only).
+
+## 18. The commit of the validated work
+
+The owner's rule: "Once validation has passed, code should be committed. Then we will move on to the final step." The final step is not defined yet; it is expected to be the clean-up passes (prune, ergonomics, architecture, audit) on the validated code. The commit is the checkpoint between them, made by the CLI, never left to an agent.
+
+- **When.** At the moment `packets verify` passes on the merged tree: every must of every orchestrator passes there, by command or, for an observe check, by the orchestrator's recorded word. If a must fails there, or an orchestrator ended `blocked`, `stopped`, `unfinished` or `failed`, nothing is committed and verify exits 1. No extra yes from the person: they confirmed the validation, and the commit is the record that it was met.
+- **Negotiables** not met do not prevent the commit; the message lists them with their reasons.
+- **Where.** On the job's branch `super-code/<N>/merged`, in the merged worktree, never on the person's branch or the default branch. The branch is first set back to the base with `git reset --soft`, so the commit holds the whole validated change at once and its parent is the base. The per-orchestrator branches keep their history. The hash is recorded in the store (table `validated_commit`) and printed: `Committed: <hash> on super-code/<N>/merged.` The person's tree still changes only at `apply`, on their yes. Nothing is pushed.
+- **The message** is built from recorded facts, with no model call: the first line of the brief (without `Goal:`, capitalised, cut at a word to 72 characters), a line saying super-code validated job N, then for each orchestrator its label, the musts proved by command and by the orchestrator's word out of its musts, and each negotiable not met with its reason. It holds no personal data. The commit is authored by `super-code` with an empty e-mail address.
+- **Hooks** of the person's repository run as normal. A hook that rewrites files (a formatter, an end-of-file fixer) leaves them changed in the tree; those files are added and the commit is tried once more. A hook that still refuses is not a halt: it is a fault of the work, treated like a must that fails on the merged tree. The branch is put back as it was, verify exits 1 with the hook's output, the lead has the fix made through the orchestrators' loop, and runs `verify` again, which commits on success.
+- **Untracked files** that the checks wrote on the merged tree, such as build output git does not ignore, are not added: the commit holds what was merged and verified.
+
+Built and tested with fakes (the commit, its message and parent, a refusing hook, a rewriting hook, the refusal of a folder without git), and proven by a real run on Claude: the commit sits on `super-code/1/merged`, its parent is the base, it holds `bin/greet` and `bin/bye`, and the person's branch still has only its own commit.

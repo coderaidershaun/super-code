@@ -7,6 +7,7 @@ mod new;
 mod ready;
 mod screen;
 mod start;
+mod validated;
 mod verify;
 mod wait;
 

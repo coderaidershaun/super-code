@@ -107,6 +107,10 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
     let merged = fake.stdout_of(&["packets", "merge", "1"]);
     let report = fake.stdout_of(&["packets", "verify", "1"]);
     let before = fake.project_file("out.txt").exists();
+    let message = git(&fake, &["log", "-1", "--format=%B", "super-code/1/merged"]);
+    let parent = git(&fake, &["rev-parse", "super-code/1/merged^"]);
+    let base = git(&fake, &["rev-parse", "refs/super-code/1/base"]);
+    let person = git(&fake, &["log", "--format=%s"]);
     let applied = fake.stdout_of(&["packets", "apply", "1"]);
     let cleaned = fake.stdout_of(&["packets", "clean", "1"]);
 
@@ -122,7 +126,26 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
         ),
         "{report}"
     );
-    assert!(report.contains("Outside super-code: none seen.\nTo apply to your working tree: super-code packets apply 1\n"), "{report}");
+    assert!(
+        report.contains("Outside super-code: none seen.\nCommitted: "),
+        "{report}"
+    );
+    assert!(
+        report.ends_with(
+            " on super-code/1/merged.\nTo apply to your working tree: super-code packets apply 1\n"
+        ),
+        "{report}"
+    );
+    assert_eq!(
+        message,
+        "Write out.txt.\n\nValidated by super-code, job 1: every must passes on the merged tree.\n\n\
+         o1 \"Hello file\": 1/1 musts proved by command, 0 by the orchestrator's word.\n  \
+         N1 not met: no notes file\n\n\
+         o2 \"Notes\": 1/1 musts proved by command, 0 by the orchestrator's word.\n  \
+         N1 not met: no notes file\n\n"
+    );
+    assert_eq!(parent, base, "one commit holds the whole validated change");
+    assert_eq!(person, "base\n", "the person's branch is untouched");
     assert!(!before, "nothing reaches the person's tree before apply");
     assert_eq!(applied, "applied job=1 files=1\n");
     assert_eq!(
@@ -160,7 +183,8 @@ fn a_conflict_stops_the_merge_until_it_is_resolved() {
         .code(1);
     let report = String::from_utf8_lossy(&failed.get_output().stdout).into_owned();
     assert!(
-        report.starts_with("A must fails on the merged tree: o1 M1, o2 M1.\n"),
+        report
+            .starts_with("A must fails on the merged tree: o1 M1, o2 M1. Nothing is committed.\n"),
         "{report}"
     );
     assert!(
@@ -252,4 +276,76 @@ fn a_second_writer_in_one_worktree_is_refused() {
     first.kill().expect("kill");
     first.wait().expect("wait");
     assert!(stderr_of(second.get_output()).contains("give each parallel writer its own worktree"));
+}
+
+#[test]
+fn a_hook_that_refuses_the_commit_fails_verify_and_commits_nothing() {
+    let (fake, packets) = started();
+    finish(&fake, "o1", &packets[0], "hello\n");
+    finish(&fake, "o2", &packets[1], "hello\n");
+    fake.stdout_of(&["packets", "merge", "1"]);
+    let hook = fake.project_file(".git/hooks/pre-commit");
+    fs::write(
+        &hook,
+        "#!/bin/sh\necho 'lint: out.txt is not allowed'\nexit 1\n",
+    )
+    .expect("hook");
+    let mut permissions = fs::metadata(&hook).expect("hook").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    fs::set_permissions(&hook, permissions).expect("executable");
+    let head = git(&fake, &["rev-parse", "super-code/1/merged"]);
+
+    let refused = fake
+        .super_code(&["packets", "verify", "1"])
+        .assert()
+        .code(1);
+    let apply = fake.super_code(&["packets", "apply", "1"]).assert().code(1);
+    fs::remove_file(&hook).expect("fix");
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+
+    let said = stderr_of(refused.get_output());
+    assert!(
+        said.contains("the repository's hooks refused the commit"),
+        "{said}"
+    );
+    assert!(said.contains("lint: out.txt is not allowed"), "{said}");
+    assert!(stderr_of(apply.get_output()).contains("verify 1` first"));
+    assert!(report.contains("Committed: "), "{report}");
+    assert_ne!(git(&fake, &["rev-parse", "super-code/1/merged"]), head);
+}
+
+#[test]
+fn a_hook_that_rewrites_a_file_has_it_added_and_the_commit_made_once_more() {
+    let (fake, packets) = started();
+    finish(&fake, "o1", &packets[0], "hello");
+    finish(&fake, "o2", &packets[1], "hello");
+    fake.stdout_of(&["packets", "merge", "1"]);
+    let hook = fake.project_file(".git/hooks/pre-commit");
+    let fixer = "#!/bin/sh\n[ \"$(tail -c 1 out.txt)\" = \"\" ] && exit 0\necho >> out.txt\necho 'fixed end of out.txt'\nexit 1\n";
+    fs::write(&hook, fixer).expect("hook");
+    let mut permissions = fs::metadata(&hook).expect("hook").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    fs::set_permissions(&hook, permissions).expect("executable");
+
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+
+    assert!(
+        report.contains(" A hook rewrote out.txt and they were added."),
+        "{report}"
+    );
+    let committed = git(&fake, &["show", "super-code/1/merged:out.txt"]);
+    assert_eq!(committed, "hello\n");
+}
+
+#[test]
+fn a_folder_without_git_is_refused_at_start() {
+    let fake = confirmed(VALIDATION);
+
+    let refused = fake.super_code(&["packets", "start", "1"]).assert().code(1);
+
+    let said = stderr_of(refused.get_output());
+    assert!(
+        said.contains("is not a git repository; a job needs git"),
+        "{said}"
+    );
 }

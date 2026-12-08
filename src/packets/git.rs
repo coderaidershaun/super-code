@@ -229,6 +229,61 @@ pub fn merge(dir: &Path, branch: &str, message: &str) -> Result<Merged, GitError
     Ok(Merged::Conflict(files))
 }
 
+/// How the commit that marks a job's validation went.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Committed {
+    /// The hash of the commit, and the files a hook rewrote and that were
+    /// added on the second try.
+    Done {
+        hash: String,
+        rewritten: Vec<String>,
+    },
+    /// The repository's hooks refused it; their output, the end of it.
+    Refused(String),
+}
+
+/// Makes one commit in the worktree `dir` that holds everything its branch
+/// changed since `base`, so that the repository's hooks see the whole change.
+/// A hook that rewrites files has them added, and the commit is tried once
+/// more. When the hooks still refuse, the branch is put back as it was.
+///
+/// # Errors
+/// [`GitError`] for a failure of git itself.
+pub fn commit_change(dir: &Path, base: &str, message: &str) -> Result<Committed, GitError> {
+    let before = git(dir, &["rev-parse", "HEAD"])?;
+    let file = scratch_path("message");
+    fs::write(&file, message).map_err(|error| GitError {
+        args: "commit".to_owned(),
+        dir: dir.to_path_buf(),
+        reason: error.to_string(),
+    })?;
+    let file_text = file.display().to_string();
+    let commit = ["commit", "-q", "--allow-empty", "-F", &file_text];
+    git(dir, &["reset", "-q", "--soft", base])?;
+    let mut rewritten = Vec::new();
+    let mut done = output(dir, &commit, None)?;
+    if !done.status.success() {
+        let changed = git(dir, &["diff", "--name-only"])?;
+        rewritten = changed.lines().map(str::to_owned).collect();
+        if !rewritten.is_empty() {
+            let mut add = vec!["add", "--"];
+            add.extend(rewritten.iter().map(String::as_str));
+            git(dir, &add)?;
+            done = output(dir, &commit, None)?;
+        }
+    }
+    // A file left in the system's temporary folder harms nothing.
+    let _ = fs::remove_file(&file);
+    if done.status.success() {
+        let hash = git(dir, &["rev-parse", "HEAD"])?;
+        return Ok(Committed::Done { hash, rewritten });
+    }
+    git(dir, &["reset", "-q", "--soft", &before])?;
+    let said =
+        String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr);
+    Ok(Committed::Refused(super::runner::tail(said.trim(), 2000)))
+}
+
 /// True when `branch` is already part of `HEAD` in `dir`.
 #[must_use]
 pub fn is_merged(dir: &Path, branch: &str) -> bool {

@@ -127,7 +127,12 @@ fn refuse_unless_startable(
     }
     if !git::is_repository(&place.project) {
         let message = format!("{} is not a git repository", place.project.display());
-        return Err(halt::raise(store, "no-git", &message));
+        return Err(job_error(
+            &place.job,
+            &format!(
+                "{message}; a job needs git for its worktrees and its commit, so run `git init` first"
+            ),
+        ));
     }
     Ok(())
 }

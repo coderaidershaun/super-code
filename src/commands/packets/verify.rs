@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::super::run::ORCHESTRATION;
 use super::super::stdout::print_to_stdout;
 use super::merge::{FINISHED, started};
+use super::validated::{self, Tally};
 use super::{JobPlace, job_error, packets_of};
 use crate::error::Error;
 use crate::halt;
@@ -17,6 +18,12 @@ use crate::packets::validation::Level;
 use crate::packets::{VALIDATION_FILE, read_validation};
 use crate::store::{CheckRecord, JobField, NewCheck, PacketRecord, RunRecord, Store};
 use crate::vendors::VendorName;
+
+/// How many musts a packet's validation holds.
+fn validation_musts(packet: &PacketRecord) -> usize {
+    read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE))
+        .map_or(0, |validation| validation.must.len())
+}
 
 /// The latest record of `check` before the verify, from the packet's own work.
 fn own_result<'a>(records: &'a [CheckRecord], check: &str) -> Option<&'a CheckRecord> {
@@ -43,7 +50,11 @@ fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
         })
         .collect();
     let minutes = runs.iter().map(|run| run.elapsed_ms).max().unwrap_or(0) / 60_000;
-    let cost: f64 = runs.iter().filter_map(|run| run.cost_usd).sum();
+    // A sum of no values is -0.0, which would print as $-0.00.
+    let cost = runs
+        .iter()
+        .filter_map(|run| run.cost_usd)
+        .fold(0.0, |sum, cost| sum + cost);
     let pattern = packet
         .decision
         .as_ref()
@@ -125,6 +136,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store) -> Result<(), Error> {
     )];
     let mut text = format!("Job {}, merged tree {merged}\n", place.job);
     let mut failures = Vec::new();
+    let mut tallies = Vec::new();
     for packet in &packets {
         let runs = store.runs_of_packet(&packet.dir)?;
         text.push_str(&format!(
@@ -135,8 +147,20 @@ pub(super) fn verify(place: &JobPlace, store: &Store) -> Result<(), Error> {
             runs_line(packet, &runs)
         ));
         if !FINISHED.contains(&packet.status.as_str()) {
+            failures.push(format!(
+                "{} ({}: its musts were not met)",
+                packet.id, packet.status
+            ));
             continue;
         }
+        let mut tally = Tally {
+            id: packet.id.clone(),
+            label: packet.label.clone(),
+            by_command: 0,
+            by_word: 0,
+            musts: validation_musts(packet),
+            not_met: Vec::new(),
+        };
         let validation =
             read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)).map_err(|error| {
                 halt::raise(store, "packet-missing", &format!("{}: {error}", packet.dir))
@@ -161,6 +185,16 @@ pub(super) fn verify(place: &JobPlace, store: &Store) -> Result<(), Error> {
                     Some(record) => format!("not met: {}", first_line(&record.evidence)),
                     None => "no record".to_owned(),
                 };
+                match (level, own.map(|record| record.result.as_str())) {
+                    (Level::Must, Some("pass")) => tally.by_word += 1,
+                    (Level::Must, _) => failures.push(format!("{} {}", packet.id, check.id)),
+                    (Level::Negotiable, Some("pass")) => {}
+                    (Level::Negotiable, _) => tally.not_met.push((
+                        check.id.clone(),
+                        own.map(|record| first_line(&record.evidence).to_owned())
+                            .unwrap_or_else(|| "no record".to_owned()),
+                    )),
+                }
                 text.push_str(&format!("   {} {line}\n", check.id));
                 continue;
             }
@@ -169,6 +203,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store) -> Result<(), Error> {
                     .map(|record| first_line(&record.evidence))
                     .unwrap_or_default();
                 text.push_str(&format!("   {} not met: {reason}\n", check.id));
+                tally.not_met.push((check.id.clone(), reason.to_owned()));
                 continue;
             }
             let outcome = run_check(check, &place_of).map_err(|error| {
@@ -201,16 +236,33 @@ pub(super) fn verify(place: &JobPlace, store: &Store) -> Result<(), Error> {
                     outcome.fault.clone().unwrap_or_default()
                 ),
             };
-            if !outcome.passed && level == Level::Must {
-                failures.push(format!("{} {}", packet.id, check.id));
+            match (outcome.passed, level) {
+                (true, Level::Must) => tally.by_command += 1,
+                (false, Level::Must) => failures.push(format!("{} {}", packet.id, check.id)),
+                (true, Level::Negotiable) => {}
+                (false, Level::Negotiable) => tally
+                    .not_met
+                    .push((check.id.clone(), "fails on the merged tree".to_owned())),
             }
             text.push_str(&format!("   {} {line}\n", check.id));
         }
+        tallies.push(tally);
     }
     text.push_str(&outside_lines(store, &packets)?);
     text.push('\n');
     if failures.is_empty() {
+        let base = job.base.clone().unwrap_or_default();
+        let committed = validated::commit(place, store, Path::new(&merged), &base, &tallies);
+        let line = match committed {
+            Ok(line) => line,
+            Err(error) => {
+                print_to_stdout(&text)?;
+                return Err(error);
+            }
+        };
         store.set_job(&place.job, JobField::Status, &"verified")?;
+        text.push_str(&line);
+        text.push('\n');
         text.push_str(&format!(
             "To apply to your working tree: super-code packets apply {}\n",
             place.job
@@ -218,7 +270,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store) -> Result<(), Error> {
         return print_to_stdout(&text);
     }
     let head = format!(
-        "A must fails on the merged tree: {}.\n",
+        "A must fails on the merged tree: {}. Nothing is committed.\n",
         failures.join(", ")
     );
     print_to_stdout(&(head + &text))?;
