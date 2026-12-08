@@ -90,7 +90,7 @@ enum Action {
         /// The concern the change is for
         #[arg(long)]
         concern: String,
-        /// What changed and why, for the commit message
+        /// What changed, in one plain sentence: the commit's subject; then why, on more lines
         #[arg(long)]
         message: String,
         /// A file outside the job's change that this change may touch; repeat for several
