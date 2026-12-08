@@ -6,7 +6,9 @@
 use serde_json::Value;
 
 use crate::support::database::{record_new_fakes_in, server};
-use crate::support::job::{VALIDATION, act, finish, git, project, started, with_remote};
+use crate::support::job::{
+    VALIDATION, act, as_orchestrator, finish, git, project, started, with_remote,
+};
 use crate::support::{Fake, stderr_of};
 
 #[test]
@@ -25,7 +27,7 @@ fn the_sqlite_and_the_postgres_store_give_back_the_same_records_of_one_job() {
             client.query_one(&sql, &[]).expect("a count").get(0)
         })
         .collect();
-    assert_eq!(counts, [3, 2, 6], "the job was recorded in the database");
+    assert_eq!(counts, [3, 2, 7], "the job was recorded in the database");
     for (file, database) in on_file.lines().zip(on_database.lines()) {
         let same = file
             .chars()
@@ -38,6 +40,10 @@ fn the_sqlite_and_the_postgres_store_give_back_the_same_records_of_one_job() {
         assert_eq!(file, database, "the stores differ");
     }
     assert_eq!(on_file.lines().count(), on_database.lines().count());
+    assert!(
+        on_file.contains("round 1") && on_file.contains("Pattern freehand"),
+        "{on_file}"
+    );
 }
 
 /// Everything a job of two packets left in the store, as the commands that
@@ -46,6 +52,12 @@ fn told(url: Option<&str>) -> String {
     record_new_fakes_in(url);
     let (fake, packets) = started(VALIDATION, &[]);
     record_new_fakes_in(None);
+    // o1 records its pattern, and one round that fails before the work is right.
+    let (run, tree) = &packets[0];
+    let pattern = ["check", "pattern", "freehand", "--reason", "one file"];
+    told_by(&fake, *run, &pattern);
+    std::fs::write(tree.join("out.txt"), "not yet\n").expect("work");
+    let mut told = told_by(&fake, *run, &["check", "run"]);
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");
     fake.stdout_of(&["packets", "merge", "1"]);
@@ -60,7 +72,7 @@ fn told(url: Option<&str>) -> String {
     done"#;
     act(&fake, orchestrator, "");
     with_remote(&fake);
-    let mut told = fake.stdout_of(&["packets", "verify", "1"]);
+    told.push_str(&fake.stdout_of(&["packets", "verify", "1"]));
     let newest: Value =
         serde_json::from_str(&fake.stdout_of(&["show", "--json"])).expect("a record");
     let runs = newest["run"].as_i64().expect("a run number");
@@ -85,6 +97,14 @@ fn told(url: Option<&str>) -> String {
         .map(without_times)
         .collect::<Vec<String>>()
         .join("\n")
+}
+
+/// What a command of o1's orchestrator, run `run`, prints.
+fn told_by(fake: &Fake, run: i64, args: &[&str]) -> String {
+    let output = as_orchestrator(fake, "o1", run, args)
+        .output()
+        .expect("the orchestrator's command");
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 /// `text` with each full commit hash, 40 hex digits, as `<commit>`.
