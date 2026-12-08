@@ -138,7 +138,7 @@ fn each_orchestrator_starts_detached_in_its_own_copy_and_stop_ends_them() {
     assert!(
         unverified.starts_with(
             "An orchestrator did not finish its job: o1 (unfinished), o2 (unfinished). \
-             Nothing is committed.\n"
+             Nothing is committed. The work is kept: the merged tree "
         ),
         "verify of an unfinished job: {unverified}"
     );
@@ -444,13 +444,16 @@ fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_en
         still.contains("still hold conflict markers"),
         "continue with markers: {still}"
     );
-    fs::write(merged_tree.join("out.txt"), "hello both\n").expect("resolve");
+    // The conflict is resolved to something neither orchestrator's must accepts.
+    fs::write(merged_tree.join("out.txt"), "nope\n").expect("resolve");
     assert!(
         fake.stdout_of(&["packets", "merge", "1", "--continue"])
             .ends_with("packets=o1,o2\n"),
         "continue"
     );
-    fs::write(merged_tree.join("out.txt"), "nope\n").expect("break");
+
+    // A must that fails only on the merged tree goes to an agent there: two on the
+    // strong tier, then two a tier higher, and only then is the person told.
     let failed = fake
         .super_code(&["packets", "verify", "1"])
         .output()
@@ -458,11 +461,35 @@ fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_en
     let report = String::from_utf8_lossy(&failed.stdout);
     assert!(
         failed.status.code() == Some(1)
-            && report.starts_with(
-                "A must fails on the merged tree: o1 M1, o2 M1. Nothing is committed.\n"
-            )
+            && report.starts_with(&format!(
+                "A must fails on the merged tree: o1 M1, o2 M1. 4 agent(s) were given it on the \
+                 merged tree, and it still fails. Nothing is committed. The work is kept: the \
+                 merged tree {} on the branch super-code/1/merged, and each orchestrator's \
+                 worktree beside it.\n",
+                merged_tree.display()
+            ))
             && report
-                .contains("M1 FAIL on the merged tree (passed in o1's tree): exit 1 (expected 0)"),
-        "verify of a broken result:\n{report}"
+                .contains("M1 FAIL on the merged tree (passed in o1's tree): exit 1 (expected 0)")
+            && report.contains(" (tier-strong) was given o1 M1, o2 M1; it ended completed.\nFix 3")
+            && report.contains(" (tier-frontier) was given o1 M1, o2 M1; it ended completed.\n"),
+        "verify of a result no agent fixed:\n{report}{}",
+        stderr_of(&failed)
+    );
+    let prompt = fs::read_to_string(fake.project_file(".super-code/jobs/1/verify/fix-1.md"))
+        .expect("the prompt of the first fix");
+    assert!(
+        prompt.contains("- o1 M1 `grep -q hello out.txt`:\n    exit 1 (expected 0)\n"),
+        "the agent is given the must and what it printed:\n{prompt}"
+    );
+
+    // An agent that fixes it: the checks pass, and the job goes on to its commit.
+    fake.set("act", "echo 'hello both' > out.txt\n");
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+    assert!(
+        report.contains("   M1 pass  run by super-code on the merged tree\n")
+            && report.contains("\nFix 1 on the merged tree: run ")
+            && report.contains("\nCommitted: ")
+            && !report.contains("FAIL"),
+        "verify of a result an agent fixed:\n{report}"
     );
 }
