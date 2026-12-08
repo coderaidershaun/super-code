@@ -1,15 +1,21 @@
 -- Version 1 of the store. Every table is keyed by the project its rows belong
 -- to, so that several projects can record into one database without mixing.
 
--- One project that records here: the id kept in its .super-code/database.yaml,
--- and its folder's name, for a person to tell projects apart.
+-- One project that records here: one clone or folder, by the id kept in its
+-- .super-code/database.yaml. Clones of one repository are projects of their
+-- own that share `repo`; `host` tells them apart.
 CREATE TABLE project (
     id         text        NOT NULL PRIMARY KEY,
-    name       text        NOT NULL,
+    -- The repository as the world knows it: `owner/name` from the origin
+    -- remote, else the project folder's name. Refreshed at each start.
+    repo       text        NOT NULL,
+    -- The machine's host name, as it was when super-code last started there.
+    host       text        NOT NULL,
     -- The number of the project's last run: run numbers count per project.
     last_run   bigint      NOT NULL DEFAULT 0,
-    created_at timestamptz NOT NULL DEFAULT now()
+    first_seen timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX project_by_repo ON project (repo);
 
 -- One row for each `super-code run`, written when the run starts and updated as
 -- the vendor reports, so a run that is killed still leaves what it had.
@@ -82,6 +88,13 @@ CREATE TABLE run (
 CREATE INDEX run_by_status ON run (project, status);
 CREATE INDEX run_by_job ON run (project, job);
 CREATE INDEX run_by_packet ON run (project, packet);
+CREATE INDEX run_by_start ON run (project, started_at);
+
+-- Every run with the repository and host of its project, for questions across
+-- projects: `SELECT repo, sum(cost_usd) FROM runs GROUP BY repo`.
+CREATE VIEW runs AS
+    SELECT project.repo, project.host, run.*
+    FROM run JOIN project ON project.id = run.project;
 
 -- The normalised stream of a run: each row is one printed JSON line, kept as
 -- written (json, not jsonb), so `follow` and `show` replay it exactly.

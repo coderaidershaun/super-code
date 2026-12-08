@@ -73,11 +73,7 @@ pub(super) fn record_lost_runs(store: &Store) -> Result<(), Error> {
         let body = serde_json::to_string(&Event::Error { message })
             .expect("an event of strings always encodes");
         store.add_event(run, &body)?;
-        store.execute(
-            "UPDATE run SET status = 'killed', ended_at = to_timestamp($3) \
-             WHERE project = $1 AND id = $2 AND status = 'running'",
-            &[store.project(), &run, &seconds],
-        )?;
+        store.kill_lost_run(run, seconds)?;
         runs.push(run.to_string());
         last = Some(cause.to_owned());
     }

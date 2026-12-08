@@ -3,35 +3,11 @@
 //! is neither paid for nor reported twice.
 
 use postgres::Row;
-use serde::Serialize;
 use serde_json::Value;
 
-use super::{Param, Store};
+use super::{Param, Postgres};
 use crate::error::Error;
-
-/// One step of a clean-up: a lens, the audit, its fix, or the push.
-#[derive(Serialize, Debug, Clone)]
-pub struct CleanStep {
-    pub step: String,
-    pub position: i64,
-    pub status: String,
-    pub purpose: Option<String>,
-    pub runs: Vec<i64>,
-    pub commit_hash: Option<String>,
-    pub detail: String,
-}
-
-/// A step to record.
-pub struct NewCleanStep<'a> {
-    pub job: &'a str,
-    pub step: &'a str,
-    pub position: i64,
-    pub status: &'a str,
-    pub purpose: Option<&'a str>,
-    pub runs: &'a [i64],
-    pub commit_hash: Option<&'a str>,
-    pub detail: &'a str,
-}
+use crate::store::records::{CleanStep, NewCleanStep};
 
 fn step_of(row: &Row) -> Result<CleanStep, postgres::Error> {
     let runs: Value = row.try_get("runs")?;
@@ -46,7 +22,7 @@ fn step_of(row: &Row) -> Result<CleanStep, postgres::Error> {
     })
 }
 
-impl Store {
+impl Postgres {
     /// Records a step, in place of an earlier record of the same step.
     ///
     /// # Errors

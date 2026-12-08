@@ -3,83 +3,13 @@
 //! confirmed is never only an agent's memory.
 
 use postgres::Row;
-use serde::Serialize;
 use serde_json::Value;
 
-use super::{Param, Store, iso};
+use super::{Param, Postgres, iso};
 use crate::error::Error;
-
-/// One request of a person, from its job folder on.
-#[derive(Serialize, Debug, Clone)]
-pub struct JobRecord {
-    pub id: String,
-    pub dir: String,
-    pub status: String,
-    pub confirmed_hash: Option<String>,
-    pub confirmed_at: Option<String>,
-    pub said: Option<String>,
-    pub base: Option<String>,
-    pub merged_tree: Option<String>,
-    pub stop_reason: Option<String>,
-}
-
-/// One orchestrator's packet.
-#[derive(Serialize, Debug, Clone)]
-pub struct PacketRecord {
-    pub job: String,
-    pub id: String,
-    pub label: String,
-    pub dir: String,
-    pub status: String,
-    pub job_hash: Option<String>,
-    pub fit: Option<Value>,
-    pub decision: Option<Value>,
-    pub validation_hash: Option<String>,
-    pub run_id: Option<i64>,
-    pub tree: Option<String>,
-    pub branch: Option<String>,
-    pub step_up_told: bool,
-}
-
-/// One result of one check.
-#[derive(Serialize, Debug, Clone)]
-pub struct CheckRecord {
-    pub id: i64,
-    pub check_id: String,
-    pub result: String,
-    pub evidence: String,
-    pub source: String,
-    pub phase: String,
-    pub by_run: Option<i64>,
-    pub tree_hash: Option<String>,
-    /// The round of the loop this result counted in; 0 when it did not count.
-    pub counted: i64,
-    pub at: String,
-}
-
-/// A result to record.
-pub struct NewCheck<'a> {
-    pub job: &'a str,
-    pub packet: &'a str,
-    pub check_id: &'a str,
-    pub result: &'a str,
-    pub evidence: &'a str,
-    pub source: &'a str,
-    pub phase: &'a str,
-    pub by_run: Option<i64>,
-    pub tree_hash: Option<&'a str>,
-}
-
-/// A column of `packet` that a command sets on its own.
-#[derive(Clone, Copy)]
-pub enum PacketField {
-    Status,
-    Decision,
-    RunId,
-    Tree,
-    Branch,
-    StepUpTold,
-}
+use crate::store::records::{
+    CheckRecord, FieldValue, JobField, JobRecord, NewCheck, PacketField, PacketRecord,
+};
 
 impl PacketField {
     /// What the field is set to, from the value in `$4`.
@@ -93,15 +23,6 @@ impl PacketField {
             PacketField::StepUpTold => "step_up_told = $4",
         }
     }
-}
-
-/// A column of `job` that a command sets on its own.
-#[derive(Clone, Copy)]
-pub enum JobField {
-    Status,
-    Base,
-    MergedTree,
-    StopReason,
 }
 
 impl JobField {
@@ -171,7 +92,7 @@ fn check_of(row: &Row) -> Result<CheckRecord, postgres::Error> {
     })
 }
 
-impl Store {
+impl Postgres {
     /// Records a job unless it is recorded already.
     ///
     /// # Errors
@@ -198,12 +119,12 @@ impl Store {
 
     /// # Errors
     /// The errors of the store.
-    pub fn set_job(&self, id: &str, field: JobField, value: Param<'_>) -> Result<(), Error> {
+    pub fn set_job(&self, id: &str, field: JobField, value: &dyn FieldValue) -> Result<(), Error> {
         let sql = format!(
             "UPDATE job SET {} WHERE project = $1 AND id = $2",
             field.assignment()
         );
-        self.execute(&sql, &[self.project(), &id, value])
+        self.execute(&sql, &[self.project(), &id, value as Param<'_>])
             .map(|_| ())
     }
 
@@ -279,13 +200,13 @@ impl Store {
         job: &str,
         id: &str,
         field: PacketField,
-        value: Param<'_>,
+        value: &dyn FieldValue,
     ) -> Result<(), Error> {
         let sql = format!(
             "UPDATE packet SET {} WHERE project = $1 AND job = $2 AND id = $3",
             field.assignment()
         );
-        self.execute(&sql, &[self.project(), &job, &id, value])
+        self.execute(&sql, &[self.project(), &job, &id, value as Param<'_>])
             .map(|_| ())
     }
 

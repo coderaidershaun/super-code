@@ -3,11 +3,12 @@
 
 use serde_json::Value;
 
-use super::{Param, Store, stored_count};
+use super::{Param, Postgres};
 use crate::error::Error;
+use crate::store::records::stored_count;
 use crate::vendors::event::Usage;
 
-impl Store {
+impl Postgres {
     /// Notes the tokens summed so far from the vendor's report of each model
     /// call. A run that has ended keeps the counts it ended with.
     ///
@@ -39,5 +40,19 @@ impl Store {
         let sql = "UPDATE run SET skills_read = $3 WHERE project = $1 AND id = $2";
         self.execute(sql, &[self.project(), &run, &files])
             .map(|_| ())
+    }
+
+    /// Marks a run that stopped at `seconds` since 1970 as killed, if it is
+    /// still running.
+    ///
+    /// # Errors
+    /// The errors of the store.
+    pub fn kill_lost_run(&self, run: i64, seconds: f64) -> Result<(), Error> {
+        self.execute(
+            "UPDATE run SET status = 'killed', ended_at = to_timestamp($3) \
+             WHERE project = $1 AND id = $2 AND status = 'running'",
+            &[self.project(), &run, &seconds],
+        )
+        .map(|_| ())
     }
 }

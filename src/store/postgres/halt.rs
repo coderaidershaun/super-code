@@ -2,21 +2,10 @@
 //! a fault of the workflow so that every command sees the same open halt.
 
 use postgres::Row;
-use serde::Serialize;
 
-use super::{Store, iso};
+use super::{Postgres, iso};
 use crate::error::Error;
-
-/// A halt as the store holds it.
-#[derive(Serialize, Debug, Clone)]
-pub struct OpenHalt {
-    pub id: i64,
-    pub code: String,
-    pub message: String,
-    pub raised_by_run: Option<i64>,
-    pub raised_at: String,
-    pub cleared_at: Option<String>,
-}
+use crate::store::records::OpenHalt;
 
 fn halt_of(row: &Row) -> Result<OpenHalt, postgres::Error> {
     Ok(OpenHalt {
@@ -29,7 +18,7 @@ fn halt_of(row: &Row) -> Result<OpenHalt, postgres::Error> {
     })
 }
 
-impl Store {
+impl Postgres {
     /// Records a halt and returns its id.
     ///
     /// # Errors

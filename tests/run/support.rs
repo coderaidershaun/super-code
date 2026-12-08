@@ -9,8 +9,6 @@ use assert_cmd::Command;
 use serde_json::Value;
 use tempfile::{TempDir, tempdir};
 
-use crate::database;
-
 /// The fake notes its arguments, stdin, directory and environment, then replays
 /// the stream, stderr and exit status that the test laid out. `stdout-2` is the
 /// stream of its second call, where a test lays one out. `act`, where a test
@@ -249,8 +247,7 @@ impl Fake {
             .current_dir(self.dir.path().join("work"))
             .env("PATH", path)
             .env("FAKE_STATE", self.dir.path().join("state"))
-            .env("SUPER_CODE_DATABASE_URL", database::server().shared_url())
-            .env_remove("SUPER_CODE_PROJECT")
+            .env("SUPER_CODE_STORE", self.dir.path().join("store"))
             .env("CODEX_HOME", self.dir.path().join("codex-home"));
         command
     }
@@ -264,8 +261,7 @@ impl Fake {
             .current_dir(self.dir.path().join("work"))
             .env("PATH", path)
             .env("FAKE_STATE", self.dir.path().join("state"))
-            .env("SUPER_CODE_DATABASE_URL", database::server().shared_url())
-            .env_remove("SUPER_CODE_PROJECT")
+            .env("SUPER_CODE_STORE", self.dir.path().join("store"))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -286,18 +282,6 @@ impl Fake {
             assert!(started.elapsed().as_secs() < 300, "still running: {runs}");
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-    }
-
-    /// What makes a `super-code` started outside [`Fake::super_code`] record
-    /// as this project, in the test server's database.
-    pub fn store_environment(&self) -> [(&'static str, PathBuf); 2] {
-        [
-            (
-                "SUPER_CODE_DATABASE_URL",
-                database::server().shared_url().into(),
-            ),
-            ("SUPER_CODE_PROJECT", self.project_file(".super-code")),
-        ]
     }
 
     /// Runs `super-code` with `args`, expects success, and returns its stdout.

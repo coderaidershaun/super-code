@@ -136,7 +136,7 @@ fn failed(endpoint: &str, error: &postgres::Error) -> Error {
     let endpoint = endpoint.to_owned();
     let cause = cause_of(error);
     if error.as_db_error().is_some() && !error.is_closed() {
-        return Error::Store { endpoint, cause };
+        return Error::Database { endpoint, cause };
     }
     Error::StoreUnreachable { endpoint, cause }
 }

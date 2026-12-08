@@ -24,7 +24,7 @@ use self::nav::{Action, Key, Nav, on_key};
 use super::stdout::print_to_stdout;
 use super::store_options::StoreOptions;
 use crate::error::Error;
-use crate::store::{Endpoint, Place, Store};
+use crate::store::{Place, Store};
 
 /// Watch every job and agent: a live tree on a terminal, one line per run in progress elsewhere.
 #[derive(clap::Args)]
@@ -82,24 +82,14 @@ pub fn run(cwd: &Path, options: &WatchOptions) -> Result<(), Error> {
         return print_to_stdout(&once::lines(&options.store.open(cwd)?)?);
     }
     let place = options.store.place(cwd)?;
-    let endpoint = Endpoint::parse(&place.url).map_err(|reason| Error::DatabaseUrl { reason })?;
+    let shown = place.shown()?;
     let (sender, updates) = mpsc::channel();
     thread::spawn(move || load_until_quit(place, &sender));
     // Most stores answer at once; one that does not is said on the screen.
     let first = updates
         .recv_timeout(Duration::from_secs(1))
-        .unwrap_or_else(|_| {
-            Err(format!(
-                "connecting to {} ... no answer yet",
-                endpoint.shown()
-            ))
-        });
-    let mut data = WatchData::new(
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        endpoint.shown().to_owned(),
-    );
+        .unwrap_or_else(|_| Err(format!("connecting to {shown} ... no answer yet")));
+    let mut data = WatchData::new(Vec::new(), Vec::new(), Vec::new(), shown);
     let read = apply(&mut data, first);
     // The guard comes first: a start that fails half way can leave raw mode on.
     let _restore = TerminalGuard;

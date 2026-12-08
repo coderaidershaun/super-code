@@ -1,71 +1,12 @@
 //! Provides the reading side of the run store, to support the commands that list,
 //! show and follow runs so that they all see one shape of a run.
 
-use std::process::{Command, Stdio};
-
 use postgres::Row;
-use serde::Serialize;
 use serde_json::Value;
 
-use super::{Store, iso};
+use super::{Postgres, iso};
 use crate::error::Error;
-
-/// One run as the store holds it.
-#[derive(Serialize, Debug)]
-pub struct RunRecord {
-    pub run: i64,
-    pub purpose: String,
-    pub label: Option<String>,
-    pub status: String,
-    pub vendor: String,
-    pub model: String,
-    pub effort: String,
-    pub config: String,
-    pub config_file: String,
-    /// The overridden fields with the config's own values.
-    pub overridden: Option<Value>,
-    pub skills: Vec<String>,
-    pub skills_version: Option<String>,
-    pub inexact: Option<String>,
-    pub model_reported: Option<String>,
-    pub session_id: Option<String>,
-    pub resumed_from: Option<i64>,
-    pub exit_code: Option<i32>,
-    pub started_at: String,
-    pub ended_at: Option<String>,
-    pub duration_ms: Option<i64>,
-    /// The run's length when it is over, its age while it runs.
-    pub elapsed_ms: i64,
-    pub tokens_input: Option<i64>,
-    pub tokens_output: Option<i64>,
-    pub tokens_cache_read: Option<i64>,
-    pub tokens_cache_write: Option<i64>,
-    pub tokens_reasoning: Option<i64>,
-    /// `turns` while the counts are summed from each model call as the run
-    /// goes, `end` once they are the vendor's own total; `None` with no count.
-    pub tokens_from: Option<String>,
-    pub cost_usd: Option<f64>,
-    pub cwd: String,
-    pub command: Vec<String>,
-    pub prompt: String,
-    pub final_message: Option<String>,
-    pub parent: Option<i64>,
-    pub job: Option<String>,
-    pub packet: Option<String>,
-    /// The skill files a tool call of the agent named, as `<skill>/<file>`.
-    pub skills_read: Vec<String>,
-    /// The step of the workflow a decision belongs to.
-    pub step: Option<String>,
-}
-
-/// One line exactly as a vendor wrote it.
-#[derive(Serialize, Debug)]
-pub struct RawLine {
-    pub seq: i64,
-    pub at: String,
-    pub stream: String,
-    pub line: String,
-}
+use crate::store::records::{RawLine, RunRecord, is_alive};
 
 /// Every column of a run as [`run_of`] reads it, with the run's length when
 /// it is over, its age while it runs. `$prompt` and `$message` stand for how
@@ -140,17 +81,7 @@ fn run_of(row: &Row) -> Result<RunRecord, postgres::Error> {
     })
 }
 
-/// True while process `pid` exists. `kill -0` sends no signal; it only asks.
-fn is_alive(pid: i64) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-impl Store {
+impl Postgres {
     /// Marks as killed each run that is still 'running' though its recorder
     /// process is gone: it was killed too hard to close its own row.
     ///
@@ -220,21 +151,12 @@ impl Store {
     /// # Errors
     /// [`Error::RunNotFound`] or [`Error::NoRuns`] when there is none, and
     /// the errors of the store.
-    pub fn run(&self, id: Option<i64>) -> Result<RunRecord, Error> {
+    pub fn run(&self, id: Option<i64>) -> Result<Option<RunRecord>, Error> {
         let query = format!(
             "SELECT {RUN_COLUMNS} FROM run WHERE project = $1 \
              AND ($2::bigint IS NULL OR id = $2) ORDER BY id DESC LIMIT 1"
         );
-        match (self.optional(&query, &[self.project(), &id], run_of)?, id) {
-            (Some(run), _) => Ok(run),
-            (None, Some(run)) => Err(Error::RunNotFound {
-                run,
-                store: self.describe(),
-            }),
-            (None, None) => Err(Error::NoRuns {
-                store: self.describe(),
-            }),
-        }
+        self.optional(&query, &[self.project(), &id], run_of)
     }
 
     /// The events of `run` after sequence number `after`, each with its number.

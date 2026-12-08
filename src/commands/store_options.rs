@@ -1,27 +1,34 @@
-//! Provides the one flag that says which database holds the records, to support
-//! every command that records or reads runs so that they all find the same store.
+//! Provides the flags that say where the records are, to support every command
+//! that records or reads runs so that they all find the same store.
 
 use std::path::{Path, PathBuf};
 
 use crate::config::FOLDER;
 use crate::error::Error;
 use crate::store::Store;
-use crate::store::place::{self, PROJECT_VARIABLE, Place, URL_VARIABLE};
+use crate::store::place::{self, PROJECT_VARIABLE, Place, STORE_VARIABLE, URL_VARIABLE};
 
 #[derive(clap::Args)]
 pub struct StoreOptions {
-    /// The Postgres database that holds the records, as a URL [default: the one `super-code init` kept for this project]
+    /// The Postgres database that holds the records, as a URL; it wins over --store [default: the one `super-code init` kept for this project, else the SQLite file]
     #[arg(long, env = URL_VARIABLE, value_name = "URL", hide_env_values = true)]
     database_url: Option<String>,
+    /// Folder of the SQLite store, used when no database URL is set [default: .super-code in the project]
+    #[arg(long, env = STORE_VARIABLE, value_name = "DIR")]
+    store: Option<PathBuf>,
 }
 
 impl StoreOptions {
     /// Where this command line says the records of the project at `cwd` go.
     ///
     /// # Errors
-    /// The errors of [`place::locate`] and of finding the project's folder.
+    /// The errors of [`place::locate`].
     pub(super) fn place(&self, cwd: &Path) -> Result<Place, Error> {
-        place::locate(&project_folder(cwd), self.database_url.as_deref())
+        place::locate(
+            &project_folder(cwd),
+            self.database_url.as_deref(),
+            self.store.as_deref(),
+        )
     }
 
     /// Opens the store this command line names, for the project at `cwd`.

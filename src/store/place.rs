@@ -1,6 +1,6 @@
-//! Provides where a project's records go, its database URL and its identity, to
-//! support several projects in one database so that their records never mix and
-//! the URL, which may hold a password, never reaches Git.
+//! Provides where a project's records go, a local file or a database URL with the
+//! project's identity, to support several projects in one database so that their
+//! records never mix and the URL, which may hold a password, never reaches Git.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::postgres::Endpoint;
+use super::sqlite::DATABASE_FILE;
 use crate::config::ensure_folder;
 use crate::error::Error;
 
@@ -18,6 +20,9 @@ pub const URL_VARIABLE: &str = "SUPER_CODE_DATABASE_URL";
 /// The variable `super-code` sets for every run it starts to the `.super-code`
 /// folder of the project, so a run in a worktree records as that project.
 pub const PROJECT_VARIABLE: &str = "SUPER_CODE_PROJECT";
+/// The variable that names the folder of the SQLite store when no database
+/// URL is set; `super-code` sets it for every run it starts.
+pub const STORE_VARIABLE: &str = "SUPER_CODE_STORE";
 /// The project's own setting, in `.super-code/`, whose `.gitignore` lets
 /// through only itself and the configs.
 pub const SETTINGS_FILE: &str = "database.yaml";
@@ -36,42 +41,65 @@ struct Settings {
 /// Where a project's records go.
 #[derive(Clone, Debug)]
 pub struct Place {
-    pub url: String,
-    /// The project's `.super-code` folder, as a real path.
+    /// The project's `.super-code` folder.
     pub folder: PathBuf,
-    /// The project's identity, made the first time it records.
-    pub id: String,
-    /// The name of the project's folder, for a person to tell projects apart.
-    pub name: String,
+    pub kept: Kept,
 }
 
-/// The project whose `.super-code` folder is `folder` with the URL `given`
-/// (from `--database-url` or its variable), else the project's own.
+/// The back end of a project's records.
+#[derive(Clone, Debug)]
+pub enum Kept {
+    /// The SQLite store in this folder, as a real path.
+    File(PathBuf),
+    /// The Postgres database at `url`, where the project is `id`.
+    Database { url: String, id: String },
+}
+
+impl Place {
+    /// Where the records are, for a person: the file, or the database
+    /// without its password.
+    ///
+    /// # Errors
+    /// [`Error::DatabaseUrl`] for a URL that cannot be read.
+    pub fn shown(&self) -> Result<String, Error> {
+        match &self.kept {
+            Kept::File(folder) => Ok(folder.join(DATABASE_FILE).display().to_string()),
+            Kept::Database { url, .. } => Endpoint::parse(url)
+                .map(|endpoint| endpoint.shown().to_owned())
+                .map_err(|reason| Error::DatabaseUrl { reason }),
+        }
+    }
+}
+
+/// The project whose `.super-code` folder is `folder`: in the Postgres
+/// database of the URL `url` (from `--database-url` or its variable), else
+/// of the project's own file; with no URL at all, in the SQLite store in
+/// `store` (from `--store` or its variable), else in `folder`.
 ///
 /// # Errors
-/// [`Error::NoDatabase`] when no URL is given or set, and [`Error::Io`] when
-/// the settings cannot be read or written.
-pub fn locate(folder: &Path, given: Option<&str>) -> Result<Place, Error> {
-    let url = match given.filter(|url| !url.trim().is_empty()) {
-        Some(url) => Some(url.trim().to_owned()),
+/// [`Error::Io`] when a folder cannot be made or the settings cannot be read
+/// or written.
+pub fn locate(folder: &Path, url: Option<&str>, store: Option<&Path>) -> Result<Place, Error> {
+    let url = match url.map(str::trim).filter(|url| !url.is_empty()) {
+        Some(url) => Some(url.to_owned()),
         None => saved_url(folder)?,
     };
-    let url = url
-        .filter(|url| !url.trim().is_empty())
-        .ok_or_else(|| Error::NoDatabase {
-            file: folder.join(SETTINGS_FILE),
-        })?;
-    let folder = &real_folder(folder)?;
-    let settings = read_or_make(folder)?;
-    let name = folder.parent().and_then(Path::file_name).map_or_else(
-        || "-".to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let Some(url) = url.filter(|url| !url.trim().is_empty()) else {
+        let records = real_folder(store.unwrap_or(folder))?;
+        let folder = match store {
+            None => records.clone(),
+            Some(_) => fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()),
+        };
+        return Ok(Place {
+            folder,
+            kept: Kept::File(records),
+        });
+    };
+    let folder = real_folder(folder)?;
+    let id = read_or_make(&folder)?.project;
     Ok(Place {
-        url,
-        folder: folder.to_path_buf(),
-        id: settings.project,
-        name,
+        folder,
+        kept: Kept::Database { url, id },
     })
 }
 
@@ -178,7 +206,7 @@ fn write_private(folder: &Path, settings: &Settings) -> Result<PathBuf, Error> {
 }
 
 /// 128 random bits as hex: no two projects share one.
-fn new_identity(folder: &Path) -> Result<String, Error> {
+pub(super) fn new_identity(folder: &Path) -> Result<String, Error> {
     let mut bytes = [0_u8; 16];
     let source = Path::new("/dev/urandom");
     fs::File::open(source)

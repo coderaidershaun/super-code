@@ -302,20 +302,12 @@ fn init_writes_what_is_missing_and_the_command_then_checks_and_is_safe_to_run_ag
     // After a blank line, the statement for the person; the lines above stay as they were.
     let config = fake.config_path("default").display().to_string();
     assert_eq!(lines[9], "");
-    assert!(
-        lines[10].starts_with("Database: postgres://tests@")
-            && lines[10].ends_with(
-                ", schema public: connected. This project's runs are recorded there as work."
-            ),
-        "{}",
-        lines[10]
-    );
-    assert_eq!(real(lines[11]), format!("Config file: {}", real(&config)));
+    assert_eq!(real(lines[10]), format!("Config file: {}", real(&config)));
     assert_eq!(
-        lines[12],
+        lines[11],
         "It was there already, and differs from super-code's defaults."
     );
-    assert!(lines[13].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"));
+    assert!(lines[12].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"));
     assert!(fake.config_path("prompt").is_file());
 
     let second = fake.stdout_of(&["init"]);

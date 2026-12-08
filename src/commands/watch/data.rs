@@ -138,7 +138,8 @@ pub struct WatchData {
     pub jobs: Vec<JobData>,
     /// Each open halt as `code: message`.
     pub halts: Vec<String>,
-    /// The database the data was read from, so a view of the wrong one shows it.
+    /// The repository and the records the data was read from, so a view of
+    /// the wrong ones shows it.
     pub store: String,
     /// Why the data could not be read again, while it cannot: the view keeps
     /// what it read last and says so.
@@ -222,7 +223,8 @@ impl WatchData {
             .iter()
             .map(|halt| format!("{}: {}", halt.code, halt.message))
             .collect();
-        let mut data = WatchData::new(runs, jobs, halts, store.endpoint().to_owned());
+        let source = format!("{} ({})", store.shown(), store.project().repo);
+        let mut data = WatchData::new(runs, jobs, halts, source);
         // A job that `start` made and no packet has yet has only its folder.
         let folder = store.folder();
         for job in data.jobs.iter_mut().filter(|job| job.status.is_none()) {
