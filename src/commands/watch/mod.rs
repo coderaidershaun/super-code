@@ -30,7 +30,8 @@ use crate::store::Store;
 On a terminal: every job and every run of the store, newest first, each run under the run
 whose agent started it, else under its job. A row shows the run's kind (orchestrator,
 worker, helper, decision, lens, audit, agent), its label else its purpose, state, model,
-time, tokens, spend, cache hit and skills; the panel above the rows gives the facts of
+time, tokens, spend and cache hit, and a run given skills has a line under its row that
+names each, ✓ before each it opened; the panel above the rows gives the facts of
 the job or run in view, the skills it was given and the skill files it opened. Tokens
 with ≈ are a tally of each model call while the run goes (Claude, agy); the vendor's
 total replaces it at the end. Codex and Cursor report tokens only at the end, Copilot
@@ -41,7 +42,7 @@ goes home, ? shows the keys, q quits.
 Elsewhere, or with --once: one line for each run in progress: purpose, label, run, status,
 vendor, model, effort, then job and packet when it has them, the orchestrator of a packet
 also pattern, musts and negotiables passed, and round; then elapsed_s, parent (the run
-whose agent started it), skills, tokens_from (turns while the counts are a tally, end
+whose agent started it), skills (✓ before each opened), tokens_from (turns while the counts are a tally, end
 once they are the vendor's total), tokens_input, tokens_output, cost_usd. `-` stands for
 not yet known. An open halt comes first as a HALT line; a stopped request keeps a line
 with what was blocked and why.")]
