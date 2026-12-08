@@ -44,3 +44,25 @@ roles:
 # on_block: request, a blocked must stops every orchestrator of the request; or packet,
 #   it stops only its own.
 loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }
+
+# The clean-up of a job, which super-code runs after the validated commit. Each lens is one
+# freehand agent of its purpose, run in this order on the job's branch. A lens may change
+# only the files the job changed, and its work is kept only when every must still passes.
+# Drop or reorder lenses here. The lens names are fixed: prune, ergonomics, architecture
+# (it answers whether the change calls for a new structure of the repository, and edits
+# nothing), and commenting, last of the writers so that comments match the final code.
+# small_below: a change of fewer changed lines (added plus removed) gets one run of the
+#   `small` purpose instead of the lenses and the audit.
+# audit: one read-only review of the whole result; each blocking finding goes to one fix
+#   run of the `fix` purpose. Leave it out for no audit.
+# lens_timeout_s: how long one run of a lens may take.
+clean:
+  small_below: 50
+  small: code-clean-small
+  lenses:
+    - { lens: prune, purpose: code-clean-prune }
+    - { lens: ergonomics, purpose: code-clean-ergonomics }
+    - { lens: architecture, purpose: code-clean-architecture }
+    - { lens: commenting, purpose: code-clean-commenting }
+  audit: { purpose: code-clean-audit, fix: freehand }
+  lens_timeout_s: 1800

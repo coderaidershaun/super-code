@@ -153,3 +153,20 @@ CREATE TABLE IF NOT EXISTS check_record (
     counted   INTEGER NOT NULL DEFAULT 0,
     at        TEXT    NOT NULL
 );
+
+-- Each step of a job's clean-up, in order: a lens, the audit, its fix, or the push.
+CREATE TABLE IF NOT EXISTS clean_step (
+    job      TEXT    NOT NULL REFERENCES job (id),
+    step     TEXT    NOT NULL,
+    position INTEGER NOT NULL,
+    -- committed, unchanged, discarded, failed, answered, audited, pushed, not_pushed.
+    status   TEXT    NOT NULL,
+    purpose  TEXT,
+    -- The runs of the step as a JSON array of ids.
+    runs     TEXT    NOT NULL,
+    commit_hash TEXT,
+    -- What the report says of the step.
+    detail   TEXT    NOT NULL,
+    at       TEXT    NOT NULL,
+    PRIMARY KEY (job, step)
+) WITHOUT ROWID;

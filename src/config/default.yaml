@@ -38,28 +38,46 @@ code-orchestration:
   effort: high
   skills: [agent-prompting]
 
-code-clean-architecture:
-  vendor: claude
-  model: fable
-  effort: high
-  skills: [code-improve-codebase-architecture]
-
-code-clean-ergonomics:
-  vendor: claude
-  model: opus
-  effort: xhigh
-  skills: [code-ergonomics, code-philosophy, code-commenting]
-
+# The clean-up after the validated commit, one lens after another (config-orchestration.yaml
+# sets the order). Each lens is a freehand agent with its skills, on the job's changed files.
 code-clean-prune:
   vendor: claude
   model: opus
   effort: medium
   skills: [code-smells]
 
-# gpt-6-luna is the only current model Codex lists; gpt-5.6-terra is legacy.
+code-clean-ergonomics:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: [code-ergonomics, code-philosophy]
+
+# Answers whether the change calls for a new structure of the repository; edits nothing.
+code-clean-architecture:
+  vendor: claude
+  model: fable
+  effort: high
+  skills: [code-improve-codebase-architecture]
+
+code-clean-commenting:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: [code-commenting]
+
+# The one clean-up run of a change too small for every lens.
+code-clean-small:
+  vendor: claude
+  model: opus
+  effort: medium
+  skills: [code-essentials, code-commenting]
+
+# The last, read-only review, in a fresh context. Point it at a frontier model of another
+# vendor when one is available: a weak model of another vendor is worse than a strong one
+# of the same vendor.
 code-clean-audit:
-  vendor: codex
-  model: gpt-6-luna
+  vendor: claude
+  model: fable
   effort: high
   skills: []
 

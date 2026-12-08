@@ -210,7 +210,7 @@ fn start_one(
     let prompt_path = dir.join(PROMPT_FILE);
     fs::write(&prompt_path, prompt).map_err(io(&prompt_path))?;
 
-    let binary = std::env::current_exe().map_err(io(Path::new("super-code")))?;
+    let (binary, path) = this_binary()?;
     let log = File::create(dir.join(LOG_FILE)).map_err(io(&dir.join(LOG_FILE)))?;
     let errors = File::create(dir.join(ERROR_FILE)).map_err(io(&dir.join(ERROR_FILE)))?;
     let store_folder = store
@@ -218,17 +218,6 @@ fn start_one(
         .parent()
         .unwrap_or(Path::new("."))
         .to_path_buf();
-    // The orchestrator and its workers call `super-code` by name, so this very
-    // binary comes first on their PATH, installed or not.
-    let mut path: Vec<PathBuf> =
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
-    if let Some(folder) = binary.parent() {
-        path.insert(0, folder.to_path_buf());
-    }
-    let path = std::env::join_paths(path).map_err(|error| Error::Io {
-        path: binary.clone(),
-        source: std::io::Error::other(error),
-    })?;
     let mut child = Command::new(&binary)
         .arg("run")
         .args(["--purpose", ORCHESTRATION, "--config", config])
@@ -278,8 +267,30 @@ fn start_one(
     }
 }
 
+/// This very binary, and a PATH that has its folder first: an agent and the
+/// agents it starts call `super-code` by name, installed or not.
+///
+/// # Errors
+/// [`Error::Io`] when the binary or the PATH cannot be known.
+pub(super) fn this_binary() -> Result<(PathBuf, std::ffi::OsString), Error> {
+    let binary = std::env::current_exe().map_err(|source| Error::Io {
+        path: PathBuf::from("super-code"),
+        source,
+    })?;
+    let mut path: Vec<PathBuf> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    if let Some(folder) = binary.parent() {
+        path.insert(0, folder.to_path_buf());
+    }
+    let path = std::env::join_paths(path).map_err(|error| Error::Io {
+        path: binary.clone(),
+        source: std::io::Error::other(error),
+    })?;
+    Ok((binary, path))
+}
+
 /// The run id of the `started` event at the head of a run's output.
-fn recorded_run(log: &Path) -> Option<i64> {
+pub(super) fn recorded_run(log: &Path) -> Option<i64> {
     let text = fs::read_to_string(log).ok()?;
     let first: serde_json::Value = serde_json::from_str(text.lines().next()?).ok()?;
     first["run"].as_i64()

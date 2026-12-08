@@ -412,7 +412,7 @@ For a freehand packet, the CLI could run the loop itself, with no orchestrator a
 - **Parallel writers inside a packet.** `super-code tree new [--label L]` makes a worktree from a snapshot of the caller's tree, on branch `super-code/<N>/o<k>-w<m>`, and prints its path. `super-code tree merge <path>` commits the worker's tree on its branch, commits the orchestrator's tree, and merges the worker's branch into it. On a conflict it leaves the conflict markers, prints the files and exits 1, and the orchestrator resolves them. `run` refuses to start a run whose `--cwd` is already the `--cwd` of a running run of the same packet. That makes "each writer gets its own worktree" enforced rather than asked. A single freehand worker works in the orchestrator's own worktree, because only one writer runs there at a time.
 - **Merge of the request.** `packets merge <N>` makes the worktree `<N>/merged` from the base and merges each `done` or `done_with_shortfalls` packet branch in order (o1, o2 and so on). On a conflict it stops, prints the files and exits 1. The lead resolves them in that tree and runs `packets merge <N> --continue`. `packets verify` then runs every packet's command checks on the merged tree.
 - **Apply.** `packets apply <N>` runs `git diff <base> <merged>`, checks it with `git apply --check` against the person's working tree, and applies it with `git apply` only if it applies cleanly (*as built*: without `--3way`, which would write the person's index). Otherwise it prints the branch `super-code/<N>/merged` for the person to merge by hand. CAUTION: this changes the person's working tree. The lead runs it only after the person says yes to the report.
-- **Left to the lead's judgement:** resolving merge conflicts, and whether to ask the person to apply a result that has shortfalls. **Left to the person:** applying, and `packets clean <N>`, which removes the job's worktrees and branches. Nothing is removed automatically.
+- **Left to the lead's judgement:** resolving merge conflicts, and whether to ask the person to apply a result that has shortfalls. **Left to the person:** applying, and `packets remove <N>` (*renamed* from `packets clean` when the clean-up of section 19 took that word), which removes the job's worktrees and local branches. Nothing is removed automatically.
 - A folder that is not a git repository is refused at `packets start` (*changed*: first designed as the halt `no-git`). It is a property of the project, not a fault of the workflow, so the lead is told to run `git init`.
 - **The commit of the validated work** (added after the first build, at the owner's rule "Once validation has passed, code should be committed"). See section 18.
 
@@ -429,18 +429,19 @@ super-code packets confirm <N> --hash <h> --said "<the person's reply>"
 super-code packets start <N> [--config NAME]
 super-code packets wait <N> [--timeout SECONDS]
 super-code packets merge <N> [--continue]
-super-code packets verify <N>
+super-code packets verify <N> [--config NAME]
 super-code packets apply <N>
 super-code packets show <N> [--all]
 super-code packets stop <N>
-super-code packets clean <N>
+super-code packets remove <N>
+super-code clean <N> [--config NAME]
 ```
 
 - **`new`** reads `orchestrators.txt`, makes `o<k>/` with an empty `job.md` and a `validation.yaml` skeleton whose comments state the format and the rules of 3.3, records each packet as `written`, and prints 9.1. It refuses if the job folder has no `brief.md`.
 - **`ready`** applies 3.3 to every packet. Then, for each packet whose `job.md` changed since the last `ready`, it fits `job.md` into `fitted.md` with the code of `super-code prompt --purpose code-orchestration` in improve mode, and makes the pattern decision of section 5. It prints the screen (9.3). The hash covers every `job.md`, `fitted.md` and `validation.yaml` of the job and every recorded decision.
 - **`confirm`** refuses unless the hash equals the hash of the files and decisions now. It records the hash, the time and the person's words.
 - **`start`** refuses while a halt is open, while the job is unconfirmed, or when the files no longer match the hash. It makes the base and the worktrees, then starts one detached `super-code run --purpose code-orchestration --label "<label>" --cwd <worktree> --prompt-file <assembled>` per packet, with `SUPER_CODE_JOB`, `SUPER_CODE_PACKET`, `SUPER_CODE_BASE` and `SUPER_CODE_STORE` in its environment. It prints `{"packet":"o1","run":7,"tree":"..."}` for each packet.
-- **`wait`** blocks until every packet has ended or the request is stopped. It prints one line per packet with its status, and 9.4 on a stop.
+- **`wait`** blocks until every packet has ended or the request is stopped (*as built, after a real run*: and until no run of a packet is still alive, since an orchestrator that recorded `check done` once started one more worker whose work missed the merge; `merge` refuses on the same test). It prints one line per packet with its status, and 9.4 on a stop.
 - **`merge`**, **`verify`** and **`apply`** are as in section 7. `verify` refuses while a packet is running. The report is in 9.5.
 - **`show`** prints the screen, with negotiables when `--all` is given, and each check's latest record once the job has started.
 - **`stop`** stops the request as in 6.5, without a block. The person asks for it through the lead.
@@ -570,7 +571,10 @@ o1 "JSON output for report": done. Pattern freehand; workers: run 8 freehand cla
    N2 pass  orchestrator's word: README.md:88 has `ledger report --json`
 o2 "CSV export": done_with_shortfalls ...
 Outside super-code: none seen. (agy runs: cannot tell.)
-To apply to your working tree: super-code packets apply 4
+Committed: <hash> on super-code/4/merged.
+
+<the clean-up report of 19.7>
+To try the result in your working tree, uncommitted: super-code packets apply 4
 ```
 
 A command check that passed in its own worktree but fails on the merged tree is shown as `FAIL on the merged tree (passed in o1's tree)`, and the lead says so first.
@@ -597,7 +601,7 @@ A command check that passed in its own worktree but fails on the merged tree is 
 
 Packet statuses: `written`, `confirmed`, `running`, `done`, `done_with_shortfalls`, `blocked`, `stopped`, `unfinished`, `failed`. Job statuses: `written`, `confirmed`, `running`, `stopped`, `ended`, `merged`, `verified`, `applied`.
 
-**`watch`.** An orchestrator's line gains `job=4 packet=o2 pattern=freehand musts=3/5 negotiables=1/2 round=2`. A worker's line gains `job=4 packet=o2`. A job that is `stopped`, or has a packet that is `blocked`, `unfinished` or `failed`, keeps a line until `packets verify` or `packets clean` has run for it: `job=4 status=stopped blocked=o2/M3 reason="..."`.
+**`watch`.** An orchestrator's line gains `job=4 packet=o2 pattern=freehand musts=3/5 negotiables=1/2 round=2`. A worker's line gains `job=4 packet=o2`. A job that is `stopped`, or has a packet that is `blocked`, `unfinished` or `failed`, keeps a line until `packets verify` or `packets remove` has run for it: `job=4 status=stopped blocked=o2/M3 reason="..."`.
 
 ## 11. Halts
 
@@ -715,20 +719,107 @@ Phase 2 built this design on the branch `feat/halt-packets-orchestration`, in fo
 - `packets start` writes `.super-code/.gitignore` first, so the job folders and the store never enter the base.
 - `tree new` finds the main repository through `git rev-parse --git-common-dir`, so it works from inside a worktree.
 - `packets apply` refuses until `packets verify` has passed; `verify` exits 1 when a must fails on the merged tree, and lists those first.
-- `packets clean` also deletes the base ref and sets the job `cleaned`.
+- `packets clean` (now `packets remove`) also deletes the base ref and sets the job `removed`.
 - The store is opened by its real path, so a store named relative to one folder is the same store to a run started in a worktree. A real run found two stores before this.
 
 **Not built.** `--json` on the lead's commands; the `packets start --direct` variant of 6.7; the seeded-skill hash warning; the resume of a stopped request; and `wait`'s suggestion of a one-time resume for an `unfinished` packet (it reports the status only).
 
 ## 18. The commit of the validated work
 
-The owner's rule: "Once validation has passed, code should be committed. Then we will move on to the final step." The final step is not defined yet; it is expected to be the clean-up passes (prune, ergonomics, architecture, audit) on the validated code. The commit is the checkpoint between them, made by the CLI, never left to an agent.
+The owner's rule: "Once validation has passed, code should be committed. Then we will move on to the final step." The final step is the clean-up of section 19. The commit is the checkpoint between them, made by the CLI, never left to an agent.
 
 - **When.** At the moment `packets verify` passes on the merged tree: every must of every orchestrator passes there, by command or, for an observe check, by the orchestrator's recorded word. If a must fails there, or an orchestrator ended `blocked`, `stopped`, `unfinished` or `failed`, nothing is committed and verify exits 1. No extra yes from the person: they confirmed the validation, and the commit is the record that it was met.
 - **Negotiables** not met do not prevent the commit; the message lists them with their reasons.
-- **Where.** On the job's branch `super-code/<N>/merged`, in the merged worktree, never on the person's branch or the default branch. The branch is first set back to the base with `git reset --soft`, so the commit holds the whole validated change at once and its parent is the base. The per-orchestrator branches keep their history. The hash is recorded in the store (table `validated_commit`) and printed: `Committed: <hash> on super-code/<N>/merged.` The person's tree still changes only at `apply`, on their yes. Nothing is pushed.
+- **Where.** On the job's branch `super-code/<N>/merged`, in the merged worktree, never on the person's branch or the default branch. The branch is first set back to the base with `git reset --soft`, so the commit holds the whole validated change at once and its parent is the base. The per-orchestrator branches keep their history. The hash is recorded in the store (table `validated_commit`) and printed: `Committed: <hash> on super-code/<N>/merged.` The person's tree still changes only at `apply`, on their yes. The push comes after the clean-up (19.6).
 - **The message** is built from recorded facts, with no model call: the first line of the brief (without `Goal:`, capitalised, cut at a word to 72 characters), a line saying super-code validated job N, then for each orchestrator its label, the musts proved by command and by the orchestrator's word out of its musts, and each negotiable not met with its reason. It holds no personal data. The commit is authored by `super-code` with an empty e-mail address.
 - **Hooks** of the person's repository run as normal. A hook that rewrites files (a formatter, an end-of-file fixer) leaves them changed in the tree; those files are added and the commit is tried once more. A hook that still refuses is not a halt: it is a fault of the work, treated like a must that fails on the merged tree. The branch is put back as it was, verify exits 1 with the hook's output, the lead has the fix made through the orchestrators' loop, and runs `verify` again, which commits on success.
 - **Untracked files** that the checks wrote on the merged tree, such as build output git does not ignore, are not added: the commit holds what was merged and verified.
 
 Built and tested with fakes (the commit, its message and parent, a refusing hook, a rewriting hook, the refusal of a folder without git), and proven by a real run on Claude: the commit sits on `super-code/1/merged`, its parent is the base, it holds `bin/greet` and `bin/bye`, and the person's branch still has only its own commit.
+
+## 19. The clean-up, after the validated commit
+
+The owner's request: when the validated commit exists, the orchestrators are finished, and the pipeline calls a clean-up deterministically. It covers pruning (dead and old code), code smells and rot, code philosophy, ergonomics, commenting (which the owner calls very important) and architecture, all on the job's own diff. Then a commit and a push. Nothing is merged into the default branch.
+
+### 19.1 The shape: the CLI is the orchestrator
+
+A fixed pipeline of freehand agents, one per lens, run one after another, each gated by the job's own validation. This is the "Pipeline" pattern of the agent-orchestration skill: cheap fixed stages, and a program that checks each stage.
+
+- **Not in parallel.** The lenses edit the same files, and each depends on the last: comments must describe the final names and structure.
+- **Not one agent with every skill.** That is about ten thousand words of rules in one context, one model for every lens, and lenses mixed that are clearer apart.
+- **Not an orchestrator agent.** The order is fixed, and the judgement that matters, "behaviour did not change", is the validation's command checks, which the CLI runs. An agent in that seat would be paid to do what a program does.
+- Each lens agent is freehand inside its lens. Its prompt gives the diff range, its lens in one sentence, and its limits. Its skills come from its purpose. It gets no method.
+
+### 19.2 Trigger and steps
+
+- `packets verify` goes straight on to the clean-up after it makes the validated commit. `super-code clean <N> [--config NAME]` runs it alone, or resumes it: each step is recorded in the store (table `clean_step`), and a recorded step is not run again, except a push that did not happen. `verify` refuses a job that is committed already, because a second commit from the base would fold the clean-up's commits into it.
+- The clean-up works in the merged worktree, on `super-code/<N>/merged`, on top of the validated commit. Before each step it puts that worktree back to its last commit (`git reset --hard`, `git clean -fd`): the worktree is super-code's own.
+- The steps, from `config-orchestration.yaml` (`clean:`), in order: `prune` (code-smells, with its rot, naming and brittleness files), `ergonomics` (code-ergonomics and code-philosophy), `architecture`, `commenting` (code-commenting, last of the writers), then `audit`, `audit-fix` when the audit found a blocking defect, and `push`. A person may drop or reorder lenses there. The lens names are fixed, because each has its own prompt; `config check` refuses an unknown or repeated one, and a purpose no config holds.
+- Each lens is a purpose: `code-clean-prune`, `code-clean-ergonomics`, `code-clean-architecture`, `code-clean-commenting`, `code-clean-small` and `code-clean-audit`. Their vendor, model, effort and skills are the owner's to set. `code-clean-ergonomics` lost `code-commenting`, which is now its own lens.
+- **Cost guard.** When the job's diff has fewer changed lines (added plus removed, from `git diff --numstat`) than `clean.small_below`, the lenses, the architecture question and the audit are replaced by one run of `code-clean-small`, with `code-essentials` and `code-commenting`. The default is 50. Below that, the whole change fits on one screen, and one reader with the one-page digest sees all of it; the separate lenses pay off when there is enough code for names, structure and comments to drift apart. The real runs below cost about $0.01 for each haiku lens and $0.12 for a sonnet audit, so the full pipeline costs five to ten times the small run. The number is a placeholder to tune from real costs.
+- Each run is `super-code run` started by the clean-up and waited for, so it is recorded, timed and costed like any run, with `--timeout` from `clean.lens_timeout_s` (1800). Its prompt, output and errors are kept in `.super-code/jobs/<N>/clean/`.
+
+### 19.3 Scope, enforced by the CLI
+
+- A lens may change only the files the job changed (base to validated commit), and delete only the files the job added. After the lens, super-code stages its change and checks it. A file outside that scope discards the lens's whole change, and the report says which file.
+- *Changed from the lead's decision:* **a new file is never staged**, rather than discarding the lens. A real run showed why: each haiku lens ran Python to check its work, Python wrote `__pycache__/calc.cpython-314.pyc`, and the first rule discarded every lens for a file it never meant to make. Now new files are left out and listed in the report ("new files are never kept"). A lens that moves code into a new file breaks the code it left; the gate catches that, and the lens is resumed and then discarded.
+- **No exception for renames.** A name the job added is used only by code the job added or changed. A use in a file the job did not touch would mean that file named something that did not exist before the job. So renaming the job's own names never needs a file outside the scope. Renaming an older name is outside the clean-up's mandate.
+- The scope is by file, not by line. The prompt tells the lens to work on the job's change and leave older code alone; the CLI checks only files.
+- **Flags are permanent.** A lens's diff may not remove a comment line that carries `SMELL:`, `SAFETY:`, `WARNING:` or `HAZARD:` (any case; the line must start as a comment, so a string such as `"warning: ..."` is not a flag). It may when the flagged code goes too, which super-code reads as: the first line after the flag in the old file that is neither blank nor a comment is removed in the same diff. A flag that is reworded or moved within its file is kept: an added line carries the same marker. Anything else is out of scope: the change is discarded and the report names the flag. A warning written without one of these markers cannot be told by a program.
+
+### 19.4 The gate
+
+- After each writing lens, super-code runs every must's command of every packet again, and every negotiable's command that passed on the merged tree (an extension of the lead's decision: no lens may lose what the validated commit had). A must that rests on the orchestrator's word cannot be run again; the report says how many there are.
+- All pass: the staged change is committed on the job's branch, with the repository's hooks, as its own commit. The message is built by the CLI: `super-code clean-up of job <N>: <lens>`, then the purpose and runs, the files, and the lines added and removed. A rewriting hook has its files added and the commit tried once more; a refusing hook counts as a failed check.
+- A failure: the lens agent is resumed once with each failure and the end of its output, and told its changes so far are staged. The commands' leftovers are removed first. If a check still fails, the change is discarded, the report says so, and the next lens runs.
+- A lens that changes nothing is a valid result and makes no commit. A run that fails or times out keeps nothing.
+- The clean-up never blocks the job: the validated commit stands.
+
+### 19.5 Architecture and audit
+
+- **Architecture** answers one question about the changed code and the modules it touches: does this change call for a material change to the structure of the repository? It writes `{"answer": "yes"|"no", "reasons": [...]}` to `jobs/<N>/clean/architecture.json`, and on yes the design brief its skill ends with to `architecture-brief.md`. An answer that is missing or unreadable, or a yes without a brief, gets one resume; then the step is recorded as failed. The report prints the answer and reasons; on yes it names the brief and says to start it as a new `/super-code` job, with its own brief and validation.
+- **This lens edits nothing** (my answer to the lead's question). Any edit is discarded and noted. Small local fixes belong to prune and ergonomics, whose scope rule already allows them; a material change to structure is new work that needs its own validation. Letting this lens make "contained" changes would put the line in the model's judgement, which is what the gate exists to avoid.
+- **Audit** reads only, in a fresh context, by `code-clean-audit`. The shipped default is Claude Fable at high effort, with a comment to point it at another vendor's frontier model when one is available: this machine's Codex catalog has only a small model, and the orchestration skill says not to use a weak model of another vendor as reviewer. It writes `{"findings": [{"severity", "file", "line", "claim", "evidence"}]}` to `audit.json`. super-code keeps a finding only when its file exists in the tree and its line is in that file, and reports how many it dropped. Each blocking finding goes to one fix run of `clean.audit.fix` (`freehand`), gated like any lens. Nothing loops beyond that. Any edit by the audit is discarded.
+
+### 19.6 The push
+
+- When the pipeline has finished, super-code pushes `super-code/<N>/merged` to the branch `super-code/<N>` of `origin`, or of the only remote. Never by force, with the repository's hooks, and with `GIT_TERMINAL_PROMPT=0` and an SSH in batch mode, so a push that needs a password fails instead of waiting. The pushed hash is recorded and printed: `Pushed: super-code/1/merged to origin as super-code/1, at <hash>.`
+- **No remote, or a refused push, is not a halt** (the lead's lean, kept). The work is safe on its local branch, and nothing in the workflow is broken. The report says `Not pushed: ...` with git's words, the command exits 0, and `super-code clean <N>` tries the push again.
+- No pull request and no merge. The person's checked-out branch and files are untouched.
+- **`apply` stays**, with a narrower meaning: it copies the job's whole result, clean-up commits included, into the person's working tree as uncommitted changes, for trying it without merging and for a repository with no remote. When the owner decides how merging works, `apply` may give way to it.
+- `packets clean` is renamed `packets remove`, since `clean` now names the clean-up. It removes the worktrees and the local branches; a pushed branch stays on the remote.
+
+### 19.7 The report
+
+Printed after the verify report, by `packets verify` and by `super-code clean`, and shown unchanged by the lead. From the store only. A real run (clean5 below):
+
+```
+Clean-up of job 1, from the validated commit 4668bb2fa5: the change has 18 changed lines, so each lens ran.
+prune (code-clean-prune, run 5 claude/haiku/low, 0m15s, $0.01): committed ae5975c8c1 after all 3 gating checks passed: calc.py; +0 -4
+ergonomics (code-clean-ergonomics, runs 6, 7 claude/haiku/low, 0m28s, $0.02): committed ea6f7cb5ba after all 3 gating checks passed: calc.py; +3 -3
+architecture (code-clean-architecture, run 8 claude/haiku/low, 0m09s, $0.01): no. The change adds one new standalone file, calc.py, ...
+commenting (code-clean-commenting, runs 9, 10 claude/haiku/low, 0m27s, $0.02): changed nothing
+audit (code-clean-audit, run 11 claude/sonnet/low, 0m15s, $0.12): 0 finding(s), 0 blocking
+Pushed: super-code/1/merged to origin as super-code/1, at ea6f7cb5ba.
+Clean-up: 1m35s and $0.17 over 7 run(s).
+```
+
+(The build since adds "after one retry, " to a step that needed its retry.)
+
+### 19.8 Faults of the workflow
+
+Fail fast and loud still holds for these: a lens run that does not start (a missing skill, a refused model, a vendor not installed) raises the halt `clean-run-failed`; a check that cannot be started raises `check-cannot-run`; a merged worktree that is gone or no longer holds the validated commit raises `worktree-failed`; a clean-up purpose that no config holds raises `config-orchestration-invalid` at `packets start`, before any orchestrator is paid for. A lens that fails its gate is not a fault of the workflow.
+
+### 19.9 Proof
+
+Tests with fake vendors: each lens kept only inside its limits (a commit, a file out of scope, the architecture answer, a removed `SMELL:` flag, an audit finding dropped for want of a line, a blocking finding whose fix breaks a must and is discarded after its retry, the push to a bare remote); a small change with one run, the refusal before the validated commit, a second `clean` that runs nothing again, and `verify` refused after the commit; a lens resumed once and committed; `wait` and `merge` waiting for a run that outlives `check done`; the scope and flag rules as unit tests.
+
+Real runs on Claude (haiku/low lenses with their real skills, sonnet/low audit), each in a fresh scratch repository with a bare repository as `origin`. The job wrote `calc.py` with a dead function `old_total`, poor names `xs` and `t`, a restating comment and a `SMELL:` flag; `small_below` was lowered to 10 for these runs, as the change has 18 lines.
+
+- clean1: every writing lens discarded for `__pycache__`, which led to the new-file rule of 19.3.
+- clean2: prune removed `old_total` and ergonomics renamed `xs` to `numbers`, each its own commit, with the musts passing after each; architecture answered no with reasons; the `SMELL:` flag is still in the pushed file; the audit gave two notes with file and line; `super-code/1` on the bare remote is the branch's tip; the person's `main` has only its own commit. Clean-up 1m10s, $0.15.
+- clean5, with a must the lenses could not see into (a script in the packet that checks the restating comment is there): ergonomics and commenting each broke it, and each was resumed with the failure. Ergonomics fixed it and was committed; commenting put its change back and changed nothing. Clean-up 1m35s, $0.17.
+
+**Not seen in a real run:** a lens discarded after its retry (the models repaired or reverted), an audit with a blocking finding and its fix, an architecture yes with a brief, a push to a hosted remote, and lenses on Codex or Antigravity. These are covered by the fake tests only.
+
+**Found by the real runs and not fixed here:** a worker that runs Python in its worktree leaves `__pycache__` behind, and the worktree commit of `packets merge` adds every file git does not ignore, so the validated commit of clean2 holds a `.pyc` file. In a repository that ignores its caches this cannot happen. The fix belongs to the merge step (for example, commit only what the packet's workers changed on purpose), and is a decision for the owner.

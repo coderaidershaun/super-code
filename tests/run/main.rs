@@ -4,6 +4,7 @@
 //! real vendor or the network.
 
 mod check;
+mod clean;
 mod configs;
 mod decide;
 mod discover;

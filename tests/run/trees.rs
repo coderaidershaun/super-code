@@ -9,7 +9,7 @@ use std::process::Command;
 use crate::packets::{VALIDATION, confirmed};
 use crate::support::{Fake, stderr_of};
 
-fn git(fake: &Fake, args: &[&str]) -> String {
+pub fn git(fake: &Fake, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(args)
         .current_dir(fake.project_file(""))
@@ -25,7 +25,7 @@ fn git(fake: &Fake, args: &[&str]) -> String {
 
 /// A started job in a repository with one commit and one file not yet
 /// committed; returns each packet's orchestrator run and worktree.
-fn started() -> (Fake, Vec<(i64, PathBuf)>) {
+pub fn started() -> (Fake, Vec<(i64, PathBuf)>) {
     let fake = confirmed(VALIDATION);
     git(&fake, &["init", "-q"]);
     fs::write(fake.project_file("kept.txt"), "kept\n").expect("kept");
@@ -58,7 +58,7 @@ fn as_orchestrator(fake: &Fake, packet: &str, run: i64, args: &[&str]) -> assert
 
 /// Writes `text` into out.txt of a packet's worktree and has its orchestrator
 /// end the job.
-fn finish(fake: &Fake, packet: &str, (run, tree): &(i64, PathBuf), text: &str) {
+pub fn finish(fake: &Fake, packet: &str, (run, tree): &(i64, PathBuf), text: &str) {
     fs::write(tree.join("out.txt"), text).expect("work");
     as_orchestrator(
         fake,
@@ -112,7 +112,7 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
     let base = git(&fake, &["rev-parse", "refs/super-code/1/base"]);
     let person = git(&fake, &["log", "--format=%s"]);
     let applied = fake.stdout_of(&["packets", "apply", "1"]);
-    let cleaned = fake.stdout_of(&["packets", "clean", "1"]);
+    let removed = fake.stdout_of(&["packets", "remove", "1"]);
 
     assert!(merged.starts_with("merged job=1 tree=") && merged.ends_with("packets=o1,o2\n"));
     assert!(
@@ -131,8 +131,13 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
         "{report}"
     );
     assert!(
+        report
+            .contains(" on super-code/1/merged.\n\nClean-up of job 1, from the validated commit "),
+        "{report}"
+    );
+    assert!(
         report.ends_with(
-            " on super-code/1/merged.\nTo apply to your working tree: super-code packets apply 1\n"
+            "To try the result in your working tree, uncommitted: super-code packets apply 1\n"
         ),
         "{report}"
     );
@@ -152,7 +157,7 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
         fs::read_to_string(fake.project_file("out.txt")).expect("out"),
         "hello\n"
     );
-    assert_eq!(cleaned, "cleaned job=1 worktrees=3 branches=3\n");
+    assert_eq!(removed, "removed job=1 worktrees=3 branches=3\n");
     assert_eq!(git(&fake, &["branch", "--list", "super-code/*"]), "");
 }
 
@@ -348,4 +353,56 @@ fn a_folder_without_git_is_refused_at_start() {
         said.contains("is not a git repository; a job needs git"),
         "{said}"
     );
+}
+
+#[test]
+fn wait_and_merge_wait_for_a_run_that_outlives_check_done() {
+    let (fake, packets) = started();
+    let (run, tree) = &packets[0];
+    fake.set("sleep", "20");
+    let mut late = std::process::Command::new(assert_cmd::cargo::cargo_bin("super-code"))
+        .args(["run", "--purpose", "freehand", "--cwd"])
+        .arg(tree)
+        .arg("late work")
+        .current_dir(fake.project_file(""))
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", fake.path("bin").display()),
+        )
+        .env("FAKE_STATE", fake.path("state"))
+        .env("SUPER_CODE_STORE", fake.path("store"))
+        .env(
+            "SUPER_CODE_PACKET",
+            fake.project_file(".super-code/jobs/1/o1"),
+        )
+        .env("SUPER_CODE_RUN", run.to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("late worker");
+    let started = std::time::Instant::now();
+    while !fake
+        .stdout_of(&["watch", "--once"])
+        .contains("purpose=freehand")
+    {
+        assert!(started.elapsed().as_secs() < 10, "the late run never ran");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    finish(&fake, "o1", &packets[0], "hello\n");
+    finish(&fake, "o2", &packets[1], "hello\n");
+
+    let waited = fake
+        .super_code(&["packets", "wait", "1", "--timeout", "1"])
+        .assert()
+        .code(1);
+    let merged = fake.super_code(&["packets", "merge", "1"]).assert().code(1);
+
+    late.kill().expect("kill");
+    late.wait().expect("wait");
+    assert!(
+        stderr_of(waited.get_output()).contains("still at work after the timeout: o1"),
+        "{}",
+        stderr_of(waited.get_output())
+    );
+    assert!(stderr_of(merged.get_output()).contains("o1 still at work"));
 }

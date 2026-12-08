@@ -244,13 +244,26 @@ pub enum Committed {
 
 /// Makes one commit in the worktree `dir` that holds everything its branch
 /// changed since `base`, so that the repository's hooks see the whole change.
-/// A hook that rewrites files has them added, and the commit is tried once
-/// more. When the hooks still refuse, the branch is put back as it was.
+/// When the hooks refuse, the branch is put back as it was.
 ///
 /// # Errors
 /// [`GitError`] for a failure of git itself.
 pub fn commit_change(dir: &Path, base: &str, message: &str) -> Result<Committed, GitError> {
     let before = git(dir, &["rev-parse", "HEAD"])?;
+    git(dir, &["reset", "-q", "--soft", base])?;
+    let committed = commit_staged(dir, message)?;
+    if let Committed::Refused(_) = committed {
+        git(dir, &["reset", "-q", "--soft", &before])?;
+    }
+    Ok(committed)
+}
+
+/// Commits what is staged in `dir`, with the repository's hooks. A hook that
+/// rewrites files has them added, and the commit is tried once more.
+///
+/// # Errors
+/// [`GitError`] for a failure of git itself.
+pub fn commit_staged(dir: &Path, message: &str) -> Result<Committed, GitError> {
     let file = scratch_path("message");
     fs::write(&file, message).map_err(|error| GitError {
         args: "commit".to_owned(),
@@ -259,7 +272,6 @@ pub fn commit_change(dir: &Path, base: &str, message: &str) -> Result<Committed,
     })?;
     let file_text = file.display().to_string();
     let commit = ["commit", "-q", "--allow-empty", "-F", &file_text];
-    git(dir, &["reset", "-q", "--soft", base])?;
     let mut rewritten = Vec::new();
     let mut done = output(dir, &commit, None)?;
     if !done.status.success() {
@@ -278,10 +290,65 @@ pub fn commit_change(dir: &Path, base: &str, message: &str) -> Result<Committed,
         let hash = git(dir, &["rev-parse", "HEAD"])?;
         return Ok(Committed::Done { hash, rewritten });
     }
-    git(dir, &["reset", "-q", "--soft", &before])?;
     let said =
         String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr);
     Ok(Committed::Refused(super::runner::tail(said.trim(), 2000)))
+}
+
+/// Puts the worktree `dir` back to its last commit: every change, staged or
+/// not, and every file git does not ignore and does not track, is gone.
+///
+/// # Errors
+/// [`GitError`].
+pub fn discard(dir: &Path) -> Result<(), GitError> {
+    git(dir, &["reset", "-q", "--hard", "HEAD"])?;
+    git(dir, &["clean", "-q", "-f", "-d"]).map(|_| ())
+}
+
+/// Puts the files of the worktree `dir` back to its index, and removes every
+/// file git neither tracks nor ignores: what commands run there left behind.
+///
+/// # Errors
+/// [`GitError`].
+pub fn tidy(dir: &Path) -> Result<(), GitError> {
+    git(dir, &["checkout", "-q", "--", "."])?;
+    git(dir, &["clean", "-q", "-f", "-d"]).map(|_| ())
+}
+
+/// The remote a job's branch is pushed to: `origin`, or the only remote.
+#[must_use]
+pub fn push_remote(dir: &Path) -> Option<String> {
+    let remotes = git(dir, &["remote"]).unwrap_or_default();
+    let remotes: Vec<&str> = remotes.lines().filter(|line| !line.is_empty()).collect();
+    if remotes.contains(&"origin") {
+        return Some("origin".to_owned());
+    }
+    match remotes.as_slice() {
+        [only] => Some((*only).to_owned()),
+        _ => None,
+    }
+}
+
+/// Pushes `local` to the branch `remote_branch` of `remote`, never by force,
+/// and with the repository's hooks. Git may not ask for a password or a
+/// passphrase, so a push that needs one fails instead of waiting.
+///
+/// # Errors
+/// What git said when it refused or failed.
+pub fn push(dir: &Path, remote: &str, local: &str, remote_branch: &str) -> Result<(), String> {
+    let spec = format!("refs/heads/{local}:refs/heads/{remote_branch}");
+    let mut command = command(dir, &["push", "-q", remote, &spec], None);
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    let done = command.output().map_err(|error| error.to_string())?;
+    if done.status.success() {
+        return Ok(());
+    }
+    let said =
+        String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr);
+    Err(super::runner::tail(said.trim(), 1000).replace('\n', " | "))
 }
 
 /// True when `branch` is already part of `HEAD` in `dir`.

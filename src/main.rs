@@ -45,6 +45,7 @@ enum Command {
     Packets(packets::PacketsOptions),
     Check(check::CheckOptions),
     Tree(tree::TreeOptions),
+    Clean(packets::clean::CleanOptions),
 }
 
 fn main() -> ExitCode {
@@ -69,6 +70,7 @@ fn main() -> ExitCode {
         Command::Packets(options) => finish(packets::run(&cwd, &options)),
         Command::Check(options) => finish(check::run(&cwd, &options)),
         Command::Tree(options) => finish(tree::run(&cwd, &options)),
+        Command::Clean(options) => finish(packets::clean::run(&cwd, &options)),
     }
 }
 

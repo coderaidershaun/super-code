@@ -90,6 +90,20 @@ fn stop_text(place: &JobPlace, packets: &[PacketRecord], stop: &Value) -> String
     )
 }
 
+/// True while a packet's orchestrator may still work, or any of its runs is
+/// alive: an orchestrator that recorded `check done` may still start a worker,
+/// and that work would miss the merge.
+///
+/// # Errors
+/// The errors of the store.
+pub(super) fn is_working(store: &Store, packet: &PacketRecord) -> Result<bool, Error> {
+    if WORKING.contains(&packet.status.as_str()) {
+        return Ok(true);
+    }
+    let runs = store.runs_of_packet(&packet.dir)?;
+    Ok(runs.iter().any(|run| run.status == "running"))
+}
+
 /// # Errors
 /// The open halt, [`Error::Job`] at the timeout, and the errors of the store.
 pub(super) fn wait(place: &JobPlace, store: &Store, timeout: Option<u64>) -> Result<(), Error> {
@@ -107,9 +121,10 @@ pub(super) fn wait(place: &JobPlace, store: &Store, timeout: Option<u64>) -> Res
             .and_then(|job| job.stop_reason.as_deref())
             .and_then(|text| serde_json::from_str::<Value>(text).ok());
         let stopped = job.as_ref().is_some_and(|job| job.status == "stopped");
-        let working = packets
-            .iter()
-            .any(|packet| WORKING.contains(&packet.status.as_str()));
+        let mut working = false;
+        for packet in &packets {
+            working |= is_working(store, packet)?;
+        }
         if stopped || !working {
             let mut text: String = packets
                 .iter()
@@ -124,11 +139,12 @@ pub(super) fn wait(place: &JobPlace, store: &Store, timeout: Option<u64>) -> Res
             return print_to_stdout(&text);
         }
         if timeout.is_some_and(|seconds| started.elapsed() >= Duration::from_secs(seconds)) {
-            let running: Vec<String> = packets
-                .iter()
-                .filter(|packet| WORKING.contains(&packet.status.as_str()))
-                .map(|packet| packet.id.clone())
-                .collect();
+            let mut running = Vec::new();
+            for packet in &packets {
+                if is_working(store, packet)? {
+                    running.push(packet.id.clone());
+                }
+            }
             return Err(job_error(
                 &place.job,
                 &format!("still at work after the timeout: {}", running.join(", ")),

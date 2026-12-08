@@ -1,6 +1,7 @@
 //! Provides the SQLite record of every run, to support watching and resuming
 //! sub-agents so that a run leaves its row and events even when it is killed.
 
+mod clean;
 mod halt;
 mod packets;
 mod read;
@@ -16,6 +17,7 @@ use crate::config::ensure_folder;
 use crate::error::Error;
 use crate::vendors::event::{Outcome, Status, Stream};
 
+pub use clean::{CleanStep, NewCleanStep};
 pub use halt::OpenHalt;
 pub use packets::{CheckRecord, JobField, JobRecord, NewCheck, PacketField, PacketRecord};
 pub use read::{RawLine, RunRecord};
@@ -24,7 +26,7 @@ const SCHEMA: &str = include_str!("schema.sql");
 
 const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 /// The oldest store that can still be brought up to date.
 const OLDEST_UPGRADABLE: i64 = 2;
 /// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot

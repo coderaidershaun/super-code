@@ -4,6 +4,7 @@
 
 pub mod git;
 pub mod runner;
+pub mod scope;
 pub mod validation;
 
 use std::fs;

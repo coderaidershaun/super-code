@@ -2,6 +2,7 @@
 //! its job, prompt and validation and start it, to support validation the person
 //! confirms once so that every orchestrator is held to what was confirmed.
 
+pub mod clean;
 mod merge;
 mod new;
 mod ready;
@@ -26,8 +27,10 @@ The lead runs these in order: new, then ready, which prints the confirmation scr
 after the person says yes, confirm with the hash the screen shows; then start, then wait.
 start prints one JSON line per packet, with its packet, run and tree. A must that
 cannot be met stops the whole request (loop.on_block in config-orchestration.yaml); wait
-then prints why, for the lead to tell the person. Then merge, verify, and, only after the
-person says yes to the report, apply. clean removes the job's worktrees and branches.
+then prints why, for the lead to tell the person. Then merge, then verify, which commits
+the validated work, runs the clean-up (`super-code clean`) and pushes the job's branch.
+apply copies the result into the person's working tree, only at their word. remove
+removes the job's worktrees and local branches.
 
 Each orchestrator works in its own worktree, beside the repository in <repo>-super-code/<N>/
 (SUPER_CODE_TREES moves it), on the branch super-code/<N>/o<k>, from a snapshot of the
@@ -91,12 +94,17 @@ enum Action {
         #[arg(long = "continue")]
         resume: bool,
     },
-    /// Run every command check again on the merged tree, and print the report for the person
-    Verify { job: String },
-    /// Apply the verified result to the person's working tree; only after the person says yes
+    /// Run every command check again on the merged tree, commit the validated work, clean it up and push it
+    Verify {
+        job: String,
+        /// The config to read the clean-up's purposes from [default: default]
+        #[arg(long, value_name = "NAME")]
+        config: Option<String>,
+    },
+    /// Copy the job's result into the person's working tree, uncommitted; only after the person says yes
     Apply { job: String },
-    /// Remove the job's worktrees, branches and base
-    Clean { job: String },
+    /// Remove the job's worktrees, local branches and base
+    Remove { job: String },
     /// Print the confirmation screen, and each check's latest result
     Show {
         job: String,
@@ -169,9 +177,13 @@ pub fn run(cwd: &Path, options: &PacketsOptions) -> Result<(), Error> {
         Action::Wait { job, timeout } => wait::wait(&JobPlace::of(cwd, job)?, &store, *timeout),
         Action::Stop { job } => wait::stop(&JobPlace::of(cwd, job)?, &store),
         Action::Merge { job, resume } => merge::merge(&JobPlace::of(cwd, job)?, &store, *resume),
-        Action::Verify { job } => verify::verify(&JobPlace::of(cwd, job)?, &store),
+        Action::Verify { job, config } => verify::verify(
+            &JobPlace::of(cwd, job)?,
+            &store,
+            config.as_deref().unwrap_or(crate::config::DEFAULT_NAME),
+        ),
         Action::Apply { job } => merge::apply(&JobPlace::of(cwd, job)?, &store),
-        Action::Clean { job } => merge::clean(&JobPlace::of(cwd, job)?, &store),
+        Action::Remove { job } => merge::remove(&JobPlace::of(cwd, job)?, &store),
         Action::Show { job, all } => screen::show(&JobPlace::of(cwd, job)?, &store, *all),
     }
 }

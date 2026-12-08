@@ -1,4 +1,4 @@
-//! Provides `super-code packets merge`, `apply` and `clean`: the merge of every
+//! Provides `super-code packets merge`, `apply` and `remove`: the merge of every
 //! finished orchestrator's branch, the change of the person's working tree only at
 //! their word, and the removal of the job's worktrees, to support a request that ends
 //! in one tested result so that nothing reaches the person's files unseen.
@@ -16,8 +16,6 @@ use crate::store::{JobField, JobRecord, PacketRecord, Store};
 
 /// Packet statuses whose work goes into the merge.
 pub(super) const FINISHED: [&str; 2] = ["done", "done_with_shortfalls"];
-/// Packet statuses in which an orchestrator may still change its tree.
-const WORKING: [&str; 2] = ["confirmed", "running"];
 
 /// The job's record and the top of its repository, once it has started.
 pub(super) fn started(place: &JobPlace, store: &Store) -> Result<(JobRecord, PathBuf), Error> {
@@ -33,12 +31,18 @@ pub(super) fn worktree_failed(store: &Store, error: &GitError) -> Error {
     halt::raise(store, "worktree-failed", &error.to_string())
 }
 
-fn refuse_while_working(place: &JobPlace, packets: &[PacketRecord]) -> Result<(), Error> {
-    let working: Vec<&str> = packets
-        .iter()
-        .filter(|packet| WORKING.contains(&packet.status.as_str()))
-        .map(|packet| packet.id.as_str())
-        .collect();
+fn refuse_while_working(
+    place: &JobPlace,
+    store: &Store,
+    packets: &[PacketRecord],
+) -> Result<(), Error> {
+    store.close_abandoned_runs()?;
+    let mut working = Vec::new();
+    for packet in packets {
+        if super::wait::is_working(store, packet)? {
+            working.push(packet.id.as_str());
+        }
+    }
     if working.is_empty() {
         return Ok(());
     }
@@ -69,7 +73,7 @@ fn marked_files(tree: &Path) -> Vec<String> {
 /// `worktree-failed`, and the errors of the store and of stdout.
 pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(), Error> {
     let packets = packets_of(place, store)?;
-    refuse_while_working(place, &packets)?;
+    refuse_while_working(place, store, &packets)?;
     let (job, top) = started(place, store)?;
     let failed = |error: GitError| worktree_failed(store, &error);
     let merged = git::trees_root(&top).join(&place.job).join("merged");
@@ -154,7 +158,7 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
 /// and the errors of git, the store and stdout.
 pub(super) fn apply(place: &JobPlace, store: &Store) -> Result<(), Error> {
     let (job, top) = started(place, store)?;
-    if job.status != "verified" {
+    if job.status != "verified" && job.status != "finished" {
         return Err(job_error(
             &place.job,
             &format!(
@@ -198,9 +202,9 @@ pub(super) fn apply(place: &JobPlace, store: &Store) -> Result<(), Error> {
 
 /// # Errors
 /// [`Error::Job`] while a packet works, and the errors of git, the store and stdout.
-pub(super) fn clean(place: &JobPlace, store: &Store) -> Result<(), Error> {
+pub(super) fn remove(place: &JobPlace, store: &Store) -> Result<(), Error> {
     let packets = packets_of(place, store)?;
-    refuse_while_working(place, &packets)?;
+    refuse_while_working(place, store, &packets)?;
     let (_, top) = started(place, store)?;
     let failed = |error: GitError| worktree_failed(store, &error);
     let folder = git::trees_root(&top).join(&place.job);
@@ -230,9 +234,9 @@ pub(super) fn clean(place: &JobPlace, store: &Store) -> Result<(), Error> {
     git::git(&top, &["worktree", "prune"]).map_err(failed)?;
     // An empty folder left behind harms nothing; a full one is the person's.
     let _ = fs::remove_dir(&folder);
-    store.set_job(&place.job, JobField::Status, &"cleaned")?;
+    store.set_job(&place.job, JobField::Status, &"removed")?;
     print_to_stdout(&format!(
-        "cleaned job={} worktrees={removed} branches={deleted}\n",
+        "removed job={} worktrees={removed} branches={deleted}\n",
         place.job
     ))
 }

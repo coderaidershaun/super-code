@@ -65,8 +65,10 @@ fn a_command_that_needs_the_default_writes_it_first_and_says_so() {
             "purpose=challenger",
             "purpose=code-clean-architecture",
             "purpose=code-clean-audit",
+            "purpose=code-clean-commenting",
             "purpose=code-clean-ergonomics",
             "purpose=code-clean-prune",
+            "purpose=code-clean-small",
             "purpose=code-lead",
             "purpose=code-orchestration",
             "purpose=code-planning",
@@ -229,6 +231,7 @@ questions: { hard: Is it hard? }
 step_up: { when_any: [hard] }
 roles: { freehand: { worker: { purpose: code-writing } } }
 loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }
+clean: { small_below: 50, small: code-writing, lenses: [], lens_timeout_s: 60 }
 ";
 
 #[test]

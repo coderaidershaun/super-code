@@ -28,6 +28,37 @@ pub struct Table {
     pub roles: BTreeMap<String, BTreeMap<String, Role>>,
     #[serde(rename = "loop")]
     pub rounds: Rounds,
+    /// Left out by tables written before the clean-up existed; those get the
+    /// clean-up of the built-in table.
+    pub clean: Option<Clean>,
+}
+
+/// The names of the lenses super-code has a prompt for.
+pub const LENSES: [&str; 4] = ["prune", "ergonomics", "architecture", "commenting"];
+
+/// The clean-up after the validated commit.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Clean {
+    pub small_below: u64,
+    pub small: String,
+    pub lenses: Vec<Lens>,
+    pub audit: Option<Audit>,
+    pub lens_timeout_s: u64,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Lens {
+    pub lens: String,
+    pub purpose: String,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Audit {
+    pub purpose: String,
+    pub fix: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -196,6 +227,7 @@ impl Table {
                 }
             }
         }
+        faults.extend(self.clean_faults(is_purpose));
         let rounds = self.rounds;
         let ordered = 0 < rounds.step_up_after
             && rounds.step_up_after < rounds.block_after
@@ -203,6 +235,64 @@ impl Table {
         if !ordered {
             faults.push("loop needs 0 < step_up_after < block_after <= max_rounds".to_owned());
         }
+        faults
+    }
+
+    /// The clean-up of this table, or of the built-in one when it has none.
+    ///
+    /// # Errors
+    /// [`ConfigError::Parse`] of the built-in table, which a test rules out.
+    pub fn clean(&self) -> Result<Clean, ConfigError> {
+        match &self.clean {
+            Some(clean) => Ok(clean.clone()),
+            None => Table::built_in()?.clean.ok_or_else(|| ConfigError::Parse {
+                path: PathBuf::from(file_name(NAME)),
+                source: serde::de::Error::custom("the built-in table has no clean-up"),
+            }),
+        }
+    }
+
+    /// The faults of the clean-up this table runs, its own or the built-in one.
+    fn clean_faults(&self, is_purpose: &dyn Fn(&str) -> bool) -> Vec<String> {
+        let clean = match self.clean() {
+            Ok(clean) => clean,
+            Err(error) => return vec![error.to_string()],
+        };
+        let clean = &clean;
+        let mut faults = Vec::new();
+        let mut named = vec![("clean.small", &clean.small)];
+        for lens in &clean.lenses {
+            if !LENSES.contains(&lens.lens.as_str()) {
+                faults.push(format!(
+                    "clean.lenses names `{}`; a lens is one of {}",
+                    lens.lens,
+                    LENSES.join(", ")
+                ));
+            }
+            if clean
+                .lenses
+                .iter()
+                .filter(|other| other.lens == lens.lens)
+                .count()
+                > 1
+            {
+                faults.push(format!("clean.lenses names `{}` twice", lens.lens));
+            }
+            named.push(("clean.lenses", &lens.purpose));
+        }
+        if let Some(audit) = &clean.audit {
+            named.push(("clean.audit", &audit.purpose));
+            named.push(("clean.audit.fix", &audit.fix));
+        }
+        for (place, purpose) in named {
+            if !is_purpose(purpose) {
+                faults.push(format!("{place} names `{purpose}`, which no config holds"));
+            }
+        }
+        if clean.lens_timeout_s == 0 {
+            faults.push("clean.lens_timeout_s must be more than 0".to_owned());
+        }
+        faults.dedup();
         faults
     }
 
@@ -274,6 +364,24 @@ mod tests {
         let table = Table::built_in().expect("built in");
         assert_eq!(table.faults(&|_| true), Vec::<String>::new());
         assert_eq!(table.rounds.on_block, OnBlock::Request);
+        let clean = table.clean().expect("clean");
+        let lenses: Vec<&str> = clean.lenses.iter().map(|lens| lens.lens.as_str()).collect();
+        assert_eq!(lenses, LENSES);
+    }
+
+    #[test]
+    fn an_unknown_lens_is_a_fault() {
+        let mut table = Table::built_in().expect("built in");
+        if let Some(clean) = table.clean.as_mut() {
+            clean.lenses[0].lens = "polish".to_owned();
+        }
+        let faults = table.faults(&|_| true);
+        assert_eq!(
+            faults,
+            vec![
+                "clean.lenses names `polish`; a lens is one of prune, ergonomics, architecture, commenting"
+            ]
+        );
     }
 
     #[test]

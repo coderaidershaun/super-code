@@ -15,6 +15,12 @@ freehand-hard: { vendor: claude, model: fable, effort: high }
 worker: { vendor: claude, model: sonnet, effort: medium }
 critic: { vendor: claude, model: opus, effort: high }
 challenger: { vendor: claude, model: fable, effort: high }
+code-clean-prune: { vendor: claude, model: haiku, effort: low }
+code-clean-ergonomics: { vendor: claude, model: haiku, effort: low }
+code-clean-architecture: { vendor: claude, model: haiku, effort: low }
+code-clean-commenting: { vendor: claude, model: haiku, effort: low }
+code-clean-small: { vendor: claude, model: haiku, effort: low }
+code-clean-audit: { vendor: claude, model: haiku, effort: low }
 ";
 
 /// system-1's answers to the questions of the built-in table: `yes` true,

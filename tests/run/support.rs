@@ -11,7 +11,9 @@ use tempfile::{TempDir, tempdir};
 
 /// The fake notes its arguments, stdin, directory and environment, then replays
 /// the stream, stderr and exit status that the test laid out. `stdout-2` is the
-/// stream of its second call, where a test lays one out.
+/// stream of its second call, where a test lays one out. `act`, where a test
+/// lays one out, is a shell script run in the vendor's directory with the
+/// prompt on its stdin: the agent's work.
 const FAKE_VENDOR: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "fake-cli 9.8.7 (test)"; exit 0; fi
 if [ "$1" = "models" ]; then cat "$FAKE_STATE/models"; exit 0; fi
@@ -23,6 +25,7 @@ pwd > "$FAKE_STATE/pwd"
 cat > "$FAKE_STATE/stdin"
 cp "$FAKE_STATE/args" "$FAKE_STATE/args-$call"
 cp "$FAKE_STATE/stdin" "$FAKE_STATE/stdin-$call"
+if [ -f "$FAKE_STATE/act" ]; then sh "$FAKE_STATE/act" < "$FAKE_STATE/stdin"; fi
 if [ -f "$FAKE_STATE/stdout-$call" ]; then cat "$FAKE_STATE/stdout-$call"; else cat "$FAKE_STATE/stdout"; fi
 if [ -f "$FAKE_STATE/stderr" ]; then cat "$FAKE_STATE/stderr" >&2; fi
 if [ -f "$FAKE_STATE/sleep" ]; then sleep "$(cat "$FAKE_STATE/sleep")"; fi

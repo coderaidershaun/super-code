@@ -117,8 +117,19 @@ fn outside_lines(store: &Store, packets: &[PacketRecord]) -> Result<String, Erro
 /// # Errors
 /// [`Error::Job`] before `merge`, [`Error::NotDone`] when a must fails on the
 /// merged tree, the halt `check-cannot-run`, and the errors of the store.
-pub(super) fn verify(place: &JobPlace, store: &Store) -> Result<(), Error> {
+pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
     halt::refuse_if_open(store)?;
+    if store.validated_commit(&place.job)?.is_some() {
+        // A second commit from the base would fold the clean-up's commits into it.
+        return Err(job_error(
+            &place.job,
+            &format!(
+                "it is verified and committed already; run `super-code clean {}` to resume its \
+                 clean-up",
+                place.job
+            ),
+        ));
+    }
     let packets = packets_of(place, store)?;
     let (job, _) = started(place, store)?;
     let Some(merged) = job.merged_tree.clone() else {
@@ -262,9 +273,20 @@ pub(super) fn verify(place: &JobPlace, store: &Store) -> Result<(), Error> {
         };
         store.set_job(&place.job, JobField::Status, &"verified")?;
         text.push_str(&line);
-        text.push('\n');
+        text.push_str("\n\n");
+        // The validated commit stands whatever the clean-up meets; the lead
+        // sees this report before the clean-up's halt, if one comes.
+        let cleaned = super::clean::clean(place, store, config);
+        let cleaned = match cleaned {
+            Ok(cleaned) => cleaned,
+            Err(error) => {
+                print_to_stdout(&text)?;
+                return Err(error);
+            }
+        };
+        text.push_str(&cleaned);
         text.push_str(&format!(
-            "To apply to your working tree: super-code packets apply {}\n",
+            "To try the result in your working tree, uncommitted: super-code packets apply {}\n",
             place.job
         ));
         return print_to_stdout(&text);
