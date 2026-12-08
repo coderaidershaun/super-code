@@ -172,6 +172,7 @@ impl Done {
 pub(super) mod position {
     pub(in super::super) const ORCHESTRATE: i64 = 0;
     pub(in super::super) const PLAN: i64 = 1;
+    pub(in super::super) const STOPPED: i64 = 2;
     pub(in super::super) const KEEP: i64 = 100;
     pub(in super::super) const CONCERN: i64 = 1000;
     pub(in super::super) const PUSH: i64 = 9000;

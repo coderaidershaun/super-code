@@ -44,6 +44,7 @@ pub(super) fn run(id: i64, purpose: &str, parent: Option<i64>, job: Option<&str>
         prompt: String::new(),
         final_message: None,
         parent,
+        recorder_pid: 0,
         job: job.map(str::to_owned),
         packet: None,
         skills_read: Vec::new(),
