@@ -37,8 +37,9 @@ config-prompt.yaml. The job folder .super-code/jobs/<N>/ holds prompt.md, the re
 improved.md when it was rewritten; the lead saves the brief there as brief.md.
 
 stdout: the note that names the skill files of code-lead, the job folder, and the
-task. Notes on stderr. A check or improver that fails, or skills that cannot be fetched, are
-reported on stderr and do not stop the job.")]
+task. Notes on stderr. A check or improver that fails is reported on stderr and does not
+stop the job. Skills of code-lead that cannot be fetched do: no job is started, and the
+error says what to install or fix.")]
 pub struct StartOptions {
     /// The vendor of the lead's session [default: found from the environment]
     #[arg(long, value_enum)]
@@ -83,8 +84,22 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
     let config = options.config.as_deref().unwrap_or(DEFAULT_NAME);
     let default_config = Configs::of(cwd).path(DEFAULT_NAME);
     let had_default = default_config.exists();
-    let orchestration = configs_of(cwd)?.resolve(config, LEAD);
-    let receiver = receiver(&options, orchestration.as_ref().ok())?;
+    // The lead's skills first: without them it runs the whole job worse and
+    // nobody is told, and nothing has started yet that a halt would stop.
+    let not_started = |problem: String, fix: &str| Error::NotDone {
+        text: format!("no job was started: {problem}. {fix}, then give the request again"),
+    };
+    let lead = configs_of(cwd)?.resolve(config, LEAD).map_err(|error| {
+        let fix = "Fix the config (`super-code config check` names the fault)";
+        not_started(error.to_string(), fix)
+    })?;
+    let preface = skills::ingest(cwd, &lead.agent.skills)
+        .map_err(|error| {
+            let fix = "The lead needs its skills, so install or update `super-skills`";
+            not_started(error.to_string(), fix)
+        })?
+        .map(|ingested| ingested.preface());
+    let receiver = receiver(&options, &lead)?;
 
     // The folder first, so that the runs that check the request show under its job.
     let job = create_job(cwd)?;
@@ -111,21 +126,6 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
         write(&job.join("improved.md"), &fitted.prompt)?;
     }
 
-    let preface = match orchestration {
-        Ok(resolved) => match skills::ingest(cwd, &resolved.agent.skills) {
-            Ok(ingested) => ingested.map(|ingested| ingested.preface()),
-            Err(error) => {
-                warn(&format!(
-                    "warning: the lead's skills were not fetched: {error}"
-                ));
-                None
-            }
-        },
-        Err(error) => {
-            warn(&format!("warning: {error}; the lead gets no skills"));
-            None
-        }
-    };
     let job = job.strip_prefix(cwd).unwrap_or(&job).display().to_string();
     let presence = match receiver.attended {
         true => "",
@@ -146,7 +146,7 @@ fn warn(line: &str) {
 
 /// The lead as far as it is known. The config's model and effort are
 /// used only when the config names the vendor of this session.
-fn receiver(options: &StartOptions, orchestration: Option<&Resolved>) -> Result<Receiver, Error> {
+fn receiver(options: &StartOptions, lead: &Resolved) -> Result<Receiver, Error> {
     let vendor = options
         .vendor
         .or_else(harness_of_environment)
@@ -159,9 +159,7 @@ fn receiver(options: &StartOptions, orchestration: Option<&Resolved>) -> Result<
     let attended = harness
         .and_then(|harness| variable(harness.attended_variable))
         .is_none_or(|attended| attended.trim() != "0");
-    let configured = orchestration
-        .map(|resolved| &resolved.agent)
-        .filter(|agent| agent.vendor == vendor);
+    let configured = Some(&lead.agent).filter(|agent| agent.vendor == vendor);
     Ok(Receiver {
         vendor,
         model: options

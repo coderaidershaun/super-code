@@ -409,6 +409,18 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
         second.join("improved.md").exists(),
         "the improved request is kept"
     );
+    // A lead whose skills cannot be had starts no job, and the error names the fix.
+    fake.write_config(
+        "default",
+        &CONFIG.replace("[code-essentials]", "[code-magic]"),
+    );
+    let refused = fake.refused(&["start", "--vendor", "claude", "next"], 1);
+    assert!(
+        refused.contains("no job was started: super-skills does not hold the skill `code-magic`")
+            && refused.contains("install or update `super-skills`, then give the request again")
+            && !fake.project_file(".super-code/jobs/2").exists(),
+        "a lead without its skills: {refused}"
+    );
     // A job that finds no config writes the example and notes that it did.
     fs::remove_file(fake.config_path("default")).expect("no config");
     answers(&fake, &[], false, "");
