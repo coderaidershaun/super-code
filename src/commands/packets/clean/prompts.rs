@@ -13,7 +13,8 @@ fn task(lens: &str) -> &'static str {
         "prune" => {
             "Your lens is pruning. Remove the dead and old code of the job's change, including \
              code the change made dead, and fix its code smells and code rot, by the skill you \
-             were handed."
+             were handed. Leave tests to the tests lens, which comes later and is held to the \
+             coverage it finds: remove a test only with the dead code it tested."
         }
         "ergonomics" => {
             "Your lens is ergonomics and code philosophy. Make the job's changed code easy to \
@@ -28,7 +29,9 @@ fn task(lens: &str) -> &'static str {
         }
         _ => {
             "This change is small, so you are its only clean-up pass. By the skills you were \
-             handed: remove dead code, fix poor names and smells, and make the comments right."
+             handed: remove dead code, fix poor names and smells, and make the comments right. \
+             Remove and merge no test: a change this small gets no tests lens, and no program \
+             would check what a removed test caught."
         }
     }
 }
@@ -59,6 +62,8 @@ pub(super) enum Reach {
     Renames,
     /// Also the callers of what it moves, splits, merges or renames, and new files.
     Structure,
+    /// Also new test files, and added lines in a test file outside the job.
+    Tests,
 }
 
 /// The rule that resolves first and labels only what is left.
@@ -116,6 +121,14 @@ fn limits(cleanup: &Cleanup<'_>, reach: Reach) -> String {
              the job's files. super-code never keeps cache or build output. You may delete a \
              file only if the job added it: {added}.\n"
         ),
+        Reach::Tests => format!(
+            "- Change only these files: {files}, and in them only test code: the code under \
+             test stays as it is.\n- Outside them, you may only add lines to a test file: to \
+             merge a test of the job into an older test that checks the same behaviour, or to \
+             register a new test file. Remove nothing outside them; an older test that should \
+             go is named in `left`.\n- You may add new files only as test files, in a tests \
+             folder or named as one. You may delete a file only if the job added it: {added}.\n"
+        ),
     };
     format!(
         "\
@@ -149,6 +162,64 @@ pub(super) fn writer(cleanup: &Cleanup<'_>, lens: &str, record: &Path) -> String
         task(lens),
         resolve_rule(record, reach),
         limits(cleanup, reach)
+    )
+}
+
+/// The prompt of the tests lens: what good looks like, and how super-code
+/// holds it, not how to do it.
+pub(super) fn tests(cleanup: &Cleanup<'_>, record: &Path, protected: &[String]) -> String {
+    let breaks_max = cleanup
+        .settings
+        .tests
+        .as_ref()
+        .map_or(0, |rule| rule.breaks_max);
+    format!(
+        "\
+## Your task
+
+{change}
+
+Your lens is tests. The job's agents wrote tests as they worked. Leave the fewest tests that \
+still catch everything the job's tests catch, by the skills you were handed. Good looks like \
+few, broad tests that drive real behaviour through the public surface, so that when \
+something breaks, a whole test fails: integration and contract tests, and for a rule that \
+must hold for the life of the repository, one fitness test that holds as much of it as it \
+can. Merge small tests into broader ones. Delete a test that restates the implementation, \
+repeats another, or can never fail. Keep a unit test only where the skills' bar for one is \
+met: dense logic with many cases that an outer test cannot reach cheaply. A count of \
+assertions is not coverage: a test is worth what it would catch.
+
+## How super-code holds you
+
+When you end, super-code counts the tests in the job's files and yours, before and after, \
+with their lanes by folder (`tests/fitness/`, `tests/contract/`, `tests/integration/`; a \
+test inside a code file is a unit test). It runs the suite with line coverage before and \
+after your change, where it can: a line that a test ran before and no test runs now \
+discards your work. Then it applies each break you record, one at a time, and runs the \
+tests: a break that every test passes discards your work.
+
+A break is one line of the code under test, not of a test and not one you wrote, changed \
+so that what a removed test checked goes wrong: the change that the removed test would have \
+caught. Give one for each group of removed tests that checked the same behaviour; \
+super-code runs at most {breaks_max}.
+
+These tests are named by the commands of the job's musts, so they stay, under the same \
+names, in the same files; you may merge other tests into them: {protected}.
+
+When you end, write to {record}:
+{{\"removed\": [{{\"tests\": [\"path::name\"], \"caught_by\": \"path::name of the test \
+that catches it now\", \"break\": {{\"file\": \"path from the repository's top\", \
+\"line\": 12, \"to\": \"the whole line, broken\"}}}}], \"kept_unit\": [{{\"test\": \
+\"path::name\", \"why\": \"one sentence\"}}], \"left\": [\"path::name, and why it should \
+go but stays\"], \"resolved\": [\"file:line what you changed\"]}}
+Each test you remove, merge or rename goes in one `removed` entry under its old name. Each \
+unit test you keep goes in `kept_unit` with its reason.
+
+{limits}",
+        change = the_change(cleanup, &cleanup.validated),
+        protected = list(protected),
+        record = record.display(),
+        limits = limits(cleanup, Reach::Tests),
     )
 }
 
