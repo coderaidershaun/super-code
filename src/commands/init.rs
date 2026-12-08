@@ -1,13 +1,14 @@
 //! Provides `super-code init`, one command that makes a project ready, to support a
 //! person's first use so that they need not know which files `/super-code` relies on.
 
+use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 
-use super::stdout::print_line_to_stdout;
+use super::stdout::{print_line_to_stdout, print_to_stdout};
 use super::{config, install};
-use crate::config::{Configs, DEFAULT_NAME, orchestration, prompt};
+use crate::config::{Configs, DEFAULT_NAME, is_default_text, orchestration, prompt};
 use crate::error::Error;
 use crate::packets::git::git_in;
 
@@ -21,7 +22,8 @@ Does what these three commands do, in this order:
   super-code config check  every config: its keys, purposes, vendors, efforts and skill names
 
 It is safe to run again. stdout: one line for each file, wrote, unchanged or replaced, then
-one line for each config checked. The models in the default config are examples: edit
+one line for each config checked, then, after a blank line, where the default config is and
+whether this run wrote it. The models in the default config are examples: edit
 .super-code/config-default.yaml to choose your own.")]
 pub struct InitOptions {
     #[command(flatten)]
@@ -36,8 +38,9 @@ pub struct InitOptions {
 /// of `install`, and [`Error::ConfigsInvalid`] from the check.
 pub fn run(cwd: &Path, options: &InitOptions) -> Result<(), Error> {
     let configs = Configs::of(cwd);
+    let wrote_config = configs.write_default()?;
     let written = [
-        (configs.write_default()?, configs.path(DEFAULT_NAME)),
+        (wrote_config, configs.path(DEFAULT_NAME)),
         (prompt::write_default(cwd)?, prompt::path(cwd)),
         (orchestration::write_default(cwd)?, orchestration::path(cwd)),
     ];
@@ -58,7 +61,29 @@ pub fn run(cwd: &Path, options: &InitOptions) -> Result<(), Error> {
              and its commit, so run `git init` before the first job"
         );
     }
+    let path = std::path::absolute(configs.path(DEFAULT_NAME))
+        .unwrap_or_else(|_| configs.path(DEFAULT_NAME));
+    print_to_stdout(&config_statement(&path, wrote_config))?;
     installed.and(checked)
+}
+
+/// The plain statement that ends `init`: which file holds the models, whether
+/// this run wrote it, and that the person checks it before the first job.
+fn config_statement(path: &Path, wrote: bool) -> String {
+    let origin = match (wrote, fs::read_to_string(path)) {
+        (true, _) => "super-code init created it just now; its models are examples.",
+        (false, Ok(text)) if is_default_text(&text) => {
+            "It was there already, and is still the example super-code writes: its models are \
+             examples."
+        }
+        (false, _) => "It was there already, and differs from the example super-code writes.",
+    };
+    format!(
+        "\nConfig file: {}\n{origin}\nIt gives each kind of work a vendor, a model and an effort. \
+         Check that you are happy with them before your first job; each job shows them again \
+         before it builds.\n",
+        path.display()
+    )
 }
 
 /// Whether `cwd` is inside a git working tree. A missing `git` counts as no.

@@ -14,8 +14,8 @@ Each orchestrator then runs in its own git worktree. It manages workers and judg
 2. The lead runs `super-code packets new <N>`. The CLI makes `o1/`, `o2/` and so on, each with an empty `job.md` and a commented `validation.yaml` skeleton, and prints the authoring text (9.1).
 3. The lead writes each `job.md` and `validation.yaml`. (*As built:* the `prompt-validation` skill is not in the super-skills library, so `code-lead` carries `agent-prompting` and `grill-me`, and the format and rules come from the comments of the skeleton file.)
 4. The lead runs `super-code packets ready <N>`. The CLI checks every file (3.3), fits each `job.md` into `fitted.md`, makes the pattern decision for each packet (section 5), and prints the confirmation screen with its hash.
-5. The lead shows the screen to the person unchanged. If the person wants changes, the lead edits the files and goes back to step 4.
-6. When the person says yes, the lead runs `super-code packets confirm <N> --hash <h> --said "<reply>"`.
+5. The lead shows the screen to the person unchanged and asks the choice it ends with, as options to pick. If the person wants changes, to the packets or to the models in the config, the lead or the person edits the files and the lead goes back to step 4.
+6. When the person chooses "Build it", the lead runs `super-code packets confirm <N> --said "Build it" --hash <h>`.
 7. The lead runs `super-code packets start <N>`. The CLI snapshots the person's working tree as a base commit, makes one worktree per packet from that commit, and starts one detached `super-code run --purpose code-orchestration` per packet in its worktree. Each prompt is assembled as in 9.2.
 8. Each orchestrator runs the loop of section 6. It starts its workers with `super-code run`, judges their work, and records checks. It ends with `super-code check done`, or a must is blocked. A blocked must stops the whole request.
 9. The lead runs `super-code packets wait <N>`, which returns when every packet has ended or the request has been stopped. On a stop, the lead tells the person.
@@ -425,7 +425,7 @@ All commands print plain lines (*as built*; `--json` is not built, and `packets 
 ```
 super-code packets new <N>
 super-code packets ready <N> [--config NAME]
-super-code packets confirm <N> --hash <h> --said "<the person's reply>"
+super-code packets confirm <N> --hash <h> --said "Build it"
 super-code packets start <N> [--config NAME]
 super-code packets wait <N> [--timeout SECONDS]
 super-code packets merge <N> [--continue]
@@ -548,8 +548,19 @@ o1 "JSON output for report"
 o2 ...
 Each orchestrator works in its own copy of this folder. Commands above run with all permissions.
 A must that cannot be met stops the whole request.
-To confirm: super-code packets confirm 4 --hash 3f9a1c07
+Before you build, check the models.
+   Config file: /path/to/project/.super-code/config-default.yaml
+   super-code created it when this job started, because there was none; its models are examples.
+   Check that you are happy with the vendor, model and effort it gives each role above.
+Choose one; the first is recommended:
+   1. Build it: start the orchestrators above, with these models
+   2. Change something: say what, and the lead changes the packets and shows this screen again
+   3. Check the models first: edit the config file named above, then the lead shows this screen again
+   4. Stop: start nothing; the job folder is kept
+To confirm: super-code packets confirm 4 --said "Build it" --hash 3f9a1c07
 ```
+
+The line about the config says whether `packets ready` created the file just now, `super-code start` created it for this job (it leaves `config-created.txt` in the job folder), or it was there before the job, and then whether it is still the example `super-code` writes. `packets confirm` takes only the label "Build it" as `--said`, in any case and with or without a "(Recommended)" mark; another option's label is refused with what that option asks of the lead.
 
 ### 9.4 Printed by `packets wait` when the request stops
 

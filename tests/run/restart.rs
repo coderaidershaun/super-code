@@ -13,7 +13,9 @@ use crate::trees::git;
 fn confirmed_in_git() -> (Fake, String) {
     let fake = written(VALIDATION);
     let hash = hash_of(&fake.stdout_of(&["packets", "ready", "1"]));
-    fake.stdout_of(&["packets", "confirm", "1", "--hash", &hash, "--said", "yes"]);
+    fake.stdout_of(&[
+        "packets", "confirm", "1", "--hash", &hash, "--said", "Build it",
+    ]);
     git(&fake, &["init", "-q"]);
     fs::write(fake.project_file("kept.txt"), "kept\n").expect("kept");
     git(&fake, &["add", "kept.txt"]);
@@ -54,7 +56,9 @@ fn ready_and_confirm_are_refused_once_the_job_has_started() {
 
     let ready = fake.super_code(&["packets", "ready", "1"]).assert().code(1);
     let confirm = fake
-        .super_code(&["packets", "confirm", "1", "--hash", &hash, "--said", "yes"])
+        .super_code(&[
+            "packets", "confirm", "1", "--hash", &hash, "--said", "Build it",
+        ])
         .assert()
         .code(1);
     let shown = fake.stdout_of(&["packets", "show", "1"]);
@@ -86,7 +90,9 @@ fn a_label_that_starts_with_a_dash_and_a_worktree_path_with_a_space_start_as_any
     .expect("job");
     fs::write(job.join("o1/validation.yaml"), VALIDATION).expect("validation");
     let hash = hash_of(&fake.stdout_of(&["packets", "ready", "1"]));
-    fake.stdout_of(&["packets", "confirm", "1", "--hash", &hash, "--said", "yes"]);
+    fake.stdout_of(&[
+        "packets", "confirm", "1", "--hash", &hash, "--said", "Build it",
+    ]);
     git(&fake, &["init", "-q"]);
     fs::write(fake.project_file("kept.txt"), "kept\n").expect("kept");
     git(&fake, &["add", "kept.txt"]);

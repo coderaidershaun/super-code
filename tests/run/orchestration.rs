@@ -141,7 +141,7 @@ fn a_blocked_must_stops_only_its_packet_when_the_table_says_packet() {
         "--hash",
         &crate::packets::hash_of(&screen),
         "--said",
-        "yes",
+        "Build it",
     ]);
 
     check(&fake, "o1", &["block", "M1", "--reason", "grep is gone"]);

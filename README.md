@@ -29,8 +29,8 @@ sequenceDiagram
     C-->>L: fitted request, job folder, skills (rule 5)
 
     loop until both share one understanding (rule 6)
-        L->>P: questions
-        P-->>L: answers
+        L->>P: a question, with options
+        P-->>L: the option you pick
     end
     L->>C: orchestrators (the brief)
     C->>S: how many features?
@@ -42,8 +42,8 @@ sequenceDiagram
     S-->>C: answers
     Note over C: The table and the config turn the answers into<br/>a pattern and the vendor, model and effort of each role (rule 10)
     C-->>L: one confirmation screen and its hash
-    L->>P: every job, its musts, its pattern and models
-    P-->>L: yes
+    L->>P: every job, its musts, its pattern and models, the config file, and the choice
+    P-->>L: Build it
     L->>C: packets confirm, then packets start (rule 9)
 
     C->>G: snapshot of your tree, one worktree for each orchestrator (rule 12)
@@ -166,6 +166,7 @@ Different models read a prompt in different ways. A prompt that suits one model 
 The agent that receives your prompt is always an orchestrator. Before any work is planned, it must understand exactly what is wanted.
 
 - It asks you questions, one decision at a time, until you both agree on the work or you say stop.
+- You answer by picking an option, never by typing a sentence: every point where the lead needs something from you, from these questions to the build and anything after it, is a choice. The recommended option comes first and is marked, and one option is always your own words, for when none fits. Claude Code shows its question tool (AskUserQuestion), Antigravity its `ask_question` and Codex its `request_user_input` where the session offers it; a session without one ends its message with a short numbered list that one digit answers.
 - It looks in the codebase first and asks only what the code cannot answer. Each question comes with its recommended answer.
 - It ends with a short written brief: the goal, how to tell the work is done, what is in and out of scope, the limits, any assumptions, and the rough size of each part. You confirm the brief. It is saved in the job's folder, `.super-code/jobs/<N>/brief.md`, beside your prompt, so later agents read that same text.
 - If there is nothing to ask, it goes straight to the brief. If no person is there to answer, it asks nothing and writes its assumptions into the brief.
@@ -196,7 +197,7 @@ Before an orchestrator starts, the lead writes it a **packet**: a folder in the 
 - **Validation says what correct output looks like**, never how to do the work. Each check is one fact, shown by a command where one can show it, or else by a concrete observation that a reader who did not do the work could confirm.
 - Each check is a **must** or a **negotiable**. A must that fails is fixed; a must that cannot be met stops the work. A negotiable is tried; when it cannot be met, the reason is recorded and the work goes on.
 - `super-code` refuses a validation file that breaks its rules: no must, no must with a command, a check written as a step ("Add ...") or as an opinion ("the code is clean"), a command that cannot fail, an observation that names no place to look.
-- **You confirm once.** `super-code` prints one screen with every orchestrator, its job and its musts with their commands, and a hash. Nothing starts until you say yes, and a file changed after your yes needs a new one.
+- **You confirm once.** `super-code` prints one screen with every orchestrator, its job and its musts with their commands, and a hash. It ends by naming the config file that gives each role its model, saying whether this job created it, and asking you to check it; then a choice: *Build it*, *Change something*, *Check the models first* or *Stop*. Nothing starts until you choose *Build it*, and a file changed after that, or a model changed in the config, needs a new screen and a new choice.
 - **Commands are run by `super-code`, not reported by an agent.** An agent saying the tests passed is not proof; an exit status is. Only the orchestrator records the other checks, with evidence that names a place.
 - An orchestrator's job is done only when every must has passed and every negotiable has a result. A validation file changed after you confirmed it raises a halt.
 
@@ -286,7 +287,7 @@ super-code config show --purpose <purpose> [--config NAME]   # the vendor comman
 super-code vendors [VENDOR]                  # installed, version, models, efforts
 super-code halt show [--all] | raise <CODE> "<message>" | clear [CODE]
 super-code packets new <N> | ready <N> | show <N> [--all]   # the lead: packets of job N
-super-code packets confirm <N> --hash <h> --said "<the person's reply>"
+super-code packets confirm <N> --hash <h> --said "Build it"   # only the build option confirms
 super-code packets start <N> | wait <N> [--timeout S] | stop <N>
 super-code packets merge <N> [--continue] | verify <N> [--config NAME] | apply <N> | remove <N>
 super-code clean <N> [--config NAME]         # the clean-up and push, alone or resumed
@@ -296,13 +297,13 @@ super-code check fail <N-ID> --reason "<why>" | block <M-ID> --reason "<why>"
 super-code tree new [--label L] | merge <PATH>              # the orchestrator: a worktree per writer
 ```
 
-**Init.** Run `super-code init` once in a project, from its root. It writes the default config, the prompt notes and the orchestration table into `.super-code/`, writes the `/super-code` command for each vendor, and checks every config, skill names included. A file that is there is left as it is, so it is safe to run again. It is the same as `config init`, `install` and `config check`, in that order. The models in the default config are examples: edit `.super-code/config-default.yaml` before the first job. A folder that is not in a git repository gets a note, since a job needs one.
+**Init.** Run `super-code init` once in a project, from its root. It writes the default config, the prompt notes and the orchestration table into `.super-code/`, writes the `/super-code` command for each vendor, and checks every config, skill names included. A file that is there is left as it is, so it is safe to run again. It is the same as `config init`, `install` and `config check`, in that order. The models in the default config are examples: edit `.super-code/config-default.yaml` before the first job. After the lines for machines, `init` ends with a plain statement: the full path of the default config, whether this run created it, and that you should check its models. A folder that is not in a git repository gets a note, since a job needs one.
 
 **Watch.** Run `super-code watch` from the root of the project that runs the job: the store of runs is `.super-code/` in the folder where `super-code` was started, and the footer of the view names it. On a terminal the view is live and is read again every two seconds. The home screen lists every job, and every run that hangs under no job, newest first, with a `●` while it or a run below it is at work; an empty store says so and why. Enter opens a row: its facts on top, and every run below it as a tree. A run hangs under the run whose agent started it, else under its job: the orchestrators of `packets start`, the lenses of the clean-up and the `system-1` decisions of `start`, `orchestrators` and `packets ready` hang under their job, and the workers an orchestrator starts hang under it. The session you talk to is not a run, so a job is the top of its tree. A row shows what the run is (orchestrator, worker, helper, decision, lens, audit or agent), its label else its purpose, its state, model, time, tokens, spend, cache hit and how many of its skills it opened; the facts list the skills it was given and each skill file it opened, and add up the tokens of every run below. Claude Code and Antigravity report the tokens of each model call, so their tokens show as the run goes, marked `≈` until the vendor's own total replaces them at the end; Claude tells a call's output only at the end, so `out` stays low until then. Codex and Cursor report tokens only at the end, and Copilot not at all. An open halt takes the line under the top bar. `?` lists the keys and `q` quits. Elsewhere, or with `--once`, it prints one plain `key=value` line for each run in progress, for agents and scripts: an open halt first as a `HALT` line, and a stopped request keeps a line with what was blocked and why.
 
 **Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default, and `none` for the purpose `freehand`. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run; `--raw` adds the vendor's own lines to the stream. `--allow-inexact` runs a model and effort that would be refused, and records why.
 
-**The `/super-code` command.** `super-code install` writes it into the project; a file that is there and differs is left as it is unless `--force` is given.
+**The `/super-code` command.** `super-code install` writes it into the project; a file that is there and differs is left as it is unless `--force` is given. A project installed before the lead asked by options has the old text: run `super-code install --force` from its root to get the new one (it replaces any change you made to those two files).
 
 | Vendor | File | Typed as | What happens before the model reads it |
 | --- | --- | --- | --- |
@@ -316,7 +317,7 @@ super-code tree new [--label L] | merge <PATH>              # the orchestrator: 
 
 **Orchestrators.** `super-code orchestrators` reads the brief from `--brief-file`, an argument or stdin, and prints one line for each orchestrator, `label=<label>`, and nothing else. A label is one line of at most 40 characters, and no two are the same.
 
-**Packets.** `packets new <N>` reads `orchestrators.txt` and makes `o1/`, `o2/` and so on, each with an empty `job.md` and a `validation.yaml` whose comments give the format and its rules. `packets ready <N>` lists every fault, one line each, and refuses until there are none; then it fits each `job.md` and prints the confirmation screen. `packets confirm` takes the hash that screen shows and the person's words.
+**Packets.** `packets new <N>` reads `orchestrators.txt` and makes `o1/`, `o2/` and so on, each with an empty `job.md` and a `validation.yaml` whose comments give the format and its rules. `packets ready <N>` lists every fault, one line each, and refuses until there are none; then it fits each `job.md` and prints the confirmation screen. It decides each pattern once, but takes each role's vendor, model and effort from the config every time, so a model changed after the screen shows on the next one, with a new hash. `packets confirm` takes the hash that screen shows and, as `--said`, the label of the option the person chose; it refuses every label but "Build it", and says what the option chosen asks of the lead. An agent could still pass that label itself, as it could pass any words before; the record holds the label it was given.
 
 **Check.** The packet comes from `SUPER_CODE_PACKET` or `--packet DIR`. `check run` runs the checks that have a command, in the tree under test, with `sh -c`, and prints `M2 fail: exit 101 (expected 0)` and the last 30 lines of output for each failure. `check pass` refuses a check that has a command, and evidence that names no place. `check fail` takes only a negotiable, `check block` only a must. `check done` runs every command again and accepts the job only when every must passes and every negotiable has a result.
 

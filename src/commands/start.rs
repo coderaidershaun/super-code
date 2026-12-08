@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 
 use super::config::configs_of;
 use super::fit::{self, Calls};
+use super::packets::choice::note_config_created;
 use super::run::prompt::read_prompt;
 use super::stdout::print_to_stdout;
 use super::store_options::StoreOptions;
 use crate::config::prompt::Receiver;
-use crate::config::{DEFAULT_NAME, FOLDER, Resolved};
+use crate::config::{Configs, DEFAULT_NAME, FOLDER, Resolved};
 use crate::error::Error;
 use crate::skills;
 use crate::vendors::{Effort, VendorName, harness_of_environment};
@@ -80,6 +81,8 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
     // The fitting below never fails, so a halt must be met here, not in it.
     crate::halt::refuse_if_open(&store)?;
     let config = options.config.as_deref().unwrap_or(DEFAULT_NAME);
+    let default_config = Configs::of(cwd).path(DEFAULT_NAME);
+    let had_default = default_config.exists();
     let orchestration = configs_of(cwd)?.resolve(config, LEAD);
     let receiver = receiver(&options, orchestration.as_ref().ok())?;
 
@@ -98,6 +101,10 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
     }
 
     write(&job.join("prompt.md"), request)?;
+    if !had_default {
+        // The confirmation screen tells the person the file is new to this job.
+        note_config_created(&job, &default_config)?;
+    }
     if fitted.is_improved() {
         write(&job.join("improved.md"), &fitted.prompt)?;
     }

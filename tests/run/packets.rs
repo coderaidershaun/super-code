@@ -105,7 +105,7 @@ pub fn confirmed(validation: &str) -> Fake {
         "--hash",
         &hash_of(&screen),
         "--said",
-        "yes",
+        "Build it",
     ]);
     fake
 }
@@ -181,6 +181,114 @@ fn ready_fits_each_job_and_prints_the_screen_with_a_stable_hash() {
 }
 
 #[test]
+fn ready_ends_with_the_config_to_check_and_the_choice_whose_first_option_builds() {
+    let fake = written(VALIDATION);
+
+    let screen = fake.stdout_of(&["packets", "ready", "1"]);
+
+    let config = screen
+        .lines()
+        .find_map(|line| line.strip_prefix("   Config file: "))
+        .expect("the config is named");
+    assert!(config.starts_with('/') && config.ends_with("/work/.super-code/config-default.yaml"));
+    let hash = hash_of(&screen);
+    let end = format!(
+        "A must that cannot be met stops the whole request.\n\
+         Before you build, check the models.\n   \
+         Config file: {config}\n   \
+         It was there before this job began.\n   \
+         Check that you are happy with the vendor, model and effort it gives each role above.\n\
+         Choose one; the first is recommended:\n   \
+         1. Build it: start the orchestrators above, with these models\n   \
+         2. Change something: say what, and the lead changes the packets and shows this screen again\n   \
+         3. Check the models first: edit the config file named above, then the lead shows this screen again\n   \
+         4. Stop: start nothing; the job folder is kept\n\
+         To confirm: super-code packets confirm 1 --said \"Build it\" --hash {hash}\n"
+    );
+    assert!(screen.ends_with(&end), "{screen}");
+    // A config that super-code start wrote for this job is named as new.
+    fs::write(
+        fake.project_file(".super-code/jobs/1/config-created.txt"),
+        "x\n",
+    )
+    .expect("note");
+    let again = fake.stdout_of(&["packets", "ready", "1"]);
+    assert!(again.contains(&format!(
+        "   Config file: {config}\n   super-code created it when this job started, because there was none; its models are examples.\n"
+    )), "{again}");
+}
+
+#[test]
+fn confirm_takes_only_the_build_option_and_tells_the_lead_what_another_means() {
+    let fake = written(VALIDATION);
+    let hash = hash_of(&fake.stdout_of(&["packets", "ready", "1"]));
+    let confirm = |said: &str| {
+        let args = ["packets", "confirm", "1", "--hash", &hash, "--said", said];
+        fake.super_code(&args).output().expect("run confirm")
+    };
+
+    for (said, reason) in [
+        ("Stop", "the person chose to stop: start nothing"),
+        (
+            "Check the models first",
+            "wait until they have edited the config file",
+        ),
+        ("Change something", "ask what, change the packets"),
+        (
+            "yes, go ahead",
+            "only \"Build it\" confirms; ask the person with the choice",
+        ),
+    ] {
+        let refused = confirm(said);
+        assert_eq!(refused.status.code(), Some(1), "{said}");
+        assert!(
+            stderr_of(&refused).contains(reason),
+            "{said}: {}",
+            stderr_of(&refused)
+        );
+    }
+    let refused = fake
+        .super_code(&["packets", "start", "1"])
+        .output()
+        .expect("start");
+    assert!(stderr_of(&refused).contains("it is not confirmed"));
+
+    let confirmed = confirm("Build it (Recommended)");
+    assert!(confirmed.status.success(), "{}", stderr_of(&confirmed));
+}
+
+#[test]
+fn ready_after_the_models_change_shows_the_new_models_and_a_new_hash() {
+    let fake = written(VALIDATION);
+    let before = fake.stdout_of(&["packets", "ready", "1"]);
+    let runs = fake.stdout_of(&["runs"]).lines().count();
+
+    fake.write_config(
+        "default",
+        &CONFIG.replace(
+            "freehand: { vendor: claude, model: opus",
+            "freehand: { vendor: claude, model: sonnet",
+        ),
+    );
+    let after = fake.stdout_of(&["packets", "ready", "1"]);
+
+    assert!(
+        before.contains("worker: freehand = claude/opus/high;"),
+        "{before}"
+    );
+    assert!(
+        after.contains("worker: freehand = claude/sonnet/high;"),
+        "{after}"
+    );
+    assert_ne!(hash_of(&before), hash_of(&after));
+    assert_eq!(
+        fake.stdout_of(&["runs"]).lines().count(),
+        runs,
+        "system-1 is not asked again"
+    );
+}
+
+#[test]
 fn confirm_refuses_a_hash_of_files_that_changed_since() {
     let fake = written(VALIDATION);
     let screen = fake.stdout_of(&["packets", "ready", "1"]);
@@ -195,7 +303,7 @@ fn confirm_refuses_a_hash_of_files_that_changed_since() {
             "--hash",
             &hash_of(&screen),
             "--said",
-            "ok",
+            "Build it",
         ])
         .assert()
         .code(1);
@@ -209,7 +317,7 @@ fn confirm_refuses_a_hash_of_files_that_changed_since() {
         "--hash",
         &hash_of(&screen),
         "--said",
-        "ok",
+        "Build it",
     ]);
     assert!(confirmed.starts_with("confirmed job=1 hash="));
 }

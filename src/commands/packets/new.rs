@@ -18,7 +18,7 @@ const AUTHORING: &str = "\
 Write one packet for each orchestrator, in its folder below.
 - job.md: the clear prompt for the part of the brief that this orchestrator owns.
 - validation.yaml: what correct output of that part looks like. The format and its rules are in the comments of the file.
-Then run `super-code packets ready <job>`. Show its output to the person, unchanged.";
+Then run `super-code packets ready <job>`. Show its output to the person, unchanged, and ask them the choice it ends with, as options to pick from.";
 
 /// # Errors
 /// [`Error::Job`] when the brief or the list of orchestrators is missing or the

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::config::{configs_of, orchestration_of};
 use super::decision::{Ask, decide};
 use super::packets::JobPlace;
+use crate::config::Configs;
 use crate::config::orchestration::{Choice, OnBlock, Table};
 use crate::error::Error;
 use crate::halt;
@@ -88,11 +89,10 @@ pub(super) fn decide_packets(
         let job = fs::read_to_string(dir.join(JOB_FILE)).unwrap_or_default();
         let validation = fs::read_to_string(dir.join(VALIDATION_FILE)).unwrap_or_default();
         let input = sha256(format!("{job}\0{validation}\0{table_text}\0{config}").as_bytes());
-        let decided = packet
-            .decision
-            .as_ref()
-            .and_then(|decision| decision["input"].as_str());
-        if decided == Some(input.as_str()) {
+        if let Some(decision) = &packet.decision
+            && decision["input"].as_str() == Some(input.as_str())
+        {
+            refresh_agents(store, &configs, config, packet, decision)?;
             continue;
         }
         let label = format!("pattern of {} {}", packet.job, packet.id);
@@ -121,21 +121,7 @@ pub(super) fn decide_packets(
         let answers: BTreeMap<String, bool> =
             serde_json::from_value(decided.answer.clone()).unwrap_or_default();
         let choice = table.choose(&answers);
-        let mut agents = serde_json::Map::new();
-        let purposes = choice
-            .roles
-            .iter()
-            .flat_map(|role| std::iter::once(&role.purpose).chain(&role.step_up));
-        for purpose in purposes {
-            let agent = configs.resolve(config, purpose)?.agent;
-            let triple = format!(
-                "{}/{}/{}",
-                agent.vendor.as_str(),
-                agent.model,
-                agent.effort.as_str()
-            );
-            agents.insert(purpose.clone(), Value::from(triple));
-        }
+        let agents = agents_of(&configs, config, &choice)?;
         let record = json!({
             "input": input,
             "config": config,
@@ -161,6 +147,53 @@ pub(super) fn decide_packets(
         )?;
     }
     Ok(())
+}
+
+/// `vendor/model/effort` of every purpose of a choice, as the config gives it now.
+fn agents_of(configs: &Configs, config: &str, choice: &Choice) -> Result<Value, Error> {
+    let mut agents = serde_json::Map::new();
+    let purposes = choice
+        .roles
+        .iter()
+        .flat_map(|role| std::iter::once(&role.purpose).chain(&role.step_up));
+    for purpose in purposes {
+        let agent = configs.resolve(config, purpose)?.agent;
+        let triple = format!(
+            "{}/{}/{}",
+            agent.vendor.as_str(),
+            agent.model,
+            agent.effort.as_str()
+        );
+        agents.insert(purpose.clone(), Value::from(triple));
+    }
+    Ok(Value::Object(agents))
+}
+
+/// Gives a decision the models the config names now. The answers stand while
+/// the job, checks and table do; the person may change the models after seeing
+/// the screen, and the next screen, and so its hash, must show the new ones.
+fn refresh_agents(
+    store: &Store,
+    configs: &Configs,
+    config: &str,
+    packet: &PacketRecord,
+    decision: &Value,
+) -> Result<(), Error> {
+    let Some(choice) = choice_of(decision) else {
+        return Ok(());
+    };
+    let agents = agents_of(configs, config, &choice)?;
+    if decision["agents"] == agents {
+        return Ok(());
+    }
+    let mut record = decision.clone();
+    record["agents"] = agents;
+    store.set_packet(
+        &packet.job,
+        &packet.id,
+        PacketField::Decision,
+        &record.to_string(),
+    )
 }
 
 /// The choice recorded in a decision.
