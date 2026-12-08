@@ -95,7 +95,7 @@ fn a_job_is_made_ready_only_when_every_packet_keeps_the_rules_and_its_screen_is_
             && faults.contains("o1/job.md: it is empty")
             && faults.contains("o2/validation.yaml: good must be 1 to 3 sentences")
             && faults.contains("o1/validation.yaml: there must be 1 to 12 musts; there are 0")
-            && stderr_of(&output).starts_with("error: 6 fault(s) in the packets of job 1"),
+            && stderr_of(&output).contains("\nerror: 6 fault(s) in the packets of job 1"),
         "ready of the skeleton:\n{faults}{}",
         stderr_of(&output)
     );

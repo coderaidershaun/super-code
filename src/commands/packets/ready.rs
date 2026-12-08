@@ -80,11 +80,13 @@ fn refuse_if_started(place: &JobPlace, store: &Store) -> Result<(), Error> {
 }
 
 /// # Errors
-/// [`Error::PacketsInvalid`] when a file breaks a rule, the halt
-/// `prompt-fit-failed`, and the errors of the store, the config and stdout.
+/// [`Error::PacketsInvalid`] when a file breaks a rule, the halts of a faulty
+/// table or policy and `prompt-fit-failed`, and the errors of the store, the
+/// config and stdout.
 pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
     halt::refuse_if_open(store)?;
     refuse_if_started(place, store)?;
+    let asked = checked_table(&place.project, store)?.confirm == Confirm::Person;
     let packets = packets_of(place, store)?;
     let faults: Vec<String> = packets.iter().flat_map(faults_of).collect();
     if !faults.is_empty() {
@@ -117,8 +119,6 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         };
         fit_packet(store, &calls, &receiver, packet)?;
     }
-    let asked = checked_table(&place.project, store)?.confirm == Confirm::Person;
-
     let packets = packets_of(place, store)?;
     let setup = setup_lines(&place.project, config)?.join("\n") + "\n";
     let path = place.dir.join(SETUP_FILE);
