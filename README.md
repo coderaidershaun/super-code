@@ -6,6 +6,89 @@ It replaces a much heavier harness. The aim is to decide as little as possible f
 
 > This README is written as the design is agreed. Sections marked *in progress* describe work that is being built.
 
+## The process, end to end
+
+One request, from `/super-code` to a pushed branch. The ground rules below say why each step is as it is; the number of the rule is given at each step.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor P as You
+    participant L as Lead
+    participant C as super-code
+    participant S as system-1
+    participant O as Orchestrators
+    participant W as Workers
+    participant K as Clean-up lenses
+    participant G as Git
+
+    P->>L: /super-code and your request
+    L->>C: start
+    C->>S: does the prompt fit the lead's model?
+    S-->>C: reasons, and so yes or no
+    C-->>L: fitted request, job folder, skills (rule 5)
+
+    loop until both share one understanding (rule 6)
+        L->>P: questions
+        P-->>L: answers
+    end
+    L->>C: orchestrators (the brief)
+    C->>S: how many features?
+    S-->>C: one label for each orchestrator (rule 7)
+
+    L->>C: packets new, then a job and a validation file for each
+    L->>C: packets ready
+    C->>S: eight yes/no questions about each job
+    S-->>C: answers
+    Note over C: The table and the config turn the answers into<br/>a pattern and the vendor, model and effort of each role (rule 10)
+    C-->>L: one confirmation screen and its hash
+    L->>P: every job, its musts, its pattern and models
+    P-->>L: yes
+    L->>C: packets confirm, then packets start (rule 9)
+
+    C->>G: snapshot of your tree, one worktree for each orchestrator (rule 12)
+    C->>O: a run for each: fitted job, validation, pattern
+
+    loop until check done accepts the job (rule 11)
+        O->>C: run (a worker, by purpose)
+        C->>W: the vendor's agent, in the worktree
+        W-->>O: the work
+        O->>C: check run
+        C-->>O: each check's exit status, and the meter
+    end
+    alt every must passes, every negotiable has a result
+        O->>C: check done
+    else a must cannot be met
+        C-->>L: the whole request stops, with the reason
+        L->>P: what stopped it
+    end
+
+    L->>C: packets wait, merge, verify
+    C->>G: merge every orchestrator's branch
+    Note over C: Every command check is run again on the merged tree
+    C->>G: the validated commit, on the job's branch (rule 12)
+
+    loop prune, ergonomics, architecture, commenting, audit (rule 13)
+        C->>K: one freehand agent with one lens, on the job's diff
+        K-->>C: fixes, and labels for what it left
+        Note over C: Every check is run again
+        alt all pass
+            C->>G: the lens's own commit
+        else still failing after one retry
+            Note over C: The lens's work is discarded
+        end
+    end
+
+    C->>G: push the job's branch
+    C-->>L: the report
+    L->>P: the report, unchanged
+```
+
+- **You** speak only to the lead: the session where you typed `/super-code`.
+- **super-code** is the only thing that starts an agent, runs a check, commits or pushes. Every arrow from it to an agent is a recorded run.
+- **A halt** (rule 8) can end the process at any step: a fault of the workflow itself stops every run until you clear it.
+- The process ends at the pushed branch. Nothing is merged into your branches.
+
 ## Ground rules
 
 ### 1. Vendor agnostic
