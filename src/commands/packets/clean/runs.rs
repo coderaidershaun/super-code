@@ -152,24 +152,42 @@ pub(in crate::commands::packets) fn run_in(
 /// and the tools the vendor started first.
 const STOP_WAIT: Duration = Duration::from_secs(30);
 
+/// True when process `pid` runs this program. A recorder that was killed
+/// leaves its record open, and its number may by now be another program's.
+fn is_recorder(pid: i64) -> bool {
+    let own = std::env::current_exe().ok();
+    let Some(own) = own.as_deref().and_then(Path::file_name) else {
+        return false;
+    };
+    Command::new("ps")
+        .args(["-o", "comm=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|ps| {
+            let command = String::from_utf8_lossy(&ps.stdout);
+            Path::new(command.trim()).file_name() == Some(own)
+        })
+}
+
 /// Stops every run still at work below `run`, the agents it started and
-/// theirs, and returns them. The run above them has ended, so nobody reads
-/// what they would still write. Each is told as a person's interrupt tells
-/// it, so it ends its vendor and keeps its record.
+/// theirs, and returns them, and with them those that did not stop in time.
+/// The run above them has ended, so nobody reads what they would still
+/// write. Each is told as a person's interrupt tells it, so it ends its
+/// vendor and keeps its record.
 ///
 /// # Errors
 /// The errors of the store.
-pub(super) fn stop_below(cleanup: &Cleanup<'_>, run: i64) -> Result<Vec<i64>, Error> {
+pub(super) fn stop_below(cleanup: &Cleanup<'_>, run: i64) -> Result<(Vec<i64>, Vec<i64>), Error> {
     let store = cleanup.store;
-    store.close_abandoned_runs()?;
-    let live = |store: &Store| -> Result<Vec<(i64, i64)>, Error> {
+    let live = || -> Result<Vec<(i64, i64)>, Error> {
+        store.close_abandoned_runs()?;
         Ok(super::report::below(store, run)?
             .iter()
-            .filter(|below| below.status == "running")
+            .filter(|below| below.status == "running" && is_recorder(below.recorder_pid))
             .map(|below| (below.run, below.recorder_pid))
             .collect())
     };
-    let found = live(store)?;
+    let ids = |runs: Vec<(i64, i64)>| runs.into_iter().map(|(run, _)| run).collect();
+    let found = live()?;
     for (_, pid) in &found {
         let _ = Command::new("kill")
             .args(["-s", "TERM", &pid.to_string()])
@@ -178,12 +196,10 @@ pub(super) fn stop_below(cleanup: &Cleanup<'_>, run: i64) -> Result<Vec<i64>, Er
             .status();
     }
     let deadline = Instant::now() + STOP_WAIT;
-    while !found.is_empty() && Instant::now() < deadline {
-        store.close_abandoned_runs()?;
-        if live(store)?.is_empty() {
-            break;
-        }
+    let mut still = found.clone();
+    while !still.is_empty() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(200));
+        still = live()?;
     }
-    Ok(found.into_iter().map(|(run, _)| run).collect())
+    Ok((ids(found), ids(still)))
 }

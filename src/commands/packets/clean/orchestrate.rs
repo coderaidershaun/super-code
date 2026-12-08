@@ -118,15 +118,26 @@ pub(super) fn orchestrate(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
         &prompt(cleanup),
         seconds,
     )?;
-    let left = stop_below(cleanup, ran.run)?;
+    let (left, still) = stop_below(cleanup, ran.run)?;
     if !left.is_empty() {
-        let ids: Vec<String> = left.iter().map(i64::to_string).collect();
-        let detail = format!(
+        let ids = |runs: &[i64]| {
+            runs.iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut detail = format!(
             "Stopped: {} agent run(s) were still at work when the clean-up orchestrator ended \
              (run {}); what they had not handed over is not in the result.",
             left.len(),
-            ids.join(", ")
+            ids(&left)
         );
+        if !still.is_empty() {
+            detail += &format!(
+                " Run {} had not stopped when this was written.",
+                ids(&still)
+            );
+        }
         let stopped = Done::new("stopped", &left, detail);
         cleanup.record("stopped", position::STOPPED, None, &stopped)?;
     }
