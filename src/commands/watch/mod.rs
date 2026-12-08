@@ -1,7 +1,7 @@
 //! Provides `super-code watch`, a live tree of jobs and agents on a terminal and plain
 //! lines elsewhere, to support people and agents so that they see who works and spends.
 
-mod data;
+pub mod data;
 mod draw;
 mod facts;
 mod nav;
