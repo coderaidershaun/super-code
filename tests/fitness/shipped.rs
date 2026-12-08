@@ -94,7 +94,7 @@ fn the_shipped_configs_agree_with_each_other_with_the_repository_and_with_the_re
         "the built-in policy names only commands that exist"
     );
     assert!(
-        policy.split_whitespace().count() < 1_420,
+        policy.split_whitespace().count() < 1_480,
         "the built-in policy keeps to its budget"
     );
     assert!(

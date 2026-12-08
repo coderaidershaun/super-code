@@ -101,6 +101,10 @@ pub struct Clean {
 pub struct Concern {
     pub title: String,
     pub description: String,
+    /// Skills known to fit the concern: the orchestrator gives them, split
+    /// across agents as it needs, and searches for none.
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 /// The clean-up a job runs: the table's, each key it leaves out from the
