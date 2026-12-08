@@ -431,6 +431,10 @@ esac
     );
     has("unit test kept (its word): tests/calc.bats::subtracts: only it runs sub\n");
     has("left, though it should go (its word): tests/old.bats::older repeats sums_hold");
+    assert!(report.starts_with("NOT DONE: "), "{report}");
+    has(
+        "  - The tests lens left a test that should go (its word): tests/old.bats::older repeats sums_hold\n",
+    );
     assert_eq!(
         git(&fake, &["show", "super-code/1/merged:calc.sh"]),
         "add() { echo $(($1 + $2)); }\nsub() { echo $(($1 - $2)); }\n",

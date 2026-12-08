@@ -123,6 +123,35 @@ fn labels(cleanup: &Cleanup<'_>) -> Vec<String> {
     labels
 }
 
+/// What the tests lens's kept work left undone, from its report lines: each
+/// test it left though it should go, coverage it could not measure, and
+/// breaks past the cap.
+fn tests_left(detail: &str) -> Vec<String> {
+    let said = [
+        (
+            "left, though it should go (its word): ",
+            "The tests lens left a test that should go (its word): ",
+        ),
+        (
+            "coverage not measured: ",
+            "The tests lens's coverage was not measured: ",
+        ),
+        (
+            "breaks not run, past clean.tests.breaks_max: ",
+            "Breaks of the tests lens not run, past clean.tests.breaks_max: ",
+        ),
+    ];
+    detail
+        .lines()
+        .map(str::trim_start)
+        .filter_map(|line| {
+            said.iter().find_map(|(found, item)| {
+                line.strip_prefix(found).map(|rest| format!("{item}{rest}"))
+            })
+        })
+        .collect()
+}
+
 /// The section, ending in a blank line: a count and one line per thing not
 /// done, or one line that says nothing was left.
 ///
@@ -146,6 +175,7 @@ pub(super) fn section(cleanup: &Cleanup<'_>) -> Result<String, Error> {
             }
             "apply" if step.status != "applied" => items.push(first_line(&step.detail).to_owned()),
             "push" | "apply" => {}
+            "tests" if !not_kept => items.extend(tests_left(&step.detail)),
             lens if not_kept => items.push(format!(
                 "The {lens} clean-up's work was not kept: {}",
                 first_line(&step.detail)
