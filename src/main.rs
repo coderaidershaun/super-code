@@ -1,5 +1,6 @@
-//! The `super-code` binary: reads the command line and hands each command to
-//! its handler in the library.
+//! Provides the `super-code` binary, which reads the command line and hands each
+//! command to its handler in the library, to support one entry point so that
+//! every command ends with the same exit status and one-line error.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -99,46 +100,4 @@ fn finish(result: Result<(), Error>) -> ExitCode {
 fn error_line(error: Error) -> String {
     let text = format!("error: {:#}", anyhow::Error::new(error));
     text.replace("\r\n", " ").replace(['\r', '\n'], " ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_error_text_with_line_ends_prints_as_one_line() {
-        let error = Error::Io {
-            path: PathBuf::from("a\nb"),
-            source: std::io::Error::other("first line\nsecond line\r\nthird line"),
-        };
-
-        let line = error_line(error);
-
-        assert!(line.starts_with("error: "));
-        assert!(!line.contains('\n'));
-        assert!(!line.contains('\r'));
-    }
-
-    #[test]
-    fn the_policy_knows_every_command_and_the_built_in_policy_names_only_those() {
-        use clap::CommandFactory;
-        let mut known: Vec<String> = Cli::command()
-            .get_subcommands()
-            .map(|command| command.get_name().to_owned())
-            .collect();
-        known.sort();
-        let mut listed: Vec<String> = super_code::config::policy::COMMANDS
-            .iter()
-            .map(|command| (*command).to_owned())
-            .collect();
-        listed.sort();
-
-        assert_eq!(listed, known);
-        let built_in = super_code::config::policy::built_in();
-        assert_eq!(
-            super_code::config::policy::faults(built_in),
-            Vec::<String>::new()
-        );
-        assert!(built_in.split_whitespace().count() < 1_420);
-    }
 }

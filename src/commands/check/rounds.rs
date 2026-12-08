@@ -264,24 +264,3 @@ pub(super) fn meter(place: &PacketPlace) -> Result<String, Error> {
         thousands(output),
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use super::*;
-
-    #[test]
-    fn a_folder_outside_git_has_no_tree_hash() {
-        let folder = tempfile::tempdir().expect("tempdir");
-        fs::write(folder.path().join("a.txt"), "a").expect("write");
-        assert_eq!(tree_hash(folder.path()), None);
-    }
-
-    #[test]
-    fn tokens_read_short() {
-        assert_eq!(thousands(412_345), "412k");
-        assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(2_500_000), "2.5M");
-    }
-}

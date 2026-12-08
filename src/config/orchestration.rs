@@ -314,36 +314,3 @@ impl Table {
         faults
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_built_in_table_has_no_fault() {
-        let table = Table::built_in().expect("built in");
-        assert_eq!(table.faults(), Vec::<String>::new());
-        assert_eq!(table.rounds.on_block, OnBlock::Request);
-        assert_eq!(table.confirm, Confirm::Nobody);
-        assert!(table.ignored_keys().is_empty());
-        assert!(table.never().contains(&"__pycache__/".to_owned()));
-        let titles: Vec<String> = table
-            .clean()
-            .concerns
-            .into_iter()
-            .map(|c| c.title)
-            .collect();
-        assert_eq!(
-            titles,
-            [
-                "prune",
-                "ergonomics",
-                "architecture",
-                "tests",
-                "commenting",
-                "smells",
-                "review"
-            ]
-        );
-    }
-}

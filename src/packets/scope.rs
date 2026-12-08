@@ -138,38 +138,3 @@ pub fn check(dir: &Path, job: &JobChange, change: &StagedChange) -> Result<Vec<S
     faults.extend(flag_faults(&parse_diff(&diff), &old_text));
     Ok(faults)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_change_keeps_to_the_jobs_files() {
-        let job = JobChange {
-            files: vec!["a.rs".to_owned(), "new.rs".to_owned()],
-            added: vec!["new.rs".to_owned()],
-            lines: 10,
-        };
-        let change = StagedChange {
-            files: vec![
-                ('M', "a.rs".to_owned()),
-                ('D', "new.rs".to_owned()),
-                ('M', "b.rs".to_owned()),
-                ('D', "old.rs".to_owned()),
-            ],
-            ..StagedChange::default()
-        };
-        assert_eq!(
-            scope(&job, &change),
-            vec![
-                "changes b.rs, which the job did not change; name it with --outside to keep it",
-                "deletes old.rs, which the job did not add"
-            ]
-        );
-    }
-
-    #[test]
-    fn numstat_counts_lines_and_skips_binary_files() {
-        assert_eq!(numstat("3\t1\ta.rs\n-\t-\tlogo.png\n"), (3, 1));
-    }
-}

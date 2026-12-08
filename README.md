@@ -109,7 +109,7 @@ Because runs have all permissions, start them only in a folder you are happy for
 
 ### 2. Every run says what it is for
 
-Each run carries a purpose, such as `code-writing`. A run may also carry a very short label, so that several runs with the same purpose can be told apart. `super-code watch` shows every run under the job or the run that started it, by its label, else its purpose, with what it is (an orchestrator, a worker, a decision, the clean-up), the skills it was given and opened, and the tokens it spends as it goes. Its plain lines for agents put the purpose first.
+Each run carries a purpose, such as `code-lead`. A run may also carry a very short label, so that several runs with the same purpose can be told apart. `super-code watch` shows every run under the job or the run that started it, by its label, else its purpose, with what it is (an orchestrator, a worker, a decision, the clean-up), the skills it was given and opened, and the tokens it spends as it goes. Its plain lines for agents put the purpose first.
 
 ### 3. A config file decides who does what
 
@@ -124,14 +124,13 @@ The default config has these purposes:
 
 | Purpose | What the agent does |
 | --- | --- |
-| `code-planning` | Plans the work. |
 | `code-lead` | The lead: receives your request, agrees the brief with you, and writes each orchestrator's packet. `super-code start` uses it. |
 | `code-orchestration` | One orchestrator for each feature: starts agents by the policy (rule 10), reads their work, records the checks. It never writes the work itself. |
-| `code-writing` | Writes the code. |
-| `code-validation-bdd` | Checks behaviour against what was asked for. |
-| `code-validation-tests` | Writes and runs tests. |
 | `code-clean-orchestration` | The clean-up orchestrator: plans the concerns by the policy, starts agents on tiers, and keeps their work only through `clean keep` (rule 13). It never writes the work. |
-| `tier-small`, `tier-standard`, `tier-strong`, `tier-frontier` | The tiers an orchestrator starts agents on, `super-code run --tier <tier>`; the policy says which work each is for (rule 10). |
+| `tier-small` | The tier for one small job: search, read logs, classify, extract (rule 10). |
+| `tier-standard` | The tier for a well-specified change in known files, or a fan-out worker. |
+| `tier-strong` | The tier for complex code, review, or an unclear job: the default. |
+| `tier-frontier` | The tier for architecture, a large migration, the hardest logic, or a challenger. |
 | `prompt-improve` | Rewrites a prompt that needs improving for its model (rule 5). |
 | `system-1` | Answers quick decisions in a fixed format (rule 4). |
 
@@ -376,11 +375,11 @@ stdout is that one line and nothing else; the events go to the store only. An an
 
 ```yaml
 # .super-code/config-default.yaml
-code-writing:
+freehand:
   vendor: claude          # claude, codex, agy, cursor or copilot
   model: opus             # in the vendor's own naming
   effort: high            # low, medium, high, xhigh or max
-  skills: [code-essentials]
+  skills: []
 system-1:
   vendor: claude
   model: haiku

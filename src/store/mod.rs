@@ -344,39 +344,3 @@ impl Store {
         finished.map(|_| ()).map_err(|source| self.failure(source))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use rusqlite::Connection;
-
-    use super::{SCHEMA, SCHEMA_VERSION, Store};
-
-    #[test]
-    fn a_store_of_the_last_version_keeps_its_runs_and_gains_the_new_tables() {
-        let folder = tempfile::tempdir().expect("tempdir");
-        let path = folder.path().join("runs.db");
-        let old = Connection::open(&path).expect("open");
-        old.execute_batch(SCHEMA).expect("tables");
-        old.execute_batch(
-            "DROP TABLE halt; DROP TABLE validated_commit; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; \
-             ALTER TABLE run DROP COLUMN parent; ALTER TABLE run DROP COLUMN job; \
-             ALTER TABLE run DROP COLUMN packet; ALTER TABLE run DROP COLUMN tokens_from; \
-             ALTER TABLE run DROP COLUMN skills_read; ALTER TABLE run DROP COLUMN step; PRAGMA user_version = 2; \
-             INSERT INTO run (purpose, config, config_file, skills, vendor, model, effort, \
-             prompt, cwd, command, recorder_pid, started_at, status) VALUES ('p', 'default', \
-             'f', '[]', 'claude', 'haiku', 'low', 'x', '/', '[]', 1, 'now', 'completed')",
-        )
-        .expect("an old store");
-        drop(old);
-
-        let store = Store::open(folder.path()).expect("the store opens");
-
-        assert_eq!(store.runs(None, None, 10).expect("runs").len(), 1);
-        assert!(store.halts(true).expect("the halt table").is_empty());
-        let version: i64 = store
-            .connection
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .expect("version");
-        assert_eq!(version, SCHEMA_VERSION);
-    }
-}

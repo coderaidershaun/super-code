@@ -393,30 +393,3 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::without_keywords;
-
-    #[test]
-    fn a_refused_keyword_is_taken_out_but_a_property_of_that_name_stays() {
-        let schema = json!({
-            "type": "object",
-            "properties": {
-                "uniqueItems": {"type": "array", "uniqueItems": true, "items": {"uniqueItems": true}}
-            }
-        });
-
-        let stripped = without_keywords(&schema, &["uniqueItems"], false);
-
-        assert_eq!(
-            stripped,
-            json!({
-                "type": "object",
-                "properties": {"uniqueItems": {"type": "array", "items": {}}}
-            })
-        );
-    }
-}

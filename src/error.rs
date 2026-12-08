@@ -1,6 +1,6 @@
-//! The error of the commands and the helpers they share. A failure that
-//! involves a file carries its path, so the user learns where it happened, not
-//! just what went wrong.
+//! Provides the error of the commands and the helpers they share, to support a
+//! failure a person can act on so that one that involves a file carries its path,
+//! and the user learns where it happened, not just what went wrong.
 
 use std::path::PathBuf;
 
