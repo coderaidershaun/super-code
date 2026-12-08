@@ -156,7 +156,7 @@ impl Vendor for Claude {
     }
 
     fn normaliser(&self) -> Box<dyn Normaliser> {
-        Box::new(ClaudeStream)
+        Box::new(ClaudeStream::default())
     }
 
     fn models(&self) -> Vec<String> {
@@ -175,10 +175,43 @@ impl Vendor for Claude {
     }
 }
 
-struct ClaudeStream;
+/// Claude reports the usage of each model call on each of its assistant
+/// messages; a call whose content comes in several messages repeats the same
+/// message id, with the count as it stood then. The last count of each call
+/// is kept, and the run's tally is their sum.
+#[derive(Default)]
+struct ClaudeStream {
+    calls: Vec<(String, Usage)>,
+}
+
+impl ClaudeStream {
+    fn note_call(&mut self, line: &Value, outcome: &mut Outcome) {
+        let message = line.get("message");
+        let id = message.and_then(|message| string_at(message, "id"));
+        let usage = message.and_then(|message| message.get("usage"));
+        let (Some(id), Some(usage)) = (id, usage) else {
+            return;
+        };
+        let usage = usage_of(usage);
+        match self.calls.iter_mut().find(|(seen, _)| *seen == id) {
+            Some((_, kept)) => *kept = usage,
+            None => self.calls.push((id, usage)),
+        }
+        let tally = self
+            .calls
+            .iter()
+            .fold(Usage::default(), |sum, (_, usage)| sum.plus(usage));
+        outcome.turns = Some(tally);
+    }
+}
 
 impl Normaliser for ClaudeStream {
     fn read(&mut self, line: &Value, outcome: &mut Outcome) -> Vec<Event> {
+        // A message of one of Claude's own sub-agents counts as well: its
+        // calls are spent by this run.
+        if line.get("type").and_then(Value::as_str) == Some("assistant") {
+            self.note_call(line, outcome);
+        }
         match line.get("type").and_then(Value::as_str) {
             Some("system") if line.get("subtype").and_then(Value::as_str) == Some("init") => {
                 outcome.session_id = string_at(line, "session_id");
@@ -236,6 +269,19 @@ fn tool_output(content: &Value) -> Option<String> {
     Some(texts.join("\n"))
 }
 
+/// One usage object of Claude, on a message or on the result, in the common meaning.
+fn usage_of(usage: &Value) -> Usage {
+    Usage {
+        input_tokens: count_at(usage, "input_tokens"),
+        output_tokens: count_at(usage, "output_tokens"),
+        cache_read_tokens: count_at(usage, "cache_read_input_tokens"),
+        cache_write_tokens: count_at(usage, "cache_creation_input_tokens"),
+        reasoning_tokens: usage
+            .pointer("/output_tokens_details/thinking_tokens")
+            .and_then(Value::as_u64),
+    }
+}
+
 fn result_events(line: &Value, outcome: &mut Outcome) -> Vec<Event> {
     if let Some(session_id) = string_at(line, "session_id") {
         outcome.session_id = Some(session_id);
@@ -243,15 +289,7 @@ fn result_events(line: &Value, outcome: &mut Outcome) -> Vec<Event> {
     outcome.final_message = string_at(line, "result");
     outcome.cost_usd = line.get("total_cost_usd").and_then(Value::as_f64);
     if let Some(usage) = line.get("usage") {
-        outcome.usage = Usage {
-            input_tokens: count_at(usage, "input_tokens"),
-            output_tokens: count_at(usage, "output_tokens"),
-            cache_read_tokens: count_at(usage, "cache_read_input_tokens"),
-            cache_write_tokens: count_at(usage, "cache_creation_input_tokens"),
-            reasoning_tokens: usage
-                .pointer("/output_tokens_details/thinking_tokens")
-                .and_then(Value::as_u64),
-        };
+        outcome.usage = usage_of(usage);
     }
     if line.get("is_error").and_then(Value::as_bool) != Some(true) {
         return Vec::new();
