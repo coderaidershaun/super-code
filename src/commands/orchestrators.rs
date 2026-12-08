@@ -2,6 +2,7 @@
 //! needs, to support splitting a job by feature so that each orchestrator has one
 //! label that `super-code watch` can show.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -14,6 +15,7 @@ use super::stdout::print_to_stdout;
 use super::store_options::StoreOptions;
 use crate::config::DEFAULT_NAME;
 use crate::error::Error;
+use crate::packets::{ORCHESTRATORS_FILE, job_of_dir};
 
 /// The fixed instruction; every word is paid on each call.
 const INSTRUCTION: &str = "\
@@ -57,7 +59,8 @@ fn schema() -> Value {
 One orchestrator is given to each feature; small features share one. The system-1 model of
 the config decides from the brief alone, so the brief should say the rough size of each part.
 
-stdout is one line for each orchestrator, label=<label>, and nothing else. A label is one line
+stdout is one line for each orchestrator, label=<label>, and nothing else. When the brief
+file is in a job folder, the same lines are saved there as orchestrators.txt. A label is one line
 of at most 40 characters, the limit of `super-code run --label`, and no two are the same.
 There is always at least one. The call is recorded as a run of purpose system-1.")]
 pub struct OrchestratorsOptions {
@@ -103,5 +106,19 @@ pub fn run(cwd: &Path, options: &OrchestratorsOptions) -> Result<(), Error> {
         .filter_map(|orchestrator| orchestrator["label"].as_str())
         .map(|label| field("label", label) + "\n")
         .collect();
+    save_in_job_folder(options.brief_file.as_deref(), &lines)?;
     print_to_stdout(&lines)
+}
+
+/// A brief in a job folder gets the list beside it, so that `packets new`
+/// reads the very list the person was shown.
+fn save_in_job_folder(brief_file: Option<&Path>, lines: &str) -> Result<(), Error> {
+    let folder = brief_file
+        .and_then(|file| fs::canonicalize(file).ok())
+        .and_then(|file| file.parent().map(Path::to_path_buf));
+    let Some(folder) = folder.filter(|folder| job_of_dir(folder).is_some()) else {
+        return Ok(());
+    };
+    let path = folder.join(ORCHESTRATORS_FILE);
+    fs::write(&path, lines).map_err(|source| Error::Io { path, source })
 }

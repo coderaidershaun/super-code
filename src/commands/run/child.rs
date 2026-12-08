@@ -39,6 +39,7 @@ impl VendorProcess {
         cwd: &Path,
         stdin: Option<String>,
         env_remove: &[&str],
+        env_set: &[(String, String)],
     ) -> io::Result<VendorProcess> {
         let mut command = Command::new(binary);
         command
@@ -57,6 +58,7 @@ impl VendorProcess {
         for variable in env_remove {
             command.env_remove(variable);
         }
+        command.envs(env_set.iter().map(|(name, value)| (name, value)));
         let mut child = command.spawn()?;
 
         let (sender, lines) = mpsc::channel();

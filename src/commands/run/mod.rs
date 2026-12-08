@@ -308,6 +308,9 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         cwd: &cwd_text,
         command: &command,
         resumed_from: execution.resumed_from,
+        parent: halt::calling_run(),
+        job: plan.job.as_deref(),
+        packet: plan.packet.as_deref(),
     })?;
     let recorder = Recorder {
         store,
@@ -348,6 +351,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         cwd: &plan.cwd,
         stdin,
         env_remove: invocation.env_remove,
+        env_set: environment(store, run, &plan),
         timeout_seconds: execution.timeout_seconds,
     };
     let finished = pump::run_to_end(&launch, plan.vendor.normaliser(), &recorder)?;
@@ -358,6 +362,23 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         }),
         None => Ok(finished),
     }
+}
+
+/// What the agent and every tool it starts are told: its own run, so a run it
+/// starts names it as parent; the store, so they all record in one place; and
+/// the job and packet it works for.
+fn environment(store: &Store, run: i64, plan: &Plan) -> Vec<(String, String)> {
+    let mut set = vec![(halt::RUN_VARIABLE.to_owned(), run.to_string())];
+    if let Some(folder) = store.path().parent() {
+        set.push(("SUPER_CODE_STORE".to_owned(), folder.display().to_string()));
+    }
+    if let Some(job) = &plan.job {
+        set.push((plan::JOB_VARIABLE.to_owned(), job.clone()));
+    }
+    if let Some(packet) = &plan.packet {
+        set.push((plan::PACKET_VARIABLE.to_owned(), packet.clone()));
+    }
+    set
 }
 
 /// A skill that cannot be had is a fault of the workflow, not of the work: the

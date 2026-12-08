@@ -29,6 +29,11 @@ CREATE TABLE IF NOT EXISTS run (
     -- The vendor's command line as a JSON array, with the prompt left out.
     command        TEXT    NOT NULL,
     resumed_from   INTEGER REFERENCES run (id),
+    -- The run whose agent started this one, from SUPER_CODE_RUN; and the job
+    -- and packet it works for, from SUPER_CODE_JOB and SUPER_CODE_PACKET.
+    parent         INTEGER,
+    job            TEXT,
+    packet         TEXT,
     -- The `super-code run` process. A run still 'running' whose recorder is
     -- gone was killed too hard to say so.
     recorder_pid   INTEGER NOT NULL,
@@ -80,4 +85,62 @@ CREATE TABLE IF NOT EXISTS halt (
     raised_by_run INTEGER,
     raised_at     TEXT    NOT NULL,
     cleared_at    TEXT
+);
+
+-- One request of a person, from `super-code start` on: the job folder
+-- .super-code/jobs/<id>/ and what was confirmed for it.
+CREATE TABLE IF NOT EXISTS job (
+    id             TEXT    NOT NULL PRIMARY KEY,
+    dir            TEXT    NOT NULL,
+    status         TEXT    NOT NULL,
+    -- The hash the person confirmed, when, and their words.
+    confirmed_hash TEXT,
+    confirmed_at   TEXT,
+    said           TEXT,
+    -- The commit the work started from, and the tree of the merged result.
+    base           TEXT,
+    merged_tree    TEXT,
+    -- Why the request stopped, when it did.
+    stop_reason    TEXT
+);
+
+-- One orchestrator's packet: its job, prompt and validation, and how it went.
+CREATE TABLE IF NOT EXISTS packet (
+    job             TEXT    NOT NULL REFERENCES job (id),
+    id              TEXT    NOT NULL,
+    label           TEXT    NOT NULL,
+    dir             TEXT    NOT NULL,
+    status          TEXT    NOT NULL,
+    -- sha256 of job.md when it was last fitted, and the record of the fitting.
+    job_hash        TEXT,
+    fit             TEXT,
+    -- The pattern decision as JSON.
+    decision        TEXT,
+    -- sha256 of validation.yaml as the person confirmed it.
+    validation_hash TEXT,
+    run_id          INTEGER,
+    tree            TEXT,
+    branch          TEXT,
+    step_up_told    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (job, id)
+) WITHOUT ROWID;
+
+-- Each result of a check, in order; the latest for a check is what counts.
+CREATE TABLE IF NOT EXISTS check_record (
+    id        INTEGER NOT NULL PRIMARY KEY,
+    job       TEXT    NOT NULL,
+    packet    TEXT    NOT NULL,
+    check_id  TEXT    NOT NULL,
+    result    TEXT    NOT NULL CHECK (result IN ('pass', 'fail', 'blocked')),
+    evidence  TEXT    NOT NULL,
+    -- cli: super-code ran the command; agent: an agent's judgement.
+    source    TEXT    NOT NULL CHECK (source IN ('cli', 'agent')),
+    -- work: while the work goes on; done: at `check done`; verify: on the merged tree.
+    phase     TEXT    NOT NULL CHECK (phase IN ('work', 'done', 'verify')),
+    by_run    INTEGER,
+    -- The tree the check ran on, from `git write-tree`, when known.
+    tree_hash TEXT,
+    -- True when this record ended a counted round of the loop.
+    counted   INTEGER NOT NULL DEFAULT 0,
+    at        TEXT    NOT NULL
 );

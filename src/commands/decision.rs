@@ -173,6 +173,8 @@ pub(in crate::commands) fn decide(
             skills_version: None,
             cwd: scratch.work.clone(),
             session: previous.as_ref().and_then(|run| run.session_id.clone()),
+            job: None,
+            packet: None,
         };
         let finished = execute(Execution {
             store,

@@ -2,6 +2,7 @@
 //! sub-agents so that a run leaves its row and events even when it is killed.
 
 mod halt;
+mod packets;
 mod read;
 
 use std::path::{Path, PathBuf};
@@ -15,18 +16,23 @@ use crate::error::Error;
 use crate::vendors::event::{Outcome, Status, Stream};
 
 pub use halt::OpenHalt;
+pub use packets::{CheckRecord, JobField, JobRecord, NewCheck, PacketField, PacketRecord};
 pub use read::{RawLine, RunRecord};
 
 const SCHEMA: &str = include_str!("schema.sql");
 
 const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 /// The oldest store that can still be brought up to date.
 const OLDEST_UPGRADABLE: i64 = 2;
 /// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
 /// add: the new columns of old tables. New tables come from `schema.sql` itself.
-const UPGRADES: &[(i64, &str)] = &[];
+const UPGRADES: &[(i64, &str)] = &[(
+    3,
+    "ALTER TABLE run ADD COLUMN parent INTEGER; ALTER TABLE run ADD COLUMN job TEXT; \
+     ALTER TABLE run ADD COLUMN packet TEXT;",
+)];
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 /// What is known about a run when it starts.
@@ -47,6 +53,11 @@ pub struct NewRun<'a> {
     pub cwd: &'a str,
     pub command: &'a [String],
     pub resumed_from: Option<i64>,
+    /// The run whose agent started this one.
+    pub parent: Option<i64>,
+    /// The job and packet the run works for.
+    pub job: Option<&'a str>,
+    pub packet: Option<&'a str>,
 }
 
 /// How long a command waits for another command's write to the store.
@@ -185,9 +196,9 @@ impl Store {
             &format!(
                 "INSERT INTO run (purpose, label, config, config_file, overridden, skills, \
                  skills_version, vendor, model, effort, inexact, prompt, cwd, command, \
-                 resumed_from, recorder_pid, started_at, status) \
+                 resumed_from, recorder_pid, parent, job, packet, started_at, status) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-                 ?16, {NOW}, 'running')"
+                 ?16, ?17, ?18, ?19, {NOW}, 'running')"
             ),
             params![
                 run.purpose,
@@ -206,6 +217,9 @@ impl Store {
                 command,
                 run.resumed_from,
                 std::process::id(),
+                run.parent,
+                run.job,
+                run.packet,
             ],
         );
         inserted
@@ -312,7 +326,9 @@ mod tests {
         let old = Connection::open(&path).expect("open");
         old.execute_batch(SCHEMA).expect("tables");
         old.execute_batch(
-            "DROP TABLE halt; PRAGMA user_version = 2; \
+            "DROP TABLE halt; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; \
+             ALTER TABLE run DROP COLUMN parent; ALTER TABLE run DROP COLUMN job; \
+             ALTER TABLE run DROP COLUMN packet; PRAGMA user_version = 2; \
              INSERT INTO run (purpose, config, config_file, skills, vendor, model, effort, \
              prompt, cwd, command, recorder_pid, started_at, status) VALUES ('p', 'default', \
              'f', '[]', 'claude', 'haiku', 'low', 'x', '/', '[]', 1, 'now', 'completed')",

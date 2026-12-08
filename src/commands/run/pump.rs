@@ -21,6 +21,8 @@ pub(super) struct Launch<'a> {
     pub(super) cwd: &'a Path,
     pub(super) stdin: Option<String>,
     pub(super) env_remove: Vec<&'static str>,
+    /// Variables set for the vendor and every tool it starts.
+    pub(super) env_set: Vec<(String, String)>,
     pub(super) timeout_seconds: Option<u64>,
 }
 
@@ -74,6 +76,7 @@ pub(super) fn run_to_end(
         launch.cwd,
         launch.stdin.clone(),
         &launch.env_remove,
+        &launch.env_set,
     );
     let mut process = match spawned {
         Ok(process) => process,

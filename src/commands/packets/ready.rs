@@ -1,0 +1,160 @@
+//! Provides `super-code packets ready` and `confirm`: the check of every packet, the
+//! fitting of its prompt, and the person's confirmation, to support starting nothing
+//! that the person has not seen so that a changed file always needs a new yes.
+
+use std::fs;
+use std::path::Path;
+
+use super::super::config::configs_of;
+use super::super::fit::{self, Calls};
+use super::super::stdout::print_to_stdout;
+use super::screen::{SHORT_HASH, job_hash, screen};
+use super::{JobPlace, job_error, packets_of};
+use crate::config::prompt::Receiver;
+use crate::error::Error;
+use crate::halt;
+use crate::packets::{
+    FITTED_FILE, JOB_FILE, MAX_JOB_WORDS, VALIDATION_FILE, file_hash, read_validation, sha256,
+};
+use crate::store::{PacketRecord, Store};
+
+/// The purpose of each orchestrator of a job.
+pub(in crate::commands) const ORCHESTRATION: &str = "code-orchestration";
+
+/// The first line of the fixed text every orchestrator gets after its job.
+pub(in crate::commands) const FIXED_TEXT_HEAD: &str = "## How this job runs";
+
+/// The faults of one packet's files.
+fn faults_of(packet: &PacketRecord) -> Vec<String> {
+    let dir = Path::new(&packet.dir);
+    let mut faults = Vec::new();
+    let job = fs::read_to_string(dir.join(JOB_FILE)).unwrap_or_default();
+    let words = job.split_whitespace().count();
+    if words == 0 {
+        faults.push(format!("{}/{JOB_FILE}: it is empty", packet.id));
+    } else if words > MAX_JOB_WORDS {
+        faults.push(format!(
+            "{}/{JOB_FILE}: it has {words} words; at most {MAX_JOB_WORDS}",
+            packet.id
+        ));
+    }
+    if job.contains(FIXED_TEXT_HEAD) {
+        faults.push(format!(
+            "{}/{JOB_FILE}: it holds the fixed text that super-code adds itself",
+            packet.id
+        ));
+    }
+    match read_validation(&dir.join(VALIDATION_FILE)) {
+        Ok(validation) => faults.extend(
+            validation
+                .faults()
+                .into_iter()
+                .map(|fault| format!("{}/{VALIDATION_FILE}: {fault}", packet.id)),
+        ),
+        Err(error) => faults.push(format!("{}/{VALIDATION_FILE}: {error}", packet.id)),
+    }
+    faults
+}
+
+/// # Errors
+/// [`Error::PacketsInvalid`] when a file breaks a rule, the halt
+/// `prompt-fit-failed`, and the errors of the store, the config and stdout.
+pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
+    halt::refuse_if_open(store)?;
+    let packets = packets_of(place, store)?;
+    let faults: Vec<String> = packets.iter().flat_map(faults_of).collect();
+    if !faults.is_empty() {
+        print_to_stdout(&(faults.join("\n") + "\n"))?;
+        return Err(Error::PacketsInvalid {
+            count: faults.len(),
+            job: place.job.clone(),
+        });
+    }
+
+    let agent = configs_of(&place.project)?
+        .resolve(config, ORCHESTRATION)?
+        .agent;
+    let receiver = Receiver {
+        vendor: agent.vendor,
+        model: Some(agent.model),
+        effort: Some(agent.effort),
+        attended: false,
+    };
+    let calls = Calls {
+        cwd: &place.project,
+        store,
+        config,
+    };
+    for packet in &packets {
+        fit_packet(store, &calls, &receiver, packet)?;
+    }
+
+    let packets = packets_of(place, store)?;
+    let hash = job_hash(&packets);
+    print_to_stdout(&screen(place, &packets, false, Some(&hash)))
+}
+
+/// Fits a packet's job.md into fitted.md, unless it was fitted as it is now.
+fn fit_packet(
+    store: &Store,
+    calls: &Calls<'_>,
+    receiver: &Receiver,
+    packet: &PacketRecord,
+) -> Result<(), Error> {
+    let dir = Path::new(&packet.dir);
+    let job = fs::read_to_string(dir.join(JOB_FILE)).map_err(|source| Error::Io {
+        path: dir.join(JOB_FILE),
+        source,
+    })?;
+    let hash = sha256(job.as_bytes());
+    if packet.job_hash.as_deref() == Some(hash.as_str()) && dir.join(FITTED_FILE).is_file() {
+        return Ok(());
+    }
+    let fitted = fit::improve(calls, receiver, job.trim_end());
+    if fitted.record["how"] == "failed" {
+        let message = format!("{}: {}", packet.id, fitted.note);
+        return Err(halt::raise(store, "prompt-fit-failed", &message));
+    }
+    let path = dir.join(FITTED_FILE);
+    fs::write(&path, format!("{}\n", fitted.prompt.trim_end()))
+        .map_err(|source| Error::Io { path, source })?;
+    store.set_packet_fit(&packet.job, &packet.id, &hash, &fitted.record)
+}
+
+/// # Errors
+/// [`Error::Job`] when the hash does not match the files now, and the errors of
+/// the store and stdout.
+pub(super) fn confirm(
+    place: &JobPlace,
+    store: &Store,
+    hash: &str,
+    said: &str,
+) -> Result<(), Error> {
+    let packets = packets_of(place, store)?;
+    let now = job_hash(&packets);
+    let given = hash.trim().to_lowercase();
+    if given.len() < SHORT_HASH || !now.starts_with(&given) {
+        return Err(job_error(
+            &place.job,
+            "the files or decisions changed since that screen, or the hash is wrong; run \
+             `super-code packets ready` again and show the person the new screen",
+        ));
+    }
+    if packets.iter().any(|packet| packet.fit.is_none()) {
+        return Err(job_error(
+            &place.job,
+            "a packet was never made ready; run `super-code packets ready` first",
+        ));
+    }
+    store.confirm_job(&place.job, &now, said.trim())?;
+    for packet in &packets {
+        let validation = file_hash(&Path::new(&packet.dir).join(VALIDATION_FILE));
+        store.confirm_packet(&packet.job, &packet.id, &validation)?;
+    }
+    print_to_stdout(&format!(
+        "confirmed job={} hash={} packets={}\n",
+        place.job,
+        &now[..SHORT_HASH],
+        packets.len()
+    ))
+}

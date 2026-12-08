@@ -3,12 +3,14 @@
 //! against a fake vendor CLI that replays a recorded stream, so no test needs a
 //! real vendor or the network.
 
+mod check;
 mod configs;
 mod decide;
 mod discover;
 mod entry;
 mod fit;
 mod halt;
+mod packets;
 mod purpose;
 mod record;
 mod refuse;

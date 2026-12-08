@@ -88,7 +88,7 @@ Once the brief is confirmed, the `system-1` model reads it and says how many orc
 - Small features, or small pieces in different parts of the code, share one orchestrator. Very large pieces get one each.
 - The answer is only a list of labels, one for each orchestrator, and there is always at least one. Each label is what `super-code watch` shows for that orchestrator.
 
-For now, the orchestrator shows you the list and waits.
+`super-code orchestrators` also saves the list in the job folder as `orchestrators.txt`, so the next step reads the very list you were shown.
 
 ### 8. Fail fast and fail loud
 
@@ -98,6 +98,17 @@ A fault of the work and a fault of the workflow are treated differently. A faile
 - The halt is recorded in the store. While it is open, every command that starts work refuses with the same line, and every running run is stopped within about a second.
 - An agent can raise a halt itself with `super-code halt raise`.
 - Only a person clears it, at a terminal, by typing the halt's code back: `super-code halt clear`. An agent's shell has no terminal, so an agent cannot clear it.
+
+### 9. Each orchestrator gets a job, a prompt and its validation
+
+Before an orchestrator starts, the lead writes it a **packet**: a folder in the job folder with the orchestrator's job (`job.md`) and its validation (`validation.yaml`). `super-code` fits the job to the model that will receive it (`fitted.md`).
+
+- **Validation says what correct output looks like**, never how to do the work. Each check is one fact, shown by a command where one can show it, or else by a concrete observation that a reader who did not do the work could confirm.
+- Each check is a **must** or a **negotiable**. A must that fails is fixed; a must that cannot be met stops the work. A negotiable is tried; when it cannot be met, the reason is recorded and the work goes on.
+- `super-code` refuses a validation file that breaks its rules: no must, no must with a command, a check written as a step ("Add ...") or as an opinion ("the code is clean"), a command that cannot fail, an observation that names no place to look.
+- **You confirm once.** `super-code` prints one screen with every orchestrator, its job and its musts with their commands, and a hash. Nothing starts until you say yes, and a file changed after your yes needs a new one.
+- **Commands are run by `super-code`, not reported by an agent.** An agent saying the tests passed is not proof; an exit status is. Only the orchestrator records the other checks, with evidence that names a place.
+- An orchestrator's job is done only when every must has passed and every negotiable has a result. A validation file changed after you confirmed it raises a halt.
 
 ### Skills
 
@@ -135,6 +146,11 @@ super-code config init | list | check
 super-code config show --purpose <purpose> [--config NAME]   # the vendor command, not run
 super-code vendors [VENDOR]                  # installed, version, models, efforts
 super-code halt show [--all] | raise <CODE> "<message>" | clear [CODE]
+super-code packets new <N> | ready <N> | show <N> [--all]   # the lead: packets of job N
+super-code packets confirm <N> --hash <h> --said "<the person's reply>"
+super-code check list | run [ID...] | done                  # the orchestrator: its packet's checks
+super-code check pass <ID> --evidence "<where, and what>"
+super-code check fail <N-ID> --reason "<why>" | block <M-ID> --reason "<why>"
 ```
 
 **Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default, and `none` for the purpose `freehand`. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run; `--raw` adds the vendor's own lines to the stream. `--allow-inexact` runs a model and effort that would be refused, and records why.
@@ -152,6 +168,10 @@ super-code halt show [--all] | raise <CODE> "<message>" | clear [CODE]
 **Prompt.** `super-code prompt` prints the prompt to send and nothing else; stderr says whether it was improved, with the runs that checked and rewrote it. `--purpose P` takes vendor, model and effort from the config instead; `--attended` says a person answers the receiving agent. The check runs as purpose `system-1` and the rewrite as purpose `prompt-improve`; both are recorded runs.
 
 **Orchestrators.** `super-code orchestrators` reads the brief from `--brief-file`, an argument or stdin, and prints one line for each orchestrator, `label=<label>`, and nothing else. A label is one line of at most 40 characters, and no two are the same.
+
+**Packets.** `packets new <N>` reads `orchestrators.txt` and makes `o1/`, `o2/` and so on, each with an empty `job.md` and a `validation.yaml` whose comments give the format and its rules. `packets ready <N>` lists every fault, one line each, and refuses until there are none; then it fits each `job.md` and prints the confirmation screen. `packets confirm` takes the hash that screen shows and the person's words.
+
+**Check.** The packet comes from `SUPER_CODE_PACKET` or `--packet DIR`. `check run` runs the checks that have a command, in the tree under test, with `sh -c`, and prints `M2 fail: exit 101 (expected 0)` and the last 30 lines of output for each failure. `check pass` refuses a check that has a command, and evidence that names no place. `check fail` takes only a negotiable, `check block` only a must. `check done` runs every command again and accepts the job only when every must passes and every negotiable has a result.
 
 **Decision.** The text comes from `--prompt` or stdin, the schema from `--format` or `--format-file FILE`.
 

@@ -30,6 +30,10 @@ pub(in crate::commands) struct Plan {
     pub(in crate::commands) skills_version: Option<String>,
     pub(in crate::commands) cwd: PathBuf,
     pub(in crate::commands) session: Option<String>,
+    /// The job and packet folder the run works for, from the caller's
+    /// environment or, for a resumed run, from its record.
+    pub(in crate::commands) job: Option<String>,
+    pub(in crate::commands) packet: Option<String>,
 }
 
 /// The three fields a config gives and a caller may override.
@@ -101,6 +105,8 @@ fn from_config(cwd: &Path, options: &RunOptions) -> Result<Plan, Error> {
         skills_version: None,
         cwd: absolute(options.cwd.as_deref().unwrap_or(cwd))?,
         session: None,
+        job: from_environment(JOB_VARIABLE),
+        packet: from_environment(PACKET_VARIABLE),
     })
 }
 
@@ -144,7 +150,19 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
         // A vendor finds a session by the directory it ran in.
         cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(&recorded.cwd)))?,
         session: Some(session),
+        job: recorded.job,
+        packet: recorded.packet,
     })
+}
+
+/// The variables that tie a run to the job and packet it works for.
+pub(in crate::commands) const JOB_VARIABLE: &str = "SUPER_CODE_JOB";
+pub(in crate::commands) const PACKET_VARIABLE: &str = "SUPER_CODE_PACKET";
+
+fn from_environment(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
 }
 
 fn absolute(path: &Path) -> Result<PathBuf, Error> {

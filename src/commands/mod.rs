@@ -1,5 +1,6 @@
 //! One module per `super-code` command, plus the helpers they share.
 
+pub mod check;
 pub mod codebase;
 pub mod config;
 pub mod decision;
@@ -10,6 +11,7 @@ pub mod halt;
 pub mod install;
 mod links;
 pub mod orchestrators;
+pub mod packets;
 pub mod prompt;
 pub mod run;
 pub mod runs;
