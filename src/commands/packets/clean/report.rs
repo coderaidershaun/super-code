@@ -73,20 +73,24 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
         ));
     }
     let mut all_runs = Vec::new();
+    let mut wall = 0;
     let mut ends = String::new();
     for step in store.clean_steps(job)? {
         let line = match step.step.as_str() {
             "orchestrate" => {
                 let mut runs = Vec::new();
                 for run in &step.runs {
-                    runs.push(store.run(Some(*run))?);
+                    let record = store.run(Some(*run))?;
+                    // The agents below it run inside its time.
+                    wall += record.elapsed_ms;
+                    runs.push(record);
                     runs.extend(below(store, *run)?);
                 }
                 let line = format!(
                     "orchestrator ({}, {}, {}, ${:.2}): {}; it started {} agent run(s)",
                     super::CLEAN_ORCHESTRATION,
                     runs_text(&runs[..runs.len().min(1)]),
-                    minutes(runs.iter().map(|run| run.elapsed_ms).sum()),
+                    minutes(wall),
                     cost(&runs),
                     step.detail,
                     runs.len().saturating_sub(1),
@@ -118,10 +122,9 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
         text.push('\n');
     }
     text.push_str(&ends);
-    let elapsed: i64 = all_runs.iter().map(|run| run.elapsed_ms).sum();
     text.push_str(&format!(
         "Clean-up: {} and ${:.2} over {} run(s).\n",
-        minutes(elapsed),
+        minutes(wall),
         cost(&all_runs),
         all_runs.len()
     ));

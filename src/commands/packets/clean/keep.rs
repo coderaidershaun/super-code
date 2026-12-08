@@ -208,7 +208,8 @@ pub(super) fn keep(
             Committed::Done { hash, .. } => {
                 git::discard(tree).map_err(failed)?;
                 let short = &hash[..hash.len().min(10)];
-                let detail = format!("{short}: {}", message.trim());
+                let said = message.trim().lines().next().unwrap_or_default();
+                let detail = format!("{short}: {said}");
                 let mut done = Done::new("committed", &[], detail);
                 done.commit = Some(hash.clone());
                 cleanup.record(&step, at, Some(concern), &done)?;
