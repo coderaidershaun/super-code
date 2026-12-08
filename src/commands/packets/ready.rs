@@ -56,11 +56,31 @@ fn faults_of(packet: &PacketRecord) -> Vec<String> {
     faults
 }
 
+/// Refuses a job whose base is made: its orchestrators run, or have run, on
+/// the files, decisions and confirmation it had then. A new fitting, decision
+/// or confirmation would change them under the work, and put every packet
+/// back to `confirmed` whatever its orchestrator had reached.
+fn refuse_if_started(place: &JobPlace, store: &Store) -> Result<(), Error> {
+    let started = store.job(&place.job)?.is_some_and(|job| job.base.is_some());
+    if !started {
+        return Ok(());
+    }
+    Err(job_error(
+        &place.job,
+        &format!(
+            "it has started, so its packets and its confirmation are closed; `super-code \
+             packets show {}` prints the screen",
+            place.job
+        ),
+    ))
+}
+
 /// # Errors
 /// [`Error::PacketsInvalid`] when a file breaks a rule, the halt
 /// `prompt-fit-failed`, and the errors of the store, the config and stdout.
 pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
     halt::refuse_if_open(store)?;
+    refuse_if_started(place, store)?;
     let packets = packets_of(place, store)?;
     let faults: Vec<String> = packets.iter().flat_map(faults_of).collect();
     if !faults.is_empty() {
@@ -131,6 +151,7 @@ pub(super) fn confirm(
     hash: &str,
     said: &str,
 ) -> Result<(), Error> {
+    refuse_if_started(place, store)?;
     let packets = packets_of(place, store)?;
     let now = job_hash(&packets);
     let given = hash.trim().to_lowercase();

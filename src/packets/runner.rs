@@ -57,7 +57,13 @@ pub fn run_check(check: &Check, place: &Place<'_>) -> io::Result<Outcome> {
     let timeout = Duration::from_secs(check.timeout_s.unwrap_or(DEFAULT_TIMEOUT_S));
     let output_path = super::scratch_path("check");
     let output = File::create(&output_path)?;
-    let mut child = Command::new("sh")
+    let mut shell = Command::new("sh");
+    // Under a git hook these name the hook's repository: a check that calls
+    // git must judge the tree it runs in.
+    for variable in super::git::REPOSITORY_VARIABLES {
+        shell.env_remove(variable);
+    }
+    let mut child = shell
         .args(["-c", command])
         .current_dir(place.tree)
         .envs(place.env.iter().map(|(name, value)| (name, value)))

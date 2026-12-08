@@ -104,7 +104,7 @@ pub(super) fn run_to_end(
         .timeout_seconds
         .map(|seconds| (seconds, started + Duration::from_secs(seconds)));
     let stopped = match pump(
-        &process,
+        &mut process,
         &mut progress,
         recorder,
         interrupted,
@@ -171,7 +171,7 @@ fn interrupt_flag() -> Result<&'static AtomicBool, Error> {
 /// Reads the vendor's lines until it closes its output, or until an interrupt
 /// or the deadline says to stop it.
 fn pump(
-    process: &VendorProcess,
+    process: &mut VendorProcess,
     progress: &mut Progress,
     recorder: &Recorder<'_>,
     interrupted: &AtomicBool,

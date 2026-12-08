@@ -131,7 +131,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
         ));
     }
     let packets = packets_of(place, store)?;
-    let (job, _) = started(place, store)?;
+    let (job, top) = started(place, store)?;
     let Some(merged) = job.merged_tree.clone() else {
         return Err(job_error(
             &place.job,
@@ -145,6 +145,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
         "SUPER_CODE_BASE".to_owned(),
         job.base.clone().unwrap_or_default(),
     )];
+    let checked_in = super::merge::project_in(Path::new(&merged), place, &top);
     let mut text = format!("Job {}, merged tree {merged}\n", place.job);
     let mut failures = Vec::new();
     let mut tallies = Vec::new();
@@ -180,7 +181,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
         env.retain(|(name, _)| name != "SUPER_CODE_PACKET");
         env.push(("SUPER_CODE_PACKET".to_owned(), packet.dir.clone()));
         let place_of = Place {
-            tree: Path::new(&merged),
+            tree: &checked_in,
             env: &env,
         };
         for (level, check) in validation.checks() {

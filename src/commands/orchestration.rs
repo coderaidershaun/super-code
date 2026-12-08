@@ -221,6 +221,17 @@ pub(super) fn screen_lines(decision: &Value) -> Vec<String> {
     lines
 }
 
+/// `path` as one word of a shell command: as it is when every character is
+/// plain, and in single quotes otherwise, so that a folder with a space in
+/// its name is not read as two arguments by the agent's shell.
+fn for_shell(path: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:@%,=".contains(c);
+    match !path.is_empty() && path.chars().all(plain) {
+        true => path.to_owned(),
+        false => format!("'{}'", path.replace('\'', "'\\''")),
+    }
+}
+
 /// The pattern and roles of a decision, as lines of the orchestrator's text.
 pub(super) fn role_lines(decision: &Value, tree: &str) -> Vec<String> {
     let Some(choice) = choice_of(decision) else {
@@ -231,6 +242,7 @@ pub(super) fn role_lines(decision: &Value, tree: &str) -> Vec<String> {
         why.push_str(&format!("; add {add}: {}", because.join(", ")));
     }
     let mut lines = vec![format!("Recommended pattern: {} ({why}).", choice.pattern)];
+    let tree = &for_shell(tree);
     for role in &choice.roles {
         lines.push(format!(
             "- {}: `super-code run --purpose {} --cwd {tree} --label \"<few words>\" \"<brief>\"` ({}).",

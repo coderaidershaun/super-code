@@ -31,6 +31,9 @@ pub struct LensChange {
     pub removed: u64,
     /// The new files of the worktree that are not part of the change.
     pub left_out: Vec<String>,
+    /// Those of `left_out` that the lens may not add, and are no cache or
+    /// build output.
+    pub refused: Vec<String>,
 }
 
 /// What a lens may do beyond the job's own files.
@@ -133,6 +136,7 @@ pub fn stage_lens_change(
         added,
         removed,
         left_out: new.left_out,
+        refused: new.refused,
     })
 }
 

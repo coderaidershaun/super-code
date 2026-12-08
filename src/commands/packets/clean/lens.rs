@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::super::merge::project_in;
 use super::Cleanup;
 use super::record::{Done, Record, read_record, remove_old};
 use super::runs::{Turn, run_agent};
@@ -70,6 +71,27 @@ fn stage(cleanup: &Cleanup<'_>, lens: &Lens<'_>, labels_only: bool) -> Result<Le
     let allowed = |path: &str| adds && owned(cleanup, path);
     scope::stage_lens_change(&cleanup.tree, &cleanup.never, &allowed)
         .map_err(|error| super::super::merge::worktree_failed(cleanup.store, &error))
+}
+
+/// Runs the gate on what a commit of `change` would hold. A new file the lens
+/// may not add is never committed, so it is taken out of the tree first:
+/// work that needs such a file must fail here, not pass and be committed
+/// without it.
+fn gate_failures(cleanup: &Cleanup<'_>, change: &LensChange) -> Result<Vec<String>, Error> {
+    for path in &change.refused {
+        // A file that is gone already is what this wants.
+        let _ = fs::remove_file(cleanup.tree.join(path));
+    }
+    let project = project_in(&cleanup.tree, cleanup.place, &cleanup.top);
+    let mut failures = cleanup.gate.failures(cleanup.store, &project)?;
+    if !failures.is_empty() && !change.refused.is_empty() {
+        failures.push(format!(
+            "super-code keeps no new file of this lens outside what it may add. These were \
+             removed before the checks ran: {}. Your change must pass without them.",
+            change.refused.join(", ")
+        ));
+    }
+    Ok(failures)
 }
 
 /// The commit message and the report's detail of a kept change.
@@ -233,7 +255,7 @@ pub(super) fn writer(cleanup: &Cleanup<'_>, lens: &Lens<'_>) -> Result<Done, Err
             return Ok(Done::new(status, &runs, detail));
         }
         if problems.is_empty() {
-            problems = cleanup.gate.failures(cleanup.store, tree)?;
+            problems = gate_failures(cleanup, &change)?;
         }
         if problems.is_empty() {
             let (message, detail) = described(cleanup, lens, &runs, &change, &checked, &record);
@@ -323,7 +345,7 @@ fn label_only(
     if !checked.comments_only || !checked.faults.is_empty() {
         return discarded("its labels changed more than comments in the job's files");
     }
-    if !cleanup.gate.failures(cleanup.store, tree)?.is_empty() {
+    if !gate_failures(cleanup, &change)?.is_empty() {
         return discarded("a gating check fails with its labels");
     }
     let record = read_record(&record_path(cleanup, lens.step));

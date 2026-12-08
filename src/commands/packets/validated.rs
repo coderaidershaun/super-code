@@ -112,6 +112,7 @@ pub(super) fn new_files(place: &JobPlace, merged: &Path, base: &str) -> NewFiles
             .lines()
             .filter_map(|line| line.split_once(" file=").map(|(_, file)| file.to_owned()))
             .collect(),
+        refused: Vec::new(),
     }
 }
 

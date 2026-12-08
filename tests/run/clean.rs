@@ -275,3 +275,33 @@ esac
     );
     assert!(!git(&fake, &["show", "super-code/1/merged:lib.sh"]).contains("unused"));
 }
+
+#[test]
+fn the_gate_judges_what_is_committed_not_a_new_file_the_lens_may_not_add() {
+    // out.txt becomes a link to a new file, which this lens may not add: the
+    // must passes only while that file is in the tree.
+    let act = r#"
+case "$prompt" in
+  *"This change is small"*) echo hello > real.txt; rm out.txt; ln -s real.txt out.txt ;;
+esac
+"#;
+    let fake = merged_with(&[], act);
+
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+
+    assert!(
+        report.contains("discarded: after one retry, still: o1 M1 (`grep -q hello out.txt`)"),
+        "{report}"
+    );
+    let retry = fs::read_to_string(fake.project_file(".super-code/jobs/1/clean/small-retry.md"))
+        .expect("the retry's prompt");
+    assert!(
+        retry.contains("removed before the checks ran: real.txt"),
+        "{retry}"
+    );
+    assert_eq!(
+        git(&fake, &["show", "super-code/1/merged:out.txt"]),
+        "hello\n",
+        "a change that needs a file left out of the commit is not kept"
+    );
+}

@@ -13,6 +13,9 @@ pub struct NewFiles {
     pub kept: Vec<String>,
     /// Not staged: cache or build output, or outside what the caller allows.
     pub left_out: Vec<String>,
+    /// Those of `left_out` that are no cache or build output: files the
+    /// caller does not allow, which the work may all the same depend on.
+    pub refused: Vec<String>,
 }
 
 impl NewFiles {
@@ -73,13 +76,17 @@ pub fn stage_new(
     never: &[String],
     allowed: &dyn Fn(&str) -> bool,
 ) -> Result<NewFiles, GitError> {
-    let listed = git(dir, &["ls-files", "--others", "--exclude-standard"])?;
+    // `-z` gives each name as it is, also one with a quote or a line end.
+    let listed = git(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     let mut files = NewFiles::default();
-    for path in listed.lines().filter(|line| !line.is_empty()) {
-        if !is_never(path, never) && allowed(path) {
+    for path in listed.split('\0').filter(|path| !path.is_empty()) {
+        if is_never(path, never) {
+            files.left_out.push(path.to_owned());
+        } else if allowed(path) {
             files.kept.push(path.to_owned());
         } else {
             files.left_out.push(path.to_owned());
+            files.refused.push(path.to_owned());
         }
     }
     for chunk in files.kept.chunks(100) {

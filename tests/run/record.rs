@@ -177,29 +177,34 @@ fn show_and_follow_name_a_run_that_is_not_recorded() {
 
 #[test]
 fn a_run_that_passes_its_timeout_is_stopped_and_recorded_as_killed() {
-    let fake = Fake::replaying("codex", "codex_tool.jsonl");
-    fake.set("sleep", "30");
+    let hanging = || {
+        let fake = Fake::replaying("codex", "codex_tool.jsonl");
+        fake.set("sleep", "60");
+        fake
+    };
     let started = Instant::now();
 
-    let assert = fake
-        .super_code(&["run", "--purpose", "ask-codex", "--timeout", "1", "x"])
-        .assert()
-        .failure()
-        .code(1);
+    // The vendor wrote all it had to say, then hung until the timeout.
+    let (fake, output) = crate::support::timed_out(&hanging, "ask-codex", &|_, stream| {
+        stream.contains("\"final_message\":\"done\"")
+    });
 
+    assert_eq!(output.status.code(), Some(1));
     assert!(
-        started.elapsed() < Duration::from_secs(15),
+        started.elapsed() < Duration::from_secs(45),
         "the vendor was not stopped"
     );
-    let stream = String::from_utf8(assert.get_output().stdout.clone()).expect("utf8 stdout");
+    let stream = String::from_utf8(output.stdout).expect("utf8 stdout");
     let events = events(&stream);
     let error = events
         .iter()
         .rfind(|event| event["type"] == "error")
         .expect("an error event");
-    assert_eq!(
-        error["message"],
-        "the run passed its timeout of 1 s and was stopped"
+    let message = error["message"].as_str().expect("a message");
+    assert!(
+        message.starts_with("the run passed its timeout of ")
+            && message.ends_with(" s and was stopped"),
+        "{message}"
     );
     let result = only(&events, "result");
     assert_eq!(result["status"], "killed");

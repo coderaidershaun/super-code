@@ -31,18 +31,36 @@ pub(super) struct FileDiff {
     pub(super) added: Vec<(usize, String)>,
 }
 
-fn hunk_start(text: &str) -> usize {
-    text.split([',', ' '])
-        .next()
-        .unwrap_or("0")
-        .parse()
-        .unwrap_or(0)
+/// The first line and the number of lines of one side of a hunk header,
+/// written `3,2`, or `3` for one line.
+fn hunk_side(text: &str) -> (usize, usize) {
+    let side = text.split(' ').next().unwrap_or_default();
+    let (start, count) = side.split_once(',').unwrap_or((side, "1"));
+    (start.parse().unwrap_or(0), count.parse().unwrap_or(1))
 }
 
 pub(super) fn parse_diff(diff: &str) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = Vec::new();
     let (mut old_line, mut new_line) = (0, 0);
+    // The lines the current hunk still removes and adds. While it has some, a
+    // line is content whatever it looks like: a removed `-- x` reads `--- x`,
+    // which outside a hunk is the header of a file.
+    let (mut removing, mut adding) = (0, 0);
     for line in diff.lines() {
+        let file = files.last_mut();
+        if let (Some(file), Some(text), true) = (file, line.strip_prefix('-'), removing > 0) {
+            file.removed.push((old_line, text.to_owned()));
+            old_line += 1;
+            removing -= 1;
+            continue;
+        }
+        let file = files.last_mut();
+        if let (Some(file), Some(text), true) = (file, line.strip_prefix('+'), adding > 0) {
+            file.added.push((new_line, text.to_owned()));
+            new_line += 1;
+            adding -= 1;
+            continue;
+        }
         if let Some(path) = line.strip_prefix("--- ") {
             files.push(FileDiff {
                 path: path.strip_prefix("a/").unwrap_or(path).to_owned(),
@@ -54,16 +72,10 @@ pub(super) fn parse_diff(diff: &str) -> Vec<FileDiff> {
                 file.path = path.strip_prefix("b/").unwrap_or(path).to_owned();
             }
         } else if let Some(hunk) = line.strip_prefix("@@ -") {
-            old_line = hunk_start(hunk);
-            new_line = hunk.split_once(" +").map_or(0, |(_, new)| hunk_start(new));
-        } else if let Some(file) = files.last_mut() {
-            if let Some(text) = line.strip_prefix('-') {
-                file.removed.push((old_line, text.to_owned()));
-                old_line += 1;
-            } else if let Some(text) = line.strip_prefix('+') {
-                file.added.push((new_line, text.to_owned()));
-                new_line += 1;
-            }
+            (old_line, removing) = hunk_side(hunk);
+            (new_line, adding) = hunk
+                .split_once(" +")
+                .map_or((0, 0), |(_, new)| hunk_side(new));
         }
     }
     files
@@ -213,6 +225,24 @@ fn unsafe_bit() {}
         assert_eq!(removed_flags(with_code, &old), Vec::<String>::new());
         let reworded = "--- a/a.rs\n+++ b/a.rs\n@@ -6 +6 @@\n-// SAFETY: the index is checked above.\n+// SAFETY: `check` proves the index is in bounds.\n";
         assert_eq!(removed_flags(reworded, &old), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_removed_line_that_starts_with_two_dashes_is_content_not_a_file_header() {
+        // In SQL, Lua or Haskell a comment starts `--`, so its removal reads `--- ...`.
+        let old = |_: &str| Some("-- WARNING: drops the table.\nDROP TABLE x;\n".to_owned());
+        let diff =
+            "--- a/a.sql\n+++ b/a.sql\n@@ -1 +1 @@\n--- WARNING: drops the table.\n+++ quiet\n";
+        let diffs = parse_diff(diff);
+        assert_eq!(diffs.len(), 1, "one file, not one for each such line");
+        assert_eq!(diffs[0].added, vec![(1, "++ quiet".to_owned())]);
+        assert_eq!(
+            flag_faults(&diffs, &old),
+            vec![
+                "removes the flag `-- WARNING: drops the table.` at a.sql:1 while the code it \
+                 flags stays"
+            ]
+        );
     }
 
     #[test]

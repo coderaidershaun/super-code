@@ -53,7 +53,13 @@ pub fn git_in(dir: &Path) -> Command {
 
 fn command(dir: &Path, args: &[&str], index: Option<&Path>) -> Command {
     let mut command = git_in(dir);
-    command.args(args).envs(IDENTITY).stdin(Stdio::null());
+    command
+        // Git prints a file name that is not ASCII as an escaped, quoted
+        // string unless told otherwise; such a name names no file.
+        .args(["-c", "core.quotePath=false"])
+        .args(args)
+        .envs(IDENTITY)
+        .stdin(Stdio::null());
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
@@ -116,19 +122,38 @@ pub fn is_repository(dir: &Path) -> bool {
     git(dir, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|answer| answer == "true")
 }
 
-/// A commit of everything in `dir` that git does not ignore, tracked or not,
-/// made through a temporary index so that the index of `dir` is untouched.
-/// Its parent is `HEAD`, when there is one.
+/// The git tree of everything in `dir` that git tracks or does not ignore,
+/// written through a temporary index so that the index of `dir` is untouched.
 ///
 /// # Errors
 /// [`GitError`].
-pub fn snapshot(dir: &Path, message: &str) -> Result<String, GitError> {
+pub fn work_tree(dir: &Path) -> Result<String, GitError> {
     let index = scratch_path("index");
+    // A copy of the index of `dir` is the start: with an empty one, `add -A`
+    // would leave out every tracked file that an ignore rule matches, and a
+    // snapshot would delete it from the job's branch.
+    if let Ok(own) = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    ) {
+        // A repository with no index yet has nothing tracked to keep.
+        let _ = fs::copy(own, &index);
+    }
     let tree = checked(dir, &["add", "-A"], Some(&index))
         .and_then(|_| checked(dir, &["write-tree"], Some(&index)));
     // A file left in the system's temporary folder harms nothing.
     let _ = fs::remove_file(&index);
-    let tree = tree?;
+    tree
+}
+
+/// A commit of everything in `dir` that git tracks or does not ignore, made
+/// through a temporary index so that the index of `dir` is untouched. Its
+/// parent is `HEAD`, when there is one.
+///
+/// # Errors
+/// [`GitError`].
+pub fn snapshot(dir: &Path, message: &str) -> Result<String, GitError> {
+    let tree = work_tree(dir)?;
     match git(dir, &["rev-parse", "--verify", "-q", "HEAD"]) {
         Ok(head) => git(dir, &["commit-tree", &tree, "-p", &head, "-m", message]),
         Err(_) => git(dir, &["commit-tree", &tree, "-m", message]),
@@ -205,6 +230,9 @@ pub fn add_worktree(repo: &Path, path: &Path, branch: &str, commit: &str) -> Res
 /// # Errors
 /// [`GitError`].
 pub fn commit_all(dir: &Path, message: &str, never: &[String]) -> Result<NewFiles, GitError> {
+    // From the top of the worktree: git lists new files only below the
+    // folder it runs in, and `dir` may be a project inside the repository.
+    let dir = &top(dir)?;
     git(dir, &["add", "-u"])?;
     let files = stage_new(dir, never, &|_| true)?;
     if git(dir, &["diff", "--cached", "--quiet"]).is_ok() {
@@ -289,11 +317,15 @@ pub fn commit_change(dir: &Path, base: &str, message: &str) -> Result<Committed,
 }
 
 /// Commits what is staged in `dir`, with the repository's hooks. A hook that
-/// rewrites files has them added, and the commit is tried once more.
+/// rewrites files has them added, and the commit is tried once more. The
+/// files of `dir` are first put back to what is staged: only then is a file
+/// that differs after the hooks one that a hook rewrote, and not one that a
+/// check command left changed, which nobody staged or validated.
 ///
 /// # Errors
 /// [`GitError`] for a failure of git itself.
 pub fn commit_staged(dir: &Path, message: &str) -> Result<Committed, GitError> {
+    tidy(dir)?;
     let file = scratch_path("message");
     fs::write(&file, message).map_err(|error| GitError {
         args: "commit".to_owned(),
