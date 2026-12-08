@@ -11,6 +11,7 @@ mod prompts;
 mod record;
 mod report;
 mod runs;
+mod testing;
 
 use std::fs;
 use std::path::PathBuf;
@@ -202,12 +203,18 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Str
         let (purpose, done) = match step {
             Step::Writer { lens, purpose } => {
                 let record = lens::record_path(&cleanup, name);
+                let tests = lens == "tests";
+                let prompt = match tests {
+                    true => prompts::tests(&cleanup, &record, &testing::protected(&cleanup)),
+                    false => prompts::writer(&cleanup, lens, &record),
+                };
                 let lens = Lens {
                     step: name,
                     purpose,
-                    prompt: prompts::writer(&cleanup, lens, &record),
+                    prompt,
                     moves: lens == "ergonomics",
                     architecture: false,
+                    tests,
                 };
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
@@ -220,6 +227,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Str
                     prompt: prompts::architecture(&cleanup, &record, &brief),
                     moves: true,
                     architecture: true,
+                    tests: false,
                 };
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
@@ -242,6 +250,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Str
                     prompt: prompts::fix(&cleanup, &blocking, &record),
                     moves: false,
                     architecture: false,
+                    tests: false,
                 };
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }

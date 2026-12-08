@@ -110,6 +110,8 @@ pub struct PacketData {
     pub run: Option<i64>,
     /// The musts that pass now, and how many there are, when the validation reads.
     pub musts: Option<(usize, usize)>,
+    /// Each check as `M1 must pass`, by its latest record; `none yet` when it has none.
+    pub checks: Vec<String>,
     pub round: i64,
 }
 
@@ -272,6 +274,19 @@ fn first_line_of(file: &Path) -> Option<String> {
 fn packet_data(store: &Store, packet: crate::store::PacketRecord) -> Result<PacketData, Error> {
     let records = store.checks(&packet.job, &packet.id)?;
     let validation = read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)).ok();
+    let checks = validation.as_ref().map_or_else(Vec::new, |validation| {
+        validation
+            .checks()
+            .map(|(level, check)| {
+                let latest = records
+                    .iter()
+                    .rev()
+                    .find(|record| record.check_id == check.id);
+                let result = latest.map_or("none yet", |record| record.result.as_str());
+                format!("{} {} {result}", check.id, level.as_str())
+            })
+            .collect()
+    });
     let musts = validation.map(|validation| {
         let passing = validation.must.iter().filter(|check| {
             records
@@ -307,5 +322,6 @@ fn packet_data(store: &Store, packet: crate::store::PacketRecord) -> Result<Pack
         status: packet.status,
         pattern,
         musts,
+        checks,
     })
 }

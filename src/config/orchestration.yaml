@@ -57,12 +57,20 @@ confirm: none
 # only the files the job changed, and its work is kept only when every must still passes.
 # Drop or reorder lenses here. The lens names are fixed: prune, ergonomics, architecture
 # (it answers whether the change calls for a new structure of the repository, and edits
-# nothing), and commenting, last of the writers so that comments match the final code.
+# nothing), tests (it leaves the fewest tests that still catch what the job's tests caught,
+# after architecture so that tests follow the final structure), and commenting, last of the
+# writers so that comments match the final code.
 # small_below: a change of fewer changed lines (added plus removed) gets one run of the
 #   `small` purpose instead of the lenses and the audit.
 # audit: one read-only review of the whole result; each blocking finding goes to one fix
 #   run of the `fix` purpose. Leave it out for no audit.
 # lens_timeout_s: how long one run of a lens may take.
+# tests: how the tests lens is held. coverage: the first rule whose `when` file is in the
+#   project gives the command that runs the whole suite and writes line coverage, as LCOV or
+#   a Go cover profile, to $SUPER_CODE_COVERAGE. It runs before and after the lens; a line a
+#   test ran before and no longer runs discards the lens's work. With no rule, or a command
+#   that fails before the lens, coverage is not measured and the report says so.
+#   breaks_max: the most breaks the lens names that super-code runs, one suite run each.
 clean:
   small_below: 50
   small: code-clean-small
@@ -70,9 +78,17 @@ clean:
     - { lens: prune, purpose: code-clean-prune }
     - { lens: ergonomics, purpose: code-clean-ergonomics }
     - { lens: architecture, purpose: code-clean-architecture }
+    - { lens: tests, purpose: code-clean-tests }
     - { lens: commenting, purpose: code-clean-commenting }
   audit: { purpose: code-clean-audit, fix: freehand }
   lens_timeout_s: 1800
+  tests:
+    coverage:
+      - { when: package.json, run: 'node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination="$SUPER_CODE_COVERAGE"' }
+      - { when: Cargo.toml, run: 'cargo llvm-cov --lcov --output-path "$SUPER_CODE_COVERAGE"' }
+      - { when: go.mod, run: 'go test ./... -coverprofile="$SUPER_CODE_COVERAGE"' }
+      - { when: pyproject.toml, run: 'python3 -m coverage run -m pytest -q && python3 -m coverage lcov -o "$SUPER_CODE_COVERAGE"' }
+    breaks_max: 12
 
 # New files that work leaves in a worktree. One that git does not ignore is committed, by
 # the merge of the orchestrators' work and by the architecture lens, unless it matches one

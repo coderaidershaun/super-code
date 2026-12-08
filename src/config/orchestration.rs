@@ -60,7 +60,7 @@ pub struct NewFilesRule {
 }
 
 /// The names of the lenses super-code has a prompt for.
-pub const LENSES: [&str; 4] = ["prune", "ergonomics", "architecture", "commenting"];
+pub const LENSES: [&str; 5] = ["prune", "ergonomics", "architecture", "tests", "commenting"];
 
 /// The clean-up after the validated commit.
 #[derive(Deserialize, Debug, Clone)]
@@ -71,6 +71,28 @@ pub struct Clean {
     pub lenses: Vec<Lens>,
     pub audit: Option<Audit>,
     pub lens_timeout_s: u64,
+    /// Left out by tables written before the tests lens existed; those get
+    /// the built-in table's.
+    pub tests: Option<TestsRule>,
+}
+
+/// How the tests lens is held to the coverage it found.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct TestsRule {
+    /// The first rule whose file is in the project measures its coverage.
+    pub coverage: Vec<CoverageRule>,
+    /// The most breaks super-code runs after the lens, one suite run each.
+    pub breaks_max: usize,
+}
+
+/// A coverage command, for a project that holds the file `when`. It writes
+/// LCOV, or a Go cover profile, to `$SUPER_CODE_COVERAGE`.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageRule {
+    pub when: String,
+    pub run: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -280,12 +302,19 @@ impl Table {
     /// # Errors
     /// [`ConfigError::Parse`] of the built-in table, which a test rules out.
     pub fn clean(&self) -> Result<Clean, ConfigError> {
-        match &self.clean {
-            Some(clean) => Ok(clean.clone()),
-            None => Table::built_in()?.clean.ok_or_else(|| ConfigError::Parse {
+        let built_in = || {
+            Table::built_in()?.clean.ok_or_else(|| ConfigError::Parse {
                 path: PathBuf::from(file_name(NAME)),
                 source: serde::de::Error::custom("the built-in table has no clean-up"),
+            })
+        };
+        match &self.clean {
+            Some(clean) if clean.tests.is_some() => Ok(clean.clone()),
+            Some(clean) => Ok(Clean {
+                tests: built_in()?.tests,
+                ..clean.clone()
             }),
+            None => built_in(),
         }
     }
 
@@ -441,7 +470,7 @@ mod tests {
         assert_eq!(
             faults,
             vec![
-                "clean.lenses names `polish`; a lens is one of prune, ergonomics, architecture, commenting"
+                "clean.lenses names `polish`; a lens is one of prune, ergonomics, architecture, tests, commenting"
             ]
         );
     }
