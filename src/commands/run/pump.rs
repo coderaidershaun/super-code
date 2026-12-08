@@ -63,6 +63,9 @@ const STDERR_TAIL_LINES: usize = 5;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// How often a live run looks for an open halt in the store.
 const HALT_INTERVAL: Duration = Duration::from_secs(1);
+/// The longest a timed-out run's queued lines are read for, so a vendor that
+/// keeps writing cannot hold the stop off.
+const DRAIN_MOST: Duration = Duration::from_secs(1);
 
 /// Starts the vendor, records its stream to the end, and closes the run.
 ///
@@ -209,6 +212,15 @@ fn pump(
         if let Some((seconds, at)) = deadline
             && Instant::now() >= at
         {
+            // What the vendor wrote before the deadline is still read, so a
+            // killed run keeps its last events and its session id.
+            let draining = Instant::now();
+            while draining.elapsed() < DRAIN_MOST {
+                match process.next(Duration::ZERO) {
+                    Next::Line(stream, line) => read_line(stream, &line, progress, recorder)?,
+                    Next::Quiet | Next::Closed => break,
+                }
+            }
             return Ok(Some(Stopped::TimedOut(seconds)));
         }
         match process.next(POLL_INTERVAL) {
