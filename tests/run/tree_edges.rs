@@ -5,8 +5,9 @@
 
 use std::fs;
 
+use crate::packets::VALIDATION;
 use crate::support::stderr_of;
-use crate::trees::{as_orchestrator, finish, git, started};
+use crate::trees::{as_orchestrator, finish, git, started, started_job};
 
 #[test]
 fn two_worktrees_asked_for_at_once_are_both_made() {
@@ -68,4 +69,37 @@ fn merge_is_refused_once_the_validated_commit_exists() {
     );
     assert_eq!(git(&fake, &["rev-parse", "super-code/1/merged"]), tip);
     assert_eq!(applied, "applied job=1 files=1\n");
+}
+
+#[test]
+fn what_a_check_left_in_the_merged_tree_is_not_taken_for_a_hooks_rewrite() {
+    // The must's command changes a tracked file, here only in the merged tree.
+    let dirtying = VALIDATION.replace(
+        "run: grep -q hello out.txt",
+        "run: case \"$PWD\" in */merged) echo left >> kept.txt ;; esac; grep -q hello out.txt",
+    );
+    let (fake, packets) = started_job(&dirtying, &[]);
+    finish(&fake, "o1", &packets[0], "hello");
+    finish(&fake, "o2", &packets[1], "hello");
+    fake.stdout_of(&["packets", "merge", "1"]);
+    // A hook that rewrites out.txt and refuses once, so the commit is tried again.
+    let hook = fake.project_file(".git/hooks/pre-commit");
+    let fixer =
+        "#!/bin/sh\n[ \"$(tail -c 1 out.txt)\" = \"\" ] && exit 0\necho >> out.txt\nexit 1\n";
+    fs::write(&hook, fixer).expect("hook");
+    let mut permissions = fs::metadata(&hook).expect("hook").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    fs::set_permissions(&hook, permissions).expect("executable");
+
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+
+    assert!(
+        report.contains(" A hook rewrote out.txt and they were added."),
+        "{report}"
+    );
+    assert_eq!(
+        git(&fake, &["show", "super-code/1/merged:kept.txt"]),
+        "kept\n",
+        "what a check command left behind is not part of the validated commit"
+    );
 }

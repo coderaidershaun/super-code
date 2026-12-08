@@ -31,7 +31,12 @@ pub fn started() -> (Fake, Vec<(i64, PathBuf)>) {
 
 /// As [`started`], with more files of the person's tree in the base.
 pub fn started_with(files: &[(&str, &str)]) -> (Fake, Vec<(i64, PathBuf)>) {
-    let fake = confirmed(VALIDATION);
+    started_job(VALIDATION, files)
+}
+
+/// As [`started_with`], with `validation` as the checks of both packets.
+pub fn started_job(validation: &str, files: &[(&str, &str)]) -> (Fake, Vec<(i64, PathBuf)>) {
+    let fake = confirmed(validation);
     for (name, text) in files {
         fs::write(fake.project_file(name), text).expect("a file of the base");
     }

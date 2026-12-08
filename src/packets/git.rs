@@ -292,11 +292,15 @@ pub fn commit_change(dir: &Path, base: &str, message: &str) -> Result<Committed,
 }
 
 /// Commits what is staged in `dir`, with the repository's hooks. A hook that
-/// rewrites files has them added, and the commit is tried once more.
+/// rewrites files has them added, and the commit is tried once more. The
+/// files of `dir` are first put back to what is staged: only then is a file
+/// that differs after the hooks one that a hook rewrote, and not one that a
+/// check command left changed, which nobody staged or validated.
 ///
 /// # Errors
 /// [`GitError`] for a failure of git itself.
 pub fn commit_staged(dir: &Path, message: &str) -> Result<Committed, GitError> {
+    tidy(dir)?;
     let file = scratch_path("message");
     fs::write(&file, message).map_err(|error| GitError {
         args: "commit".to_owned(),
