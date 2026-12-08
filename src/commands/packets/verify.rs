@@ -288,12 +288,8 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
                 return Err(error);
             }
         };
-        text.push_str(&cleaned);
-        text.push_str(&format!(
-            "To try the result in your working tree, uncommitted: super-code packets apply {}\n",
-            place.job
-        ));
-        return print_to_stdout(&text);
+        // What was not done comes first: the person reads it before anything else.
+        return print_to_stdout(&(cleaned.undone + &text + &cleaned.report));
     }
     let head = format!(
         "A must fails on the merged tree: {}. Nothing is committed.\n",

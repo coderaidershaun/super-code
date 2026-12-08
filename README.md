@@ -8,7 +8,7 @@ It replaces a much heavier harness. The aim is to decide as little as possible f
 
 ## The process, end to end
 
-One request, from `/super-code` to a pushed branch. The ground rules below say why each step is as it is; the number of the rule is given at each step.
+One request, from `/super-code` to a result committed on your branch. The ground rules below say why each step is as it is; the number of the rule is given at each step.
 
 ```mermaid
 sequenceDiagram
@@ -79,14 +79,15 @@ sequenceDiagram
     end
 
     C->>G: push the job's branch
-    C-->>L: the report
-    L->>P: the report, unchanged
+    C->>G: the job's commits onto the branch you started on (rule 12)
+    C-->>L: the report, everything not done first
+    L->>P: the report, unchanged, and no question
 ```
 
 - **You** speak only to the lead: the session where you typed `/super-code`.
 - **super-code** is the only thing that starts an agent, runs a check, commits or pushes. Every arrow from it to an agent is a recorded run.
 - **A halt** (rule 8) can end the process at any step: a fault of the workflow itself stops every run until you clear it.
-- The process ends at the pushed branch. Nothing is merged into your branches.
+- The process ends with the result committed on the branch you had checked out when the job started, and the job's branch pushed. Your own branch is never pushed. After your questions are answered you are asked nothing, unless a must cannot be met.
 
 ## Ground rules
 
@@ -165,7 +166,7 @@ Different models read a prompt in different ways. A prompt that suits one model 
 The agent that receives your prompt is always an orchestrator. Before any work is planned, it must understand exactly what is wanted.
 
 - It asks you questions, one decision at a time, until you both agree on the work or you say stop.
-- You answer by picking an option, never by typing a sentence: every point where the lead needs something from you, from these questions to the build and anything after it, is a choice. The recommended option comes first and is marked, and one option is always your own words, for when none fits. Claude Code shows its question tool (AskUserQuestion), Antigravity its `ask_question` and Codex its `request_user_input` where the session offers it; a session without one ends its message with a short numbered list that one digit answers.
+- You answer by picking an option, never by typing a sentence. The lead comes to you only for these questions and, later, for a stopped request (a must that cannot be met); each is a choice. The recommended option comes first and is marked, and one option is always your own words, for when none fits. Claude Code shows its question tool (AskUserQuestion), Antigravity its `ask_question` and Codex its `request_user_input` where the session offers it; a session without one ends its message with a short numbered list that one digit answers.
 - It looks in the codebase first and asks only what the code cannot answer. Each question comes with its recommended answer.
 - It ends with a short written brief: the goal, how to tell the work is done, what is in and out of scope, the limits, any assumptions, and the rough size of each part. Once your questions are answered the work goes ahead by itself: you are not asked to approve the brief, or later the build, because approving what you have just described is friction, and stopping the build is one command away. The brief is saved in the job's folder, `.super-code/jobs/<N>/brief.md`, beside your prompt, so later agents read that same text.
 - If there is nothing to ask, it asks nothing and goes straight to the brief. If no person is there to answer, it asks nothing and writes its assumptions into the brief.
@@ -229,7 +230,14 @@ No agent writes into your working tree.
 - A writer that works in parallel with another gets its own worktree (`super-code tree new`, then `tree merge`). `super-code run` refuses a second writer in one worktree of a packet.
 - At the end, `packets merge` merges every finished orchestrator's branch into one tree, and `packets verify` runs every command check again on it. The report says which checks super-code ran and which rest on the orchestrator's word.
 - **Once validation has passed, the work is committed.** When every must passes on the merged tree, `packets verify` itself commits the whole change as one commit on the job's branch `super-code/<N>/merged`, never on your branch. The validation was on the screen before the build started, so no yes is asked here. The message comes from recorded facts: the goal from the brief, then for each orchestrator how many musts a command proved and how many rest on its word, and each negotiable not met with its reason. Your repository's hooks run as usual. A hook that rewrites files has them added and the commit is tried once more; a hook that refuses is treated like a failed must: verify fails with the hook's output, nothing is committed, and the work goes back through the loop. The commit's hash is printed and recorded, and the steps that follow carry on from it.
-- Nothing reaches your working tree unless you say so and the lead runs `packets apply`. `packets remove` removes the job's worktrees and local branches; nothing is removed on its own.
+- **The result is committed onto your branch, with no question.** When the clean-up ends, `super-code` replays the job's commits (the validated commit and each lens's) on the branch you had checked out at `packets start`, in a scratch worktree, and moves your branch to them. Your uncommitted work that was in the snapshot is yours, not the job's: it is not in these commits and stays uncommitted in your tree. Your branch is not pushed; merging into your default branch is a separate decision. Case by case:
+  - *Nothing changed since the start*, or only uncommitted files the job did not touch: your branch fast-forwards, the job's files appear in your tree, and your uncommitted changes stay as they are.
+  - *You committed since*: the job's commits go on top of yours. When they conflict, or a gating check fails on the combination, one `freehand` agent resolves it in the scratch worktree; its work is kept only with no conflict marker left and every gating check passing.
+  - *You switched to another branch*: the branch you started on gets the commits; your tree, on the other branch, is not touched.
+  - *Your uncommitted changes touch files the job changed*: they are set aside in a stash, tried on the result in a scratch worktree, and, when they fit, put back on top, uncommitted. When they do not fit, they are put back at once and nothing is applied.
+  - *No branch was checked out, or it is gone, or the agent cannot resolve a conflict*: nothing of yours changes. The job's branch stands, committed and pushed where there is a remote, and the final message says it was not applied, why, and that `super-code clean <N>` tries again.
+  - `apply: none` in `config-orchestration.yaml` keeps the old behaviour: the result stays on the job's branch.
+- `packets remove` removes the job's worktrees and local branches; nothing is removed on its own.
 
 ### 13. Validated work is cleaned up, one lens at a time, then pushed
 
@@ -244,10 +252,11 @@ When the validated commit exists, the orchestrators are finished, and `packets v
 - **New files.** A new file is committed when git does not ignore it and it does not match the never-list in `config-orchestration.yaml` (`new_files.never`): caches and build output such as `__pycache__/`, `*.pyc`, `node_modules/`, `target/`, `dist/`, `build/`, `.DS_Store`. This holds for `packets merge` too. In the clean-up, only the architecture lens may add files, and only in a folder of a job file or below it. A new file a lens may not add is removed before its checks run, so the checks judge exactly what would be committed. Every new file committed, and every one left out, is listed in the commit message and the report.
 - After each lens, `super-code` runs every must's command again, and every negotiable's command that passed. When all pass, the lens's work is its own commit, with a message built from facts: the lens, its files, its lines, files outside the job's diff, new files, and the number of labels. When a check or a limit fails, the lens is resumed once with the failure. If it still fails, its work is discarded, and it is resumed once more to label what it could not resolve: comment lines only, in the job's files, gated again. A lens that changes nothing is a valid result.
 - The architecture lens answers yes or no, with reasons: does this change call for a material change to the repository's structure? On yes it makes the change in this run. It labels instead only when the change cannot be made safely or is not worth it: then a `SMELL:` label, and a design brief in the job folder, which the report names with how to start it as a new `/super-code` job.
-- The audit only reads. Each finding must name a file and a line that exist, or it is dropped. A finding marked blocking gets one fix run by `freehand`, gated like any lens. A confirmed finding that is not fixed is in the report; it needs no label in the code.
+- The audit only reads. Each finding must name a file and a line that exist, or it is dropped. Every finding then goes to one fix run of `freehand` (`clean.audit.fix`), never the audit's author, which decides finding by finding to fix it or leave it, and records a reason for each one left. Its work is gated like any lens, with one resume on a failed check; work that still fails is discarded. You are never asked: each finding not fixed is in the final message with its reason.
 - The clean-up never undoes the validated commit, and never blocks the job.
-- At the end, the job's branch is pushed to `origin` (or the only remote) as `super-code/<N>`, never by force, with your hooks. With no remote, or a refused push, the report says so and the branch stays local; `super-code clean <N>` tries the push again. Nothing is merged into your branches, and no pull request is opened.
-- The report gives each lens with what it changed, or why it changed nothing or was discarded, its resolved and labelled counts, the architecture answer, the audit's findings, the time and cost of each run, and the pushed branch. The lead shows it unchanged.
+- At the end, the job's branch is pushed to `origin` (or the only remote) as `super-code/<N>`, never by force, with your hooks. With no remote, or a refused push, the report says so and the branch stays local; `super-code clean <N>` tries the push again. No pull request is opened.
+- The report gives each lens with what it changed, or why it changed nothing or was discarded, its resolved and labelled counts, the architecture answer, the audit's findings, the time and cost of each run, the pushed branch and the commits on your branch. The lead shows it unchanged and asks nothing.
+- **Everything not done comes first.** The final message opens with `NOT DONE: <n> thing(s) were left undone. Read these first.` and one line for each: a flaw found and not fixed with its reason, a negotiable not met, a lens whose work was not kept, a `SMELL:` label left in the code, a push or an apply that did not happen. When there is none, one line says so.
 
 ### Skills
 
@@ -289,7 +298,7 @@ super-code halt show [--all] | raise <CODE> "<message>" | clear [CODE]
 super-code packets new <N> | ready <N> | show <N> [--all]   # the lead: packets of job N
 super-code packets confirm <N> --hash <h> --said "Build it"   # only with confirm: person
 super-code packets start <N> | wait <N> [--timeout S] | stop <N>
-super-code packets merge <N> [--continue] | verify <N> [--config NAME] | apply <N> | remove <N>
+super-code packets merge <N> [--continue] | verify <N> [--config NAME] | apply <N> | remove <N>   # apply: uncommitted, for a job left on its branch
 super-code clean <N> [--config NAME]         # the clean-up and push, alone or resumed
 super-code check list | run [ID...] | done                  # the orchestrator: its packet's checks
 super-code check pass <ID> --evidence "<where, and what>"
@@ -303,7 +312,7 @@ super-code tree new [--label L] | merge <PATH>              # the orchestrator: 
 
 **Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default, and `none` for the purpose `freehand`. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run; `--raw` adds the vendor's own lines to the stream. `--allow-inexact` runs a model and effort that would be refused, and records why.
 
-**The `/super-code` command.** `super-code install` writes it into the project; a file that is there and differs is left as it is unless `--force` is given. A project installed before the build started without approval has the old text, whose lead still asks you to confirm the brief: run `super-code install --force` from its root to get the new one (it replaces any change you made to those two files).
+**The `/super-code` command.** `super-code install` writes it into the project; a file that is there and differs is left as it is unless `--force` is given. A project installed before the build and its result went ahead without approval has the old text, whose lead still asks you to confirm the brief, the build and the result: run `super-code install --force` from its root to get the new one (it replaces any change you made to those two files).
 
 | Vendor | File | Typed as | What happens before the model reads it |
 | --- | --- | --- | --- |
@@ -323,7 +332,7 @@ super-code tree new [--label L] | merge <PATH>              # the orchestrator: 
 
 **Start and wait.** `packets start <N>` refuses while a halt is open, before `packets ready` (and, with `confirm: person`, before the person's confirmation), or when a file, a decision, the table or a model in the config changed since the screen; `packets ready` again makes a new one. It starts one detached `super-code run --purpose code-orchestration` per packet, with the fitted job and the fixed text of the loop as its prompt (`prompt.md` in the packet), and prints one JSON line per packet: `{"packet":"o1","run":7,"tree":"..."}`. When an orchestrator does not start (a vendor that is not installed, a missing skill), `packets start` fails with the reason and can be run again once the cause is gone: it starts only the orchestrators not yet started, from the same base. Once a job has started, `packets ready` and `packets confirm` refuse it. `packets wait <N>` returns when every orchestrator has ended and none of a packet's runs is still alive, or the request stopped; an orchestrator that ended without `check done` is `unfinished`, or `failed` if its run failed.
 
-**Merge, verify, apply.** `packets merge <N>` makes the worktree `<N>/merged` from the base and merges each finished orchestrator's branch in order. On a conflict it prints the files and exits 1; resolve them in that tree and run `packets merge <N> --continue`. A new file a worker left that matches the never-list of rule 13 is not committed; merge prints it as `left_out packet=<id> file=<path>`, and the verify report lists every new file and every one left out. `packets verify <N>` runs every command check on the merged tree and prints the report; a must that fails there, or an orchestrator that did not finish, is listed first, nothing is committed, and the exit status is 1. When all pass it commits, prints `Committed: <hash> on super-code/<N>/merged.`, runs the clean-up and the push (rule 13), and prints their report. `verify` and `merge` refuse a job that is committed already; `super-code clean <N>` resumes its clean-up, and skips every step it recorded. `packets apply <N>` copies the job's result, clean-up included, into your working tree as uncommitted changes, only if it applies cleanly; it is for trying the result without merging, and for a repository with no remote. `packets remove <N>` removes the worktrees and the local branches, and leaves any other file in their folder; a pushed branch stays on the remote.
+**Merge, verify, apply.** `packets merge <N>` makes the worktree `<N>/merged` from the base and merges each finished orchestrator's branch in order. On a conflict it prints the files and exits 1; resolve them in that tree and run `packets merge <N> --continue`. A new file a worker left that matches the never-list of rule 13 is not committed; merge prints it as `left_out packet=<id> file=<path>`, and the verify report lists every new file and every one left out. `packets verify <N>` runs every command check on the merged tree and prints the report; a must that fails there, or an orchestrator that did not finish, is listed first, nothing is committed, and the exit status is 1. When all pass it commits, prints `Committed: <hash> on super-code/<N>/merged.`, runs the clean-up and the push (rule 13), commits the result onto your branch (rule 12), and prints the message: everything not done first, then the verify report, then the clean-up's. `verify` and `merge` refuse a job that is committed already; `super-code clean <N>` resumes its clean-up, and skips every step it recorded. `packets apply <N>` copies the job's result, clean-up included, into your working tree as uncommitted changes, only if it applies cleanly; it is for a job left on its branch (`apply: none`, or one that could not be applied), and refuses a result already committed on your branch. `packets remove <N>` removes the worktrees and the local branches, and leaves any other file in their folder; a pushed branch stays on the remote.
 
 **Decision.** The text comes from `--prompt` or stdin, the schema from `--format` or `--format-file FILE`.
 

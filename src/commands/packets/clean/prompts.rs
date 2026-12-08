@@ -152,17 +152,26 @@ pub(super) fn writer(cleanup: &Cleanup<'_>, lens: &str, record: &Path) -> String
     )
 }
 
-/// The prompt of the fix of the audit's blocking findings.
+/// The prompt of the fix of the audit's findings: the agent decides, finding
+/// by finding, to fix it or leave it, and gives a reason for each one left.
 pub(super) fn fix(cleanup: &Cleanup<'_>, findings: &[String], record: &Path) -> String {
     let findings: String = findings
         .iter()
-        .map(|finding| format!("- {finding}\n"))
+        .enumerate()
+        .map(|(at, finding)| format!("- F{} {finding}\n", at + 1))
         .collect();
     format!(
-        "## Your task\n\n{}\n\nAn audit of the cleaned-up result found these blocking defects. \
-         Fix each one, and nothing else:\n{findings}\n{}\n{}",
+        "## Your task\n\n{}\n\nAn audit of the cleaned-up result reported these findings. \
+         Decide for each one: fix it, or leave it. Fix it when it is a real defect and the fix \
+         is safe here; leave it when it is not a defect, or the fix is too large or too risky \
+         for this change. Change nothing else. No person is asked: your decision stands, and \
+         every finding you leave is shown to the person at the end with your reason.\n{findings}\n\
+         When you end, write to {}:\n\
+         {{\"resolved\": [\"F1 file:line what you fixed\"], \"left\": [{{\"finding\": \"F2\", \
+         \"reason\": \"why it is left\"}}]}}\n\
+         Name every finding once, in `resolved` or in `left`.\n\n{}",
         the_change(cleanup, "HEAD"),
-        resolve_rule(record, Reach::Job),
+        record.display(),
         limits(cleanup, Reach::Job)
     )
 }

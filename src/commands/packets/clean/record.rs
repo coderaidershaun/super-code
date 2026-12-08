@@ -60,6 +60,8 @@ pub(super) struct Record {
     /// The architecture lens's answer, `yes` or `no`, and its reasons.
     pub(super) answer: Option<String>,
     pub(super) reasons: Vec<String>,
+    /// Each finding the audit's fixer left, as (finding id, reason).
+    pub(super) left: Vec<(String, String)>,
 }
 
 fn strings(value: &Value) -> Vec<String> {
@@ -93,7 +95,20 @@ pub(super) fn read_record(path: &Path) -> Record {
                 .collect()
         })
         .unwrap_or_default();
+    let left = value["left"]
+        .as_array()
+        .map(|left| {
+            left.iter()
+                .filter_map(|item| {
+                    let finding = item["finding"].as_str()?;
+                    let reason = item["reason"].as_str().unwrap_or("no reason given");
+                    Some((finding.trim().to_owned(), reason.trim().to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Record {
+        left,
         resolved: value.get("resolved").map(strings),
         moves,
         answer: value["answer"].as_str().map(str::to_owned),

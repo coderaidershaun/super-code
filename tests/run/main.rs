@@ -3,6 +3,7 @@
 //! against a fake vendor CLI that replays a recorded stream, so no test needs a
 //! real vendor or the network.
 
+mod apply;
 mod base;
 mod check;
 mod clean;

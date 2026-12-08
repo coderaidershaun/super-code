@@ -26,7 +26,7 @@ case "$prompt" in
   *"Your task: the audit"*)
     path=$(printf '%s\n' "$prompt" | sed -n 's/^Write your findings as JSON to \(.*\):$/\1/p')
     echo '{"findings":[{"severity":"blocking","file":"lib.sh","line":2,"claim":"greet says hello.","evidence":"line 2"},{"severity":"note","file":"nowhere.sh","line":3,"claim":"no such file."}]}' > "$path" ;;
-  *"blocking defects"*) echo broken > out.txt ;;
+  *"An audit of the cleaned-up result reported"*) echo broken > out.txt ;;
   *"This change is small"*) echo new > new.txt ;;
 esac
 "#;
@@ -158,7 +158,26 @@ fn each_lens_resolves_or_labels_inside_its_limits_and_the_branch_is_pushed() {
         String::from_utf8_lossy(&pushed.stdout),
         git(&fake, &["rev-parse", "super-code/1/merged"])
     );
-    assert_eq!(git(&fake, &["log", "--format=%s"]), "base\n");
+    // The person's branch gets the same commits, after its own.
+    assert_eq!(
+        git(&fake, &["log", "--format=%s", "HEAD~5..HEAD"]),
+        git(
+            &fake,
+            &[
+                "log",
+                "--format=%s",
+                "super-code/1/merged~5..super-code/1/merged"
+            ]
+        )
+    );
+    assert_eq!(git(&fake, &["log", "--format=%s", "HEAD~5"]), "base\n");
+    assert!(report.starts_with("NOT DONE: "), "{report}");
+    has(
+        "  - Flaw not fixed: F1 blocking lib.sh:2 greet says hello. Reason: the fix was not kept: discarded: after one retry",
+    );
+    has("  - The ergonomics clean-up's work was not kept: discarded: ");
+    has("  - Label left in the code: lib.sh:");
+    has("Applied: 5 commit(s) on your branch ");
 }
 
 #[test]
@@ -246,7 +265,7 @@ fn a_small_change_gets_one_run_and_a_second_clean_runs_nothing_again() {
         "{report}"
     );
     assert_eq!(fake.calls(), calls, "a recorded step is not run again");
-    assert!(again.starts_with("Clean-up of job 1"), "{again}");
+    assert!(again.contains("\n\nClean-up of job 1"), "{again}");
     assert!(stderr_of(twice.get_output()).contains("run `super-code clean 1` to resume"));
 }
 

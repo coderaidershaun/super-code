@@ -57,6 +57,21 @@ pub(super) fn findings(cleanup: &Cleanup<'_>) -> Result<(Vec<(bool, String)>, us
     Ok((kept, dropped))
 }
 
+/// Every finding kept, `blocking file:line claim` or `note ...`, in the order
+/// the fixer numbers them F1, F2 and so on; none when the audit gave no answer.
+pub(super) fn listed(cleanup: &Cleanup<'_>) -> Vec<String> {
+    findings(cleanup)
+        .map(|(kept, _)| {
+            kept.into_iter()
+                .map(|(blocking, finding)| {
+                    let kind = if blocking { "blocking" } else { "note" };
+                    format!("{kind} {finding}")
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn detail(cleanup: &Cleanup<'_>) -> Result<String, String> {
     let (kept, dropped) = findings(cleanup)?;
     let blocking = kept.iter().filter(|(blocking, _)| *blocking).count();
