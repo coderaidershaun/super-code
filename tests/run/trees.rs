@@ -291,7 +291,7 @@ fn a_second_writer_in_one_worktree_is_refused() {
             format!("{}:/usr/bin:/bin", fake.path("bin").display()),
         )
         .env("FAKE_STATE", fake.path("state"))
-        .env("SUPER_CODE_STORE", fake.path("store"))
+        .envs(fake.store_environment())
         .env("SUPER_CODE_PACKET", &packet)
         .env("SUPER_CODE_RUN", run.to_string())
         .stdout(std::process::Stdio::null())
@@ -409,7 +409,7 @@ fn wait_and_merge_wait_for_a_run_that_outlives_check_done() {
             format!("{}:/usr/bin:/bin", fake.path("bin").display()),
         )
         .env("FAKE_STATE", fake.path("state"))
-        .env("SUPER_CODE_STORE", fake.path("store"))
+        .envs(fake.store_environment())
         .env(
             "SUPER_CODE_PACKET",
             fake.project_file(".super-code/jobs/1/o1"),

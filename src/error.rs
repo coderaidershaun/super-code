@@ -53,15 +53,30 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    #[error("run store failed at {}", path.display())]
-    Store {
-        path: PathBuf,
-        #[source]
-        source: rusqlite::Error,
-    },
+    /// The database cannot be reached: `main` prints it as the halt
+    /// `store-unreachable`, which nothing records and nothing needs to clear.
+    #[error(
+        "cannot connect to the database at {endpoint}: {cause}; nothing can be recorded, so no \
+         work goes on until it can"
+    )]
+    StoreUnreachable { endpoint: String, cause: String },
 
-    #[error("{} was made by another version of super-code; move or delete it", path.display())]
-    StoreOutdated { path: PathBuf },
+    #[error("the store at {endpoint} failed: {cause}")]
+    Store { endpoint: String, cause: String },
+
+    #[error("the store at {endpoint} cannot be set up: {problem}")]
+    StoreSetup { endpoint: String, problem: String },
+
+    #[error(
+        "no database is set for this project: run `super-code init --database-url \
+         postgres://user:password@host:5432/database`, or set SUPER_CODE_DATABASE_URL \
+         ({} keeps it)",
+        file.display()
+    )]
+    NoDatabase { file: PathBuf },
+
+    #[error("the database URL cannot be used: {reason}")]
+    DatabaseUrl { reason: String },
 
     #[error("job {job}: {problem}")]
     Job { job: String, problem: String },
@@ -122,11 +137,11 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    #[error("run {run} is not in {}", store.display())]
-    RunNotFound { run: i64, store: PathBuf },
+    #[error("run {run} is not in {store}")]
+    RunNotFound { run: i64, store: String },
 
-    #[error("no run is recorded in {}", store.display())]
-    NoRuns { store: PathBuf },
+    #[error("no run is recorded in {store}")]
+    NoRuns { store: String },
 
     #[error("run {run} recorded no session id, so it cannot be resumed")]
     NoSession { run: i64 },

@@ -138,8 +138,11 @@ pub struct WatchData {
     pub jobs: Vec<JobData>,
     /// Each open halt as `code: message`.
     pub halts: Vec<String>,
-    /// The file of the store, so a view opened in the wrong folder shows it.
+    /// The database the data was read from, so a view of the wrong one shows it.
     pub store: String,
+    /// Why the data could not be read again, while it cannot: the view keeps
+    /// what it read last and says so.
+    pub unreadable: Option<String>,
     index: HashMap<i64, usize>,
     /// The nodes right below each node, and below home under `None`, in the
     /// order a screen lists them.
@@ -164,6 +167,7 @@ impl WatchData {
             jobs,
             halts,
             store,
+            unreadable: None,
             index,
             kids: HashMap::new(),
         };
@@ -218,9 +222,9 @@ impl WatchData {
             .iter()
             .map(|halt| format!("{}: {}", halt.code, halt.message))
             .collect();
-        let mut data = WatchData::new(runs, jobs, halts, store.path().display().to_string());
+        let mut data = WatchData::new(runs, jobs, halts, store.endpoint().to_owned());
         // A job that `start` made and no packet has yet has only its folder.
-        let folder = store.path().parent().unwrap_or(Path::new("."));
+        let folder = store.folder();
         for job in data.jobs.iter_mut().filter(|job| job.status.is_none()) {
             job.request = first_line_of(&folder.join("jobs").join(&job.id).join("prompt.md"));
         }

@@ -115,13 +115,10 @@ fn stored_events_are_the_printed_stream_and_raw_lines_are_the_vendors_own() {
 fn the_store_is_a_git_ignored_folder_under_the_current_directory_by_default() {
     let fake = Fake::replaying("claude", "claude_tool.jsonl");
 
-    fake.super_code(&RUN_CLAUDE)
-        .env_remove("SUPER_CODE_STORE")
-        .assert()
-        .success();
+    fake.super_code(&RUN_CLAUDE).assert().success();
 
     let store = fake.work().join(".super-code");
-    assert!(store.join("runs.db").is_file());
+    assert!(store.join("database.yaml").is_file());
     assert_eq!(
         fs::read_to_string(store.join(".gitignore")).expect("gitignore"),
         "*\n!.gitignore\n!config-*.yaml\n"

@@ -416,7 +416,7 @@ fn a_run_tells_its_agent_its_own_id_and_records_its_parent_job_and_packet() {
     let environment = fake.environment();
     assert!(environment.contains("SUPER_CODE_RUN=1\n"));
     assert!(environment.contains("SUPER_CODE_PACKET=/jobs/3/o2\n"));
-    assert!(environment.contains("SUPER_CODE_STORE="));
+    assert!(environment.contains("SUPER_CODE_DATABASE_URL="));
     let record: serde_json::Value =
         serde_json::from_str(&fake.stdout_of(&["show", "1", "--json"])).expect("json");
     assert_eq!(record["parent"], 41);
@@ -429,14 +429,14 @@ fn a_store_named_by_a_relative_path_reaches_the_agent_as_a_real_path() {
     let fake = Fake::replaying("claude", "claude_tool.jsonl");
 
     fake.super_code(&["run", "--purpose", "ask-claude", "x"])
-        .env("SUPER_CODE_STORE", "relative-store")
+        .env("SUPER_CODE_PROJECT", "relative-store")
         .assert()
         .success();
 
     let environment = fake.environment();
     let store = environment
         .lines()
-        .find_map(|line| line.strip_prefix("SUPER_CODE_STORE="))
+        .find_map(|line| line.strip_prefix("SUPER_CODE_PROJECT="))
         .expect("the store is named");
     assert!(
         store.starts_with('/') && store.ends_with("/work/relative-store"),

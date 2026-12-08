@@ -1,0 +1,198 @@
+//! Provides where a project's records go, its database URL and its identity, to
+//! support several projects in one database so that their records never mix and
+//! the URL, which may hold a password, never reaches Git.
+
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::ensure_folder;
+use crate::error::Error;
+
+/// The variable that names the database, below `--database-url` and above
+/// the project's own file; `super-code` sets it for every run it starts.
+pub const URL_VARIABLE: &str = "SUPER_CODE_DATABASE_URL";
+/// The variable `super-code` sets for every run it starts to the `.super-code`
+/// folder of the project, so a run in a worktree records as that project.
+pub const PROJECT_VARIABLE: &str = "SUPER_CODE_PROJECT";
+/// The project's own setting, in `.super-code/`, whose `.gitignore` lets
+/// through only itself and the configs.
+pub const SETTINGS_FILE: &str = "database.yaml";
+
+const HEADER: &str = "# super-code's database for this project. Git never picks this file up: the URL\n\
+                      # may hold a password. `project` keeps this project's records apart from others.\n";
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+/// Where a project's records go.
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub url: String,
+    /// The project's `.super-code` folder, as a real path.
+    pub folder: PathBuf,
+    /// The project's identity, made the first time it records.
+    pub id: String,
+    /// The name of the project's folder, for a person to tell projects apart.
+    pub name: String,
+}
+
+/// The project whose `.super-code` folder is `folder` with the URL `given`
+/// (from `--database-url` or its variable), else the project's own.
+///
+/// # Errors
+/// [`Error::NoDatabase`] when no URL is given or set, and [`Error::Io`] when
+/// the settings cannot be read or written.
+pub fn locate(folder: &Path, given: Option<&str>) -> Result<Place, Error> {
+    let url = match given.filter(|url| !url.trim().is_empty()) {
+        Some(url) => Some(url.trim().to_owned()),
+        None => saved_url(folder)?,
+    };
+    let url = url
+        .filter(|url| !url.trim().is_empty())
+        .ok_or_else(|| Error::NoDatabase {
+            file: folder.join(SETTINGS_FILE),
+        })?;
+    let folder = &real_folder(folder)?;
+    let settings = read_or_make(folder)?;
+    let name = folder.parent().and_then(Path::file_name).map_or_else(
+        || "-".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    Ok(Place {
+        url,
+        folder: folder.to_path_buf(),
+        id: settings.project,
+        name,
+    })
+}
+
+/// Makes the folder when it is missing, and names it by its real path so
+/// that a child in another folder finds the same one.
+///
+/// # Errors
+/// [`Error::Io`] if the folder cannot be made.
+pub fn real_folder(folder: &Path) -> Result<PathBuf, Error> {
+    // The folder holds the database's password, so Git must never pick it up.
+    let made = ensure_folder(folder).and_then(|()| fs::canonicalize(folder));
+    made.map_err(|source| Error::Io {
+        path: folder.to_path_buf(),
+        source,
+    })
+}
+
+/// The URL the project's own file holds, if any.
+///
+/// # Errors
+/// [`Error::Io`] when the file is there and cannot be read.
+pub fn saved_url(folder: &Path) -> Result<Option<String>, Error> {
+    Ok(read(folder)?.and_then(|settings| settings.url))
+}
+
+/// Keeps `url` in the project's own file, readable by its owner only.
+/// Returns whether the file changed.
+///
+/// # Errors
+/// [`Error::Io`] when the file cannot be written.
+pub fn save_url(folder: &Path, url: &str) -> Result<bool, Error> {
+    let mut settings = read_or_make(folder)?;
+    if settings.url.as_deref() == Some(url) {
+        return Ok(false);
+    }
+    settings.url = Some(url.to_owned());
+    let temporary = write_private(folder, &settings)?;
+    let path = folder.join(SETTINGS_FILE);
+    fs::rename(&temporary, &path).map_err(io(&path))?;
+    Ok(true)
+}
+
+/// The settings, made with a new identity when there are none. Two commands
+/// that start at once must not each make one: the file appears whole, by a
+/// link that fails when it is there already, and the loser reads the winner's.
+fn read_or_make(folder: &Path) -> Result<Settings, Error> {
+    if let Some(settings) = read(folder)? {
+        return Ok(settings);
+    }
+    let settings = Settings {
+        project: new_identity(folder)?,
+        url: None,
+    };
+    let temporary = write_private(folder, &settings)?;
+    let path = folder.join(SETTINGS_FILE);
+    let linked = fs::hard_link(&temporary, &path);
+    let _ = fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => Ok(settings),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => read(folder)?
+            .ok_or_else(|| Error::Io {
+                path: path.clone(),
+                source: error,
+            }),
+        Err(source) => Err(Error::Io { path, source }),
+    }
+}
+
+fn read(folder: &Path) -> Result<Option<Settings>, Error> {
+    let path = folder.join(SETTINGS_FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(Error::Io { path, source }),
+    };
+    serde_yaml_ng::from_str(&text)
+        .map(Some)
+        .map_err(|error| Error::Io {
+            path,
+            source: std::io::Error::other(format!(
+                "not the settings super-code writes ({error}); delete it and run `super-code init`"
+            )),
+        })
+}
+
+/// Writes the settings to a file of their own beside the real one, which
+/// only its owner can read, and returns its path.
+fn write_private(folder: &Path, settings: &Settings) -> Result<PathBuf, Error> {
+    let path = folder.join(format!(".{SETTINGS_FILE}.{}", std::process::id()));
+    let yaml = serde_yaml_ng::to_string(settings).map_err(|error| Error::Io {
+        path: path.clone(),
+        source: std::io::Error::other(error.to_string()),
+    })?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(io(&path))?;
+    file.write_all(format!("{HEADER}{yaml}").as_bytes())
+        .map_err(io(&path))?;
+    Ok(path)
+}
+
+/// 128 random bits as hex: no two projects share one.
+fn new_identity(folder: &Path) -> Result<String, Error> {
+    let mut bytes = [0_u8; 16];
+    let source = Path::new("/dev/urandom");
+    fs::File::open(source)
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|source| Error::Io {
+            path: folder.to_path_buf(),
+            source,
+        })?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn io(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
+    move |source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}

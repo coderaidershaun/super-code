@@ -284,11 +284,6 @@ fn start_one(
     let (binary, path) = this_binary()?;
     let log = File::create(dir.join(LOG_FILE)).map_err(io(&dir.join(LOG_FILE)))?;
     let errors = File::create(dir.join(ERROR_FILE)).map_err(io(&dir.join(ERROR_FILE)))?;
-    let store_folder = store
-        .path()
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_path_buf();
     let mut child = Command::new(&binary)
         .arg("run")
         .args(["--purpose", ORCHESTRATION, "--config", config])
@@ -302,7 +297,7 @@ fn start_one(
         .current_dir(tree)
         .env("SUPER_CODE_JOB", &packet.job)
         .env("SUPER_CODE_PACKET", &packet.dir)
-        .env("SUPER_CODE_STORE", &store_folder)
+        .envs(store.child_environment())
         .env("SUPER_CODE_BASE", base)
         .env("PATH", path)
         .stdin(Stdio::null())

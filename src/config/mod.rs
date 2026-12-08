@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use crate::vendors::{Effort, Refusal, Request, VendorName};
 
-/// The folder of a project that holds its configs, and by default its run store.
+/// The folder of a project that holds its configs, its job folders and its database settings.
 pub const FOLDER: &str = ".super-code";
 pub const DEFAULT_NAME: &str = "default";
 const DEFAULT_TEXT: &str = include_str!("default.yaml");
@@ -279,7 +279,7 @@ impl Configs {
 }
 
 /// The folder ignores everything in Git but itself and the configs, which are
-/// meant to be committed; the run store beside them holds prompts and transcripts.
+/// meant to be committed; the database settings beside them hold a password.
 const GITIGNORE: &str = "*\n!.gitignore\n!config-*.yaml\n";
 
 /// Makes `folder` and its `.gitignore`. A `.gitignore` that is already there

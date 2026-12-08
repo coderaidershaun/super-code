@@ -1,183 +1,218 @@
+-- Version 1 of the store. Every table is keyed by the project its rows belong
+-- to, so that several projects can record into one database without mixing.
+
+-- One project that records here: the id kept in its .super-code/database.yaml,
+-- and its folder's name, for a person to tell projects apart.
+CREATE TABLE project (
+    id         text        NOT NULL PRIMARY KEY,
+    name       text        NOT NULL,
+    -- The number of the project's last run: run numbers count per project.
+    last_run   bigint      NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- One row for each `super-code run`, written when the run starts and updated as
 -- the vendor reports, so a run that is killed still leaves what it had.
-CREATE TABLE IF NOT EXISTS run (
-    id             INTEGER NOT NULL PRIMARY KEY,
+CREATE TABLE run (
+    project        text        NOT NULL REFERENCES project (id),
+    id             bigint      NOT NULL,
     -- What the agent is for, the key of the config that chose its vendor,
     -- model, effort and skills; and a few words that tell apart several
     -- agents of one purpose.
-    purpose        TEXT    NOT NULL,
-    label          TEXT,
+    purpose        text        NOT NULL,
+    label          text,
     -- The config the caller named, and the file that held the purpose: the
     -- named config's or the default's.
-    config         TEXT    NOT NULL,
-    config_file    TEXT    NOT NULL,
-    -- A JSON object: each of vendor, model, effort that the caller overrode,
-    -- with the config's own value. NULL = nothing was overridden.
-    overridden     TEXT,
-    -- The skill names as a JSON array, and the library version they came from.
-    skills         TEXT    NOT NULL,
-    skills_version TEXT,
-    vendor         TEXT    NOT NULL,
+    config         text        NOT NULL,
+    config_file    text        NOT NULL,
+    -- Each of vendor, model, effort that the caller overrode, with the
+    -- config's own value. NULL = nothing was overridden.
+    overridden     jsonb,
+    -- The skill names, and the library version they came from.
+    skills         jsonb       NOT NULL,
+    skills_version text,
+    vendor         text        NOT NULL,
     -- The model and effort the run was started with.
-    model          TEXT    NOT NULL,
-    effort         TEXT    NOT NULL,
+    model          text        NOT NULL,
+    effort         text        NOT NULL,
     -- Why the model or effort may not be applied exactly; set only when the
     -- caller passed --allow-inexact past a refusal.
-    inexact        TEXT,
-    prompt         TEXT    NOT NULL,
-    cwd            TEXT    NOT NULL,
-    -- The vendor's command line as a JSON array, with the prompt left out.
-    command        TEXT    NOT NULL,
-    resumed_from   INTEGER REFERENCES run (id),
+    inexact        text,
+    prompt         text        NOT NULL,
+    cwd            text        NOT NULL,
+    -- The vendor's command line, with the prompt left out.
+    command        jsonb       NOT NULL,
+    resumed_from   bigint,
     -- The run whose agent started this one, from SUPER_CODE_RUN; and the job
     -- and packet it works for, from SUPER_CODE_JOB and SUPER_CODE_PACKET.
-    parent         INTEGER,
-    job            TEXT,
-    packet         TEXT,
+    parent         bigint,
+    job            text,
+    packet         text,
     -- The `super-code run` process. A run still 'running' whose recorder is
     -- gone was killed too hard to say so.
-    recorder_pid   INTEGER NOT NULL,
-    started_at     TEXT    NOT NULL,
-    ended_at       TEXT,
-    status         TEXT    NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'killed')),
-    exit_code      INTEGER,
-    session_id     TEXT,
+    recorder_pid   bigint      NOT NULL,
+    started_at     timestamptz NOT NULL DEFAULT now(),
+    ended_at       timestamptz,
+    status         text        NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'killed')),
+    exit_code      integer,
+    session_id     text,
     -- The model the vendor itself reported.
-    model_reported TEXT,
-    tokens_input       INTEGER,
-    tokens_output      INTEGER,
-    tokens_cache_read  INTEGER,
-    tokens_cache_write INTEGER,
-    tokens_reasoning   INTEGER,
+    model_reported text,
+    tokens_input       bigint,
+    tokens_output      bigint,
+    tokens_cache_read  bigint,
+    tokens_cache_write bigint,
+    tokens_reasoning   bigint,
     -- Where the token counts come from: 'turns' while they are summed from the
     -- vendor's report of each model call as the run goes, 'end' once the
     -- vendor's own total at the end replaced them. NULL = no count yet.
-    tokens_from    TEXT,
-    cost_usd       REAL,
-    duration_ms    INTEGER,
-    final_message  TEXT,
-    -- The skill files, as a JSON array of `<skill>/<file>`, that a tool call
-    -- of the agent named: the skills it was given and opened. NULL = none.
-    skills_read    TEXT,
+    tokens_from    text,
+    cost_usd       double precision,
+    duration_ms    bigint,
+    final_message  text,
+    -- The skill files, as `<skill>/<file>`, that a tool call of the agent
+    -- named: the skills it was given and opened. NULL = none.
+    skills_read    jsonb,
     -- The step of the workflow a decision of super-code's own belongs to,
     -- such as 'fit-request' or 'choose-pattern'; 'ask' for an agent's own
-    -- `super-code decision`. NULL = not a decision, or an older run.
-    step           TEXT
+    -- `super-code decision`. NULL = not a decision.
+    step           text,
+    PRIMARY KEY (project, id)
 );
+CREATE INDEX run_by_status ON run (project, status);
+CREATE INDEX run_by_job ON run (project, job);
+CREATE INDEX run_by_packet ON run (project, packet);
 
--- The normalised stream of a run: each row is one printed JSON line.
-CREATE TABLE IF NOT EXISTS event (
-    run_id INTEGER NOT NULL REFERENCES run (id),
-    seq    INTEGER NOT NULL,
-    at     TEXT    NOT NULL,
-    body   TEXT    NOT NULL,
-    PRIMARY KEY (run_id, seq)
-) WITHOUT ROWID;
+-- The normalised stream of a run: each row is one printed JSON line, kept as
+-- written (json, not jsonb), so `follow` and `show` replay it exactly.
+CREATE TABLE event (
+    project text        NOT NULL,
+    run_id  bigint      NOT NULL,
+    seq     bigint      NOT NULL,
+    at      timestamptz NOT NULL DEFAULT now(),
+    body    json        NOT NULL,
+    PRIMARY KEY (project, run_id, seq),
+    FOREIGN KEY (project, run_id) REFERENCES run (project, id)
+);
 
 -- Every line the vendor wrote, untouched, so nothing the normalised stream
 -- leaves out is lost.
-CREATE TABLE IF NOT EXISTS raw_line (
-    run_id INTEGER NOT NULL REFERENCES run (id),
-    seq    INTEGER NOT NULL,
-    at     TEXT    NOT NULL,
-    stream TEXT    NOT NULL CHECK (stream IN ('stdout', 'stderr')),
-    line   TEXT    NOT NULL,
-    PRIMARY KEY (run_id, seq)
-) WITHOUT ROWID;
+CREATE TABLE raw_line (
+    project text        NOT NULL,
+    run_id  bigint      NOT NULL,
+    seq     bigint      NOT NULL,
+    at      timestamptz NOT NULL DEFAULT now(),
+    stream  text        NOT NULL CHECK (stream IN ('stdout', 'stderr')),
+    line    text        NOT NULL,
+    PRIMARY KEY (project, run_id, seq),
+    FOREIGN KEY (project, run_id) REFERENCES run (project, id)
+);
 
 -- A fault of the workflow itself. While one is open (cleared_at IS NULL),
 -- every command that starts work refuses, and every running run is stopped.
 -- Only a person at a terminal clears it.
-CREATE TABLE IF NOT EXISTS halt (
-    id            INTEGER NOT NULL PRIMARY KEY,
-    code          TEXT    NOT NULL,
-    message       TEXT    NOT NULL,
+CREATE TABLE halt (
+    id            bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project       text        NOT NULL REFERENCES project (id),
+    code          text        NOT NULL,
+    message       text        NOT NULL,
     -- The run whose agent or command raised it, when one did.
-    raised_by_run INTEGER,
-    raised_at     TEXT    NOT NULL,
-    cleared_at    TEXT
+    raised_by_run bigint,
+    raised_at     timestamptz NOT NULL DEFAULT now(),
+    cleared_at    timestamptz
 );
+CREATE INDEX halt_open ON halt (project) WHERE cleared_at IS NULL;
 
 -- One request of a person, from `super-code start` on: the job folder
 -- .super-code/jobs/<id>/ and what was confirmed for it.
-CREATE TABLE IF NOT EXISTS job (
-    id             TEXT    NOT NULL PRIMARY KEY,
-    dir            TEXT    NOT NULL,
-    status         TEXT    NOT NULL,
+CREATE TABLE job (
+    project        text        NOT NULL REFERENCES project (id),
+    id             text        NOT NULL,
+    dir            text        NOT NULL,
+    status         text        NOT NULL,
     -- The hash the person confirmed, when, and their words.
-    confirmed_hash TEXT,
-    confirmed_at   TEXT,
-    said           TEXT,
+    confirmed_hash text,
+    confirmed_at   timestamptz,
+    said           text,
     -- The commit the work started from, and the tree of the merged result.
-    base           TEXT,
-    merged_tree    TEXT,
+    base           text,
+    merged_tree    text,
     -- Why the request stopped, when it did.
-    stop_reason    TEXT
+    stop_reason    jsonb,
+    made_at        timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (project, id)
 );
 
 -- The commit that marks a job's validation as met: made by `packets verify`
 -- on the job's merged branch when every must passes on the merged tree.
-CREATE TABLE IF NOT EXISTS validated_commit (
-    job      TEXT    NOT NULL PRIMARY KEY REFERENCES job (id),
-    hash     TEXT    NOT NULL,
-    branch   TEXT    NOT NULL,
-    at       TEXT    NOT NULL
+CREATE TABLE validated_commit (
+    project text        NOT NULL REFERENCES project (id),
+    job     text        NOT NULL,
+    hash    text        NOT NULL,
+    branch  text        NOT NULL,
+    at      timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (project, job)
 );
 
 -- One orchestrator's packet: its job, prompt and validation, and how it went.
-CREATE TABLE IF NOT EXISTS packet (
-    job             TEXT    NOT NULL REFERENCES job (id),
-    id              TEXT    NOT NULL,
-    label           TEXT    NOT NULL,
-    dir             TEXT    NOT NULL,
-    status          TEXT    NOT NULL,
+CREATE TABLE packet (
+    project         text    NOT NULL REFERENCES project (id),
+    job             text    NOT NULL,
+    id              text    NOT NULL,
+    label           text    NOT NULL,
+    dir             text    NOT NULL,
+    status          text    NOT NULL,
     -- sha256 of job.md when it was last fitted, and the record of the fitting.
-    job_hash        TEXT,
-    fit             TEXT,
-    -- The pattern decision as JSON.
-    decision        TEXT,
+    job_hash        text,
+    fit             jsonb,
+    -- The pattern decision.
+    decision        jsonb,
     -- sha256 of validation.yaml as the person confirmed it.
-    validation_hash TEXT,
-    run_id          INTEGER,
-    tree            TEXT,
-    branch          TEXT,
-    step_up_told    INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (job, id)
-) WITHOUT ROWID;
+    validation_hash text,
+    run_id          bigint,
+    tree            text,
+    branch          text,
+    step_up_told    boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (project, job, id)
+);
+CREATE INDEX packet_by_dir ON packet (project, dir);
 
 -- Each result of a check, in order; the latest for a check is what counts.
-CREATE TABLE IF NOT EXISTS check_record (
-    id        INTEGER NOT NULL PRIMARY KEY,
-    job       TEXT    NOT NULL,
-    packet    TEXT    NOT NULL,
-    check_id  TEXT    NOT NULL,
-    result    TEXT    NOT NULL CHECK (result IN ('pass', 'fail', 'blocked')),
-    evidence  TEXT    NOT NULL,
+CREATE TABLE check_record (
+    id        bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project   text        NOT NULL REFERENCES project (id),
+    job       text        NOT NULL,
+    packet    text        NOT NULL,
+    check_id  text        NOT NULL,
+    result    text        NOT NULL CHECK (result IN ('pass', 'fail', 'blocked')),
+    evidence  text        NOT NULL,
     -- cli: super-code ran the command; agent: an agent's judgement.
-    source    TEXT    NOT NULL CHECK (source IN ('cli', 'agent')),
+    source    text        NOT NULL CHECK (source IN ('cli', 'agent')),
     -- work: while the work goes on; done: at `check done`; verify: on the merged tree.
-    phase     TEXT    NOT NULL CHECK (phase IN ('work', 'done', 'verify')),
-    by_run    INTEGER,
+    phase     text        NOT NULL CHECK (phase IN ('work', 'done', 'verify')),
+    by_run    bigint,
     -- The tree the check ran on, from `git write-tree`, when known.
-    tree_hash TEXT,
-    -- True when this record ended a counted round of the loop.
-    counted   INTEGER NOT NULL DEFAULT 0,
-    at        TEXT    NOT NULL
+    tree_hash text,
+    -- The round of the loop this record ended; 0 when it ended none.
+    counted   bigint      NOT NULL DEFAULT 0,
+    at        timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX check_by_packet ON check_record (project, job, packet, id);
 
 -- Each step of a job's clean-up, in order: a lens, the audit, its fix, or the push.
-CREATE TABLE IF NOT EXISTS clean_step (
-    job      TEXT    NOT NULL REFERENCES job (id),
-    step     TEXT    NOT NULL,
-    position INTEGER NOT NULL,
+CREATE TABLE clean_step (
+    project     text        NOT NULL REFERENCES project (id),
+    job         text        NOT NULL,
+    step        text        NOT NULL,
+    position    bigint      NOT NULL,
     -- committed, unchanged, discarded, failed, answered, audited, pushed, not_pushed.
-    status   TEXT    NOT NULL,
-    purpose  TEXT,
-    -- The runs of the step as a JSON array of ids.
-    runs     TEXT    NOT NULL,
-    commit_hash TEXT,
+    status      text        NOT NULL,
+    purpose     text,
+    -- The runs of the step.
+    runs        jsonb       NOT NULL,
+    commit_hash text,
     -- What the report says of the step.
-    detail   TEXT    NOT NULL,
-    at       TEXT    NOT NULL,
-    PRIMARY KEY (job, step)
-) WITHOUT ROWID;
+    detail      text        NOT NULL,
+    at          timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (project, job, step)
+);

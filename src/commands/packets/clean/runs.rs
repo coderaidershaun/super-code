@@ -81,14 +81,13 @@ pub(super) fn run_agent_in(
             command.args(["--resume", &run.to_string()]);
         }
     }
-    let store_folder = cleanup.store.path().parent().unwrap_or(Path::new("."));
     let status = command
         .args(["--timeout", &cleanup.settings.lens_timeout_s.to_string()])
         .arg("--prompt-file")
         .arg(&prompt_path)
         .current_dir(&project)
         .env("SUPER_CODE_JOB", &cleanup.place.job)
-        .env("SUPER_CODE_STORE", store_folder)
+        .envs(cleanup.store.child_environment())
         .env("SUPER_CODE_BASE", &cleanup.base)
         .env("PATH", path)
         // A lens is no orchestrator's worker.

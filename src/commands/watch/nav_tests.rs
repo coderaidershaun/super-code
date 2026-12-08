@@ -97,7 +97,7 @@ fn sample() -> WatchData {
         runs,
         vec![job("1")],
         Vec::new(),
-        "/project/.super-code/runs.db".to_owned(),
+        "postgres://me@db:5432/records".to_owned(),
     )
 }
 
@@ -272,7 +272,7 @@ fn the_screen_of_a_job_shows_its_facts_and_the_tree_of_its_agents() {
         "{helper}"
     );
     assert!(
-        lines[29].contains("store /project/.super-code/runs.db"),
+        lines[29].contains("store postgres://me@db:5432/records"),
         "{text}"
     );
 }
@@ -283,14 +283,20 @@ fn an_empty_store_says_why_and_which_store_it_is() {
         Vec::new(),
         Vec::new(),
         Vec::new(),
-        "/elsewhere/runs.db".to_owned(),
+        "postgres://me@elsewhere:5432/records".to_owned(),
     );
     let nav = Nav::default().refreshed(&data);
 
     let text = screen(&data, &nav, 120, 12).join("\n");
 
-    assert!(text.contains("This store holds no run."), "{text}");
-    assert!(text.contains("store /elsewhere/runs.db"), "{text}");
+    assert!(
+        text.contains("No run is recorded for this project yet."),
+        "{text}"
+    );
+    assert!(
+        text.contains("store postgres://me@elsewhere:5432/records"),
+        "{text}"
+    );
 }
 
 #[test]
