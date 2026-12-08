@@ -8,6 +8,7 @@ use std::path::Path;
 use super::flags::{FileDiff, added_flags, comments_only, flag_faults, parse_diff};
 use super::git::{GitError, git};
 use super::newfiles::stage_new;
+use super::testfiles::is_test_path;
 
 /// What the job changed, from its base to the validated commit.
 #[derive(Debug, Clone, Default)]
@@ -45,6 +46,9 @@ pub struct Allowance<'a> {
     pub outside: bool,
     /// It may add files (the new-file rule chose which were staged).
     pub new_files: bool,
+    /// It may add lines, and remove none, in a test file outside the job's
+    /// diff: to merge a test into an older one, or to register a new file.
+    pub test_additions: bool,
 }
 
 /// A staged change judged by the scope and flag rules.
@@ -180,13 +184,18 @@ fn scope(
             'A' => faults.push(format!("adds {path}, a file the job did not make")),
             _ if job.files.contains(path) => {}
             _ => {
+                let diff = diffs.iter().find(|diff| &diff.path == path);
                 let explained = allowance.outside
-                    && diffs
-                        .iter()
-                        .find(|diff| &diff.path == path)
-                        .is_some_and(|diff| follows_move(diff, job, allowance.moves));
-                match explained {
+                    && diff.is_some_and(|diff| follows_move(diff, job, allowance.moves));
+                let added_to_test = allowance.test_additions
+                    && is_test_path(path)
+                    && diff.is_some_and(|diff| diff.removed.is_empty());
+                match explained || added_to_test {
                     true => outside.push(path.clone()),
+                    false if allowance.test_additions => faults.push(format!(
+                        "changes {path}, which the job did not change; outside the job's diff \
+                         you may only add lines to a test file"
+                    )),
                     false if allowance.outside => faults.push(format!(
                         "changes {path}, which the job did not change, and no recorded move \
                          or rename of the job's code explains it"
@@ -271,6 +280,7 @@ mod tests {
             moves: &renamed,
             outside: true,
             new_files: true,
+            test_additions: false,
         };
         let (faults, outside) = scope(&job(), &lens(), &parse_diff(CALLER), allowance);
         assert!(faults.is_empty(), "{faults:?}");

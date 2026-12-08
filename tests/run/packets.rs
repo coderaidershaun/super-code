@@ -19,6 +19,7 @@ challenger: { vendor: claude, model: fable, effort: high }
 code-clean-prune: { vendor: claude, model: haiku, effort: low }
 code-clean-ergonomics: { vendor: claude, model: haiku, effort: low }
 code-clean-architecture: { vendor: claude, model: haiku, effort: low }
+code-clean-tests: { vendor: claude, model: haiku, effort: low }
 code-clean-commenting: { vendor: claude, model: haiku, effort: low }
 code-clean-small: { vendor: claude, model: haiku, effort: low }
 code-clean-audit: { vendor: claude, model: haiku, effort: low }

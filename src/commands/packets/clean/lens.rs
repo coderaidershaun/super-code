@@ -11,9 +11,11 @@ use super::super::merge::project_in;
 use super::Cleanup;
 use super::record::{Done, Record, read_record, remove_old};
 use super::runs::{Turn, run_agent};
+use super::testing;
 use crate::error::Error;
 use crate::packets::git::{self, Committed, GitError};
 use crate::packets::scope::{self, Allowance, Checked, LensChange};
+use crate::packets::testfiles::is_test_path;
 
 /// The design brief the architecture lens writes when it labels a change of
 /// structure instead of making it.
@@ -28,6 +30,9 @@ pub(super) struct Lens<'a> {
     pub(super) moves: bool,
     /// It answers the architecture question, and may add files.
     pub(super) architecture: bool,
+    /// It is the tests lens: it may add test files and add lines to test
+    /// files outside the job, and coverage and its breaks hold it.
+    pub(super) tests: bool,
 }
 
 /// The record file of a step.
@@ -67,8 +72,11 @@ fn owned(cleanup: &Cleanup<'_>, path: &str) -> bool {
 }
 
 fn stage(cleanup: &Cleanup<'_>, lens: &Lens<'_>, labels_only: bool) -> Result<LensChange, Error> {
-    let adds = lens.architecture && !labels_only;
-    let allowed = |path: &str| adds && owned(cleanup, path);
+    let allowed = |path: &str| match (labels_only, lens.architecture, lens.tests) {
+        (false, true, _) => owned(cleanup, path),
+        (false, _, true) => is_test_path(path),
+        _ => false,
+    };
     scope::stage_lens_change(&cleanup.tree, &cleanup.never, &allowed)
         .map_err(|error| super::super::merge::worktree_failed(cleanup.store, &error))
 }
@@ -214,6 +222,8 @@ pub(super) fn writer(cleanup: &Cleanup<'_>, lens: &Lens<'_>) -> Result<Done, Err
         remove_old(&cleanup.folder.join(BRIEF_FILE))?;
     }
     git::discard(tree).map_err(failed)?;
+    let before = lens.tests.then(|| testing::before(cleanup));
+    git::discard(tree).map_err(failed)?;
     let mut ran = run_agent(cleanup, lens.step, Turn::New(lens.purpose), &lens.prompt)?;
     let mut runs = vec![ran.run];
     let mut retried = false;
@@ -229,7 +239,8 @@ pub(super) fn writer(cleanup: &Cleanup<'_>, lens: &Lens<'_>) -> Result<Done, Err
         let allowance = Allowance {
             moves: &record.moves,
             outside: lens.moves,
-            new_files: lens.architecture,
+            new_files: lens.architecture || lens.tests,
+            test_additions: lens.tests,
         };
         let checked = scope::check(tree, &cleanup.change, &change, allowance).map_err(failed)?;
         let mut problems = checked.faults.clone();
@@ -257,6 +268,10 @@ pub(super) fn writer(cleanup: &Cleanup<'_>, lens: &Lens<'_>) -> Result<Done, Err
         if problems.is_empty() {
             problems = gate_failures(cleanup, &change)?;
         }
+        let mut account = String::new();
+        if let (true, Some(before)) = (problems.is_empty(), &before) {
+            (problems, account) = testing::judge(cleanup, before, &change, &record_file)?;
+        }
         if problems.is_empty() {
             let (message, detail) = described(cleanup, lens, &runs, &change, &checked, &record);
             match git::commit_staged(tree, &message).map_err(failed)? {
@@ -271,6 +286,7 @@ pub(super) fn writer(cleanup: &Cleanup<'_>, lens: &Lens<'_>) -> Result<Done, Err
                         detail.push_str(&format!("; a hook rewrote {}", rewritten.join(", ")));
                     }
                     detail.push_str(&tally(&record, &checked.labels));
+                    detail.push_str(&account);
                     let mut done = Done::new("committed", &runs, detail);
                     done.commit = Some(hash);
                     return Ok(done);
@@ -355,6 +371,7 @@ fn label_only(
         prompt: String::new(),
         moves: false,
         architecture: false,
+        tests: false,
     };
     let (message, _) = described(cleanup, &label_lens, &runs, &change, &checked, &record);
     match git::commit_staged(tree, &message).map_err(failed)? {

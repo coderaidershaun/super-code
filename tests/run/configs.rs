@@ -69,6 +69,7 @@ fn a_command_that_needs_the_default_writes_it_first_and_says_so() {
             "purpose=code-clean-ergonomics",
             "purpose=code-clean-prune",
             "purpose=code-clean-small",
+            "purpose=code-clean-tests",
             "purpose=code-lead",
             "purpose=code-orchestration",
             "purpose=code-planning",
