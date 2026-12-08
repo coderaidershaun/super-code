@@ -36,7 +36,7 @@ fn runs_text(runs: &[RunRecord]) -> String {
 
 /// Every run below `run`, the runs its agent started and theirs.
 fn below(store: &crate::store::Store, run: i64) -> Result<Vec<RunRecord>, Error> {
-    let recent = store.runs(None, None, 500)?;
+    let recent = store.runs(None, 500)?;
     let mut ids = vec![run];
     let mut at = 0;
     while let Some(parent) = ids.get(at).copied() {

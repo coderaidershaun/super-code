@@ -103,24 +103,17 @@ impl Postgres {
         Ok(())
     }
 
-    /// The newest runs first, at most `limit`, only those of `vendor` and
-    /// `status` when given.
+    /// The newest runs first, at most `limit`, only those of `status` when given.
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn runs(
-        &self,
-        vendor: Option<&str>,
-        status: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<RunRecord>, Error> {
+    pub fn runs(&self, status: Option<&str>, limit: u32) -> Result<Vec<RunRecord>, Error> {
         let query = format!(
             "SELECT {RUN_COLUMNS} FROM run WHERE project = $1 \
-             AND ($2::text IS NULL OR vendor = $2) AND ($3::text IS NULL OR status = $3) \
-             ORDER BY id DESC LIMIT $4"
+             AND ($2::text IS NULL OR status = $2) ORDER BY id DESC LIMIT $3"
         );
         let limit = i64::from(limit);
-        self.rows(&query, &[self.project(), &vendor, &status, &limit], run_of)
+        self.rows(&query, &[self.project(), &status, &limit], run_of)
     }
 
     /// The newest runs first, at most `limit`, each without its prompt and

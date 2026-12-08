@@ -42,7 +42,7 @@ pub(super) fn refuse_past_the_clean_up_cap(cwd: &Path, store: &Store) -> Result<
     let Some(caller) = halt::calling_run() else {
         return Ok(());
     };
-    let recent = store.runs(None, None, 500)?;
+    let recent = store.runs(None, 500)?;
     let Some(orchestrator) = clean_up_above(&recent, caller) else {
         return Ok(());
     };
