@@ -237,8 +237,13 @@ fn the_plan_takes_the_tables_concerns_and_the_policy_and_runs_inside_its_limits(
     let prompt = fs::read_to_string(fake.project_file(".super-code/jobs/1/clean/orchestrator.md"))
         .expect("the orchestrator's prompt");
     assert!(
-        prompt.contains("- `docs`: The README says how to greet.\n"),
-        "{prompt}"
+        prompt.contains("- `docs`: The README says how to greet. Skills: none listed.\n")
+            && prompt.contains(" the musts prove it. Skills: code-smells.\n")
+            && prompt.contains(
+                "Skills: code-tests-unit-testing, code-tests-fitness-functions, \
+                 code-tests-contract-seams, code-tests-integration-testing.\n"
+            ),
+        "a concern's skills, or none listed:\n{prompt}"
     );
     assert!(prompt.contains("Agents: at most 1 runs."), "{prompt}");
     assert!(

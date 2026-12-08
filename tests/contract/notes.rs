@@ -79,6 +79,19 @@ fn the_table_and_the_prompt_notes_are_read_as_their_formats_say() {
                 .contains("invalid policy.md: it names `super-code judge`, which is no command"),
         "a faulty concern and policy: {errors}"
     );
+    fake.write_config(
+        "orchestration",
+        "loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }\n\
+         clean: { concerns: [{ title: docs, description: y, skills: [code-tdd, code-magic] }] }\n",
+    );
+    let errors = fake.refused(&["config", "check"], 1);
+    assert!(
+        errors.contains(
+            "invalid config-orchestration.yaml: clean.concerns: super-skills does not hold the \
+             skill `code-magic`"
+        ),
+        "a concern's skill the library does not hold: {errors}"
+    );
 
     // The notes of a vendor, model and effort are their layers merged in order.
     let fake = Fake::without_vendor();

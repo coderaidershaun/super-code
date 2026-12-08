@@ -36,7 +36,8 @@ apply: commit
 # concern with an outcome: done, nothing to do, or not done with a reason. A concern with no
 # outcome is reported as not done.
 # concerns: goals, not methods. Add, drop or reword them; a title is lowercase words joined
-#   by hyphens.
+#   by hyphens. skills: the super-skills known to fit a concern, which the orchestrator gives
+#   to the agents that do it instead of searching; `config check` checks each name.
 # minutes: how long the clean-up orchestrator may take. max_runs: the most agents it may start.
 # tests: a change that removes tests is kept only when no line a test ran before is run by no
 #   test after. coverage: the first rule whose `when` file is in the project gives the command
@@ -47,24 +48,30 @@ clean:
     - title: prune
       description: Remove what the job's change left unneeded, such as dead code, unused
         parameters, old paths and duplicates. Behaviour stays the same; the musts prove it.
+      skills: [code-smells]
     - title: ergonomics
       description: Names, signatures and the shape of the changed code read plainly and
         follow the code's own philosophy. A reader new to the code understands each function
         from its name and signature.
+      skills: [code-ergonomics, code-philosophy]
     - title: architecture
       description: Decide whether the changed code calls for a different structure, and
         resolve it. Make the change when it is worth its size, else leave the code and say
         why; a move may update callers outside the job's diff, kept as a recorded exception.
+      skills: [code-improve-codebase-architecture]
     - title: tests
       description: As few tests as possible, with coverage as high as possible. Integration,
         contract and fitness tests through the public surface; a unit test only for dense logic
         that no broader test reaches. Merge or remove the rest, and lose no line of coverage.
+      skills: [code-tests-unit-testing, code-tests-fitness-functions, code-tests-contract-seams, code-tests-integration-testing]
     - title: commenting
       description: Comments match the final code and say why, not what. Every code file of the
         job opens with a comment of at most two lines that says what the file is for.
+      skills: [code-commenting]
     - title: smells
       description: Find smells and rot in the changed code and fix them. Label a smell with
         `SMELL:` and its reason only when it cannot be fixed within the limits.
+      skills: [code-smells]
     - title: review
       description: A last independent review of the whole result, by an agent in a fresh
         context that made none of it. Fix what it shows is wrong, and give a reason for each
