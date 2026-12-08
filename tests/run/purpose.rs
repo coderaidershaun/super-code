@@ -243,7 +243,7 @@ fn watch_lists_each_run_in_progress_with_purpose_and_label_first() {
         "over already",
         "x",
     ]);
-    fake.set("sleep", "4");
+    fake.set("hold", "");
     let mut live = fake.spawn_super_code(&[
         "run",
         "--purpose",
@@ -254,7 +254,7 @@ fn watch_lists_each_run_in_progress_with_purpose_and_label_first() {
     ]);
     let in_progress = "purpose=code-clean-audit label=\"auth change\" run=2 status=running \
                        vendor=codex model=gpt-5.6-terra effort=xhigh elapsed_s=";
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     let mut watched = fake.stdout_of(&["watch", "--once"]);
     while !watched.starts_with(in_progress) {
         assert!(
@@ -274,6 +274,7 @@ fn watch_lists_each_run_in_progress_with_purpose_and_label_first() {
         watched.ends_with(" tokens_input=- tokens_output=- cost_usd=-\n"),
         "{watched}"
     );
+    std::fs::remove_file(fake.path("state/hold")).expect("let the vendor end");
     live.wait().expect("reap super-code");
     assert_eq!(
         fake.stdout_of(&["watch"]),
