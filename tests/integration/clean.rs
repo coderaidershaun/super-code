@@ -5,7 +5,9 @@
 
 use std::fs;
 
-use crate::support::job::{VALIDATION, act, edit_table, finish, git, started, with_remote};
+use crate::support::job::{
+    VALIDATION, act, edit_table, finish, finish_in, git, started, with_remote,
+};
 use crate::support::{Fake, stderr_of};
 
 const LIB: &str = "\
@@ -104,6 +106,53 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     assert_eq!(
         git(&fake, &["show", "super-code/1/merged:out.txt"]),
         "hello\n"
+    );
+
+    // A job whose files all sit in app/: a change that adds a file elsewhere is
+    // discarded whole, not committed without the file its must was checked with.
+    let validation = VALIDATION.replace("grep -q hello out.txt", "sh app/out.sh | grep -q hello");
+    let (fake, packets) = started(&validation, &[]);
+    for (packet, work) in ["o1", "o2"].iter().zip(&packets) {
+        finish_in(
+            &fake,
+            packet,
+            work,
+            "app/out.sh",
+            "# Says hello.\necho hello\n",
+        );
+    }
+    fake.stdout_of(&["packets", "merge", "1"]);
+    let log = fake.path("keeps.log");
+    let orchestrator = format!(
+        r#"
+    mkdir -p lib; printf '# Has the word.\necho hello\n' > lib/word.sh
+    printf '# Says hello.\nsh lib/word.sh\n' > app/out.sh
+    super-code clean keep --concern architecture --message "Move the word." >> '{log}' 2>&1
+    mkdir -p lib; printf '# Has the word.\necho hello\n' > lib/word.sh
+    printf '# Says hello.\nsh lib/word.sh\n' > app/out.sh
+    super-code clean keep --concern architecture --message "Move the word." --outside lib/word.sh >> '{log}' 2>&1"#,
+        log = log.display()
+    );
+    act(&fake, &orchestrator, "");
+    fake.stdout_of(&["packets", "verify", "1"]);
+    let kept = fs::read_to_string(&log).expect("the keeps' output");
+    assert!(
+        kept.contains(
+            "adds lib/word.sh outside the folders of the job's files; name each with --outside to keep it"
+        ) && kept.contains("\nkept "),
+        "{kept}"
+    );
+    let files = git(
+        &fake,
+        &["ls-tree", "-r", "--name-only", "super-code/1/merged"],
+    );
+    assert!(files.contains("lib/word.sh\n"), "{files}");
+    assert_eq!(
+        git(&fake, &["log", "--format=%s", "super-code/1/merged"])
+            .matches("clean-up")
+            .count(),
+        1,
+        "only the change whose new file was named is committed"
     );
 }
 

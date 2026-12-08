@@ -314,11 +314,26 @@ fn a_build_starts_only_on_the_files_and_models_shown_and_a_person_confirms_only_
     );
     fake.install("claude");
     fake.set("sleep", "900");
+    // The next start fails at o2, and the one after starts o2 only.
+    let log = fake.project_file(".super-code/jobs/1/o2/run.jsonl");
+    fs::create_dir(&log).expect("o2 cannot write its log");
+    let failed = fake.refused(&["packets", "start", "1"], 1);
+    assert!(
+        failed.contains("o2/run.jsonl"),
+        "a start failed at o2: {failed}"
+    );
+    fs::remove_dir(&log).expect("the cause is gone");
     let started = fake.stdout_of(&["packets", "start", "1"]);
     let lines: Vec<&str> = started.lines().collect();
     assert!(
         lines.len() == 2 && lines[0].starts_with("{\"packet\":\"o1\",\"run\":"),
         "the start run again: {started}"
+    );
+    let running = fake.stdout_of(&["watch", "--once"]);
+    assert_eq!(
+        running.matches("purpose=code-orchestration ").count(),
+        2,
+        "o1 is not started a second time: {running}"
     );
     assert_eq!(
         fake.stdout_of(&["halt", "show"]),

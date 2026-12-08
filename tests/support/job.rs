@@ -174,8 +174,15 @@ pub fn as_orchestrator(fake: &Fake, packet: &str, run: i64, args: &[&str]) -> as
 
 /// Writes `text` into out.txt of a packet's worktree and has its orchestrator
 /// end the job, N1 not met.
-pub fn finish(fake: &Fake, packet: &str, (run, tree): &(i64, PathBuf), text: &str) {
-    fs::write(tree.join("out.txt"), text).expect("work");
+pub fn finish(fake: &Fake, packet: &str, work: &(i64, PathBuf), text: &str) {
+    finish_in(fake, packet, work, "out.txt", text);
+}
+
+/// As [`finish`], with the work written into `file`, whose folder is made.
+pub fn finish_in(fake: &Fake, packet: &str, (run, tree): &(i64, PathBuf), file: &str, text: &str) {
+    let path = tree.join(file);
+    fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
+    fs::write(path, text).expect("work");
     as_orchestrator(
         fake,
         packet,
