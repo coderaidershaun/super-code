@@ -35,6 +35,8 @@ static FACTS: Facts = Facts {
         entry_path: AGENTS_SKILL_PATH,
         entry_text: AGENTS_SKILL_TEXT,
     }),
+    subagent_tools: &[],
+    subagent_switch: "none: agy has no option for it",
 };
 
 /// The effort a model id ends in, as `agy models` writes its ids.

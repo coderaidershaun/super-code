@@ -351,26 +351,26 @@ fn a_resumed_run_keeps_purpose_label_and_skills_and_sends_no_second_preface() {
 }
 
 #[test]
-fn an_unknown_skill_or_a_missing_super_skills_refuses_the_run() {
-    let fake = project();
-    fake.write_config(
-        "default",
-        "code-writing: { vendor: claude, model: opus, effort: high, skills: [code-tdd, code-magic] }\n",
-    );
+fn an_unknown_skill_or_a_missing_super_skills_halts_before_the_run() {
+    let config = "code-writing: { vendor: claude, model: opus, effort: high, skills: [code-tdd, code-magic] }\n";
+    let without = project();
+    without.write_config("default", config);
+    let with = project();
+    with.write_config("default", config);
+    with.install_super_skills();
 
-    let not_installed = refused(&fake, &["run", "--purpose", "code-writing", "x"], 1);
-    fake.install_super_skills();
-    let unknown = refused(&fake, &["run", "--purpose", "code-writing", "x"], 1);
+    let not_installed = refused(&without, &["run", "--purpose", "code-writing", "x"], 3);
+    let unknown = refused(&with, &["run", "--purpose", "code-writing", "x"], 3);
 
     assert_eq!(
         not_installed,
-        "error: the skills code-tdd, code-magic need `super-skills`, which is not on PATH; \
-         install it or use a purpose with no skills\n"
+        "super-code HALT: skill-missing: the skills code-tdd, code-magic need `super-skills`, \
+         which is not on PATH; install it or use a purpose with no skills\n"
     );
     assert_eq!(
         unknown,
-        "error: super-skills does not hold the skill `code-magic`; it holds: code-essentials, \
-         code-tdd\n"
+        "super-code HALT: skill-missing: super-skills does not hold the skill `code-magic`; it \
+         holds: code-essentials, code-tdd\n"
     );
-    assert_eq!(fake.stdout_of(&["runs"]), "", "no run may be recorded");
+    assert_eq!(with.stdout_of(&["runs"]), "", "no run may be recorded");
 }

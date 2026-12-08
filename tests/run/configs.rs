@@ -62,18 +62,25 @@ fn a_command_that_needs_the_default_writes_it_first_and_says_so() {
     assert_eq!(
         purposes,
         [
+            "purpose=challenger",
             "purpose=code-clean-architecture",
             "purpose=code-clean-audit",
+            "purpose=code-clean-commenting",
             "purpose=code-clean-ergonomics",
             "purpose=code-clean-prune",
+            "purpose=code-clean-small",
+            "purpose=code-lead",
             "purpose=code-orchestration",
             "purpose=code-planning",
             "purpose=code-validation-bdd",
             "purpose=code-validation-tests",
             "purpose=code-writing",
+            "purpose=critic",
             "purpose=freehand",
+            "purpose=freehand-hard",
             "purpose=prompt-improve",
             "purpose=system-1",
+            "purpose=worker",
         ]
     );
     assert!(
@@ -218,6 +225,34 @@ fn config_show_resolves_a_purpose_to_the_vendor_command_without_running_it() {
     assert_eq!(fake.args(), None, "nothing may run");
 }
 
+/// An orchestration table whose every role is code-writing.
+const ONE_ROLE_TABLE: &str = "\
+questions: { hard: Is it hard? }
+step_up: { when_any: [hard] }
+roles: { freehand: { worker: { purpose: code-writing } } }
+loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }
+clean: { small_below: 50, small: code-writing, lenses: [], lens_timeout_s: 60 }
+";
+
+#[test]
+fn config_check_reports_the_orchestration_table_that_names_a_missing_purpose() {
+    let fake = Fake::without_vendor();
+    fake.install_super_skills();
+    fake.write_config(
+        "default",
+        "freehand: { vendor: claude, model: opus, effort: high }\n",
+    );
+
+    let assert = fake.super_code(&["config", "check"]).assert().code(1);
+
+    let errors = stderr_of(assert.get_output());
+    assert!(errors.contains("the orchestration table"), "{errors}");
+    assert!(
+        errors.contains("invalid config-orchestration.yaml: challenger.challenger names `challenger`, which no config holds;"),
+        "{errors}"
+    );
+}
+
 #[test]
 fn config_check_reports_each_file_and_fails_when_one_is_invalid() {
     let fake = Fake::without_vendor();
@@ -230,6 +265,7 @@ fn config_check_reports_each_file_and_fails_when_one_is_invalid() {
         "cheap",
         "code-writing: { vendor: claude, model: haiku, effort: low }\n",
     );
+    fake.write_config("orchestration", ONE_ROLE_TABLE);
 
     let valid = fake.stdout_of(&["config", "check"]);
     fake.write_config(
@@ -245,12 +281,12 @@ fn config_check_reports_each_file_and_fails_when_one_is_invalid() {
 
     assert_eq!(
         valid,
-        "ok config-cheap.yaml purposes=1\nok config-default.yaml purposes=1\n"
+        "ok config-orchestration.yaml\nok config-cheap.yaml purposes=1\nok config-default.yaml purposes=1\n"
     );
     let output = assert.get_output();
     assert_eq!(
         String::from_utf8(output.stdout.clone()).expect("utf8 stdout"),
-        "ok config-default.yaml purposes=1\n"
+        "ok config-orchestration.yaml\nok config-default.yaml purposes=1\n"
     );
     let errors = stderr_of(output);
     assert!(

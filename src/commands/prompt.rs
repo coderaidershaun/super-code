@@ -69,6 +69,8 @@ pub struct PromptOptions {
 pub fn run(cwd: &Path, options: PromptOptions) -> Result<(), Error> {
     let prompt = read_prompt(options.prompt.as_deref(), options.prompt_file.as_deref())?;
     let store = options.store.open(cwd)?;
+    // The fitting below never fails, so a halt must be met here, not in it.
+    crate::halt::refuse_if_open(&store)?;
     let config = options.config.as_deref().unwrap_or(DEFAULT_NAME);
     let receiver = match (&options.purpose, options.vendor) {
         (Some(purpose), _) => {

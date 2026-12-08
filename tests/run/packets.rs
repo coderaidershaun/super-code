@@ -1,0 +1,277 @@
+//! Tests the packets of a job: `packets new` makes one folder per orchestrator,
+//! `packets ready` refuses every broken rule and prints the screen with its hash,
+//! and `packets confirm` holds the person's yes to exactly those files.
+
+use std::fs;
+
+use crate::support::{Fake, stderr_of};
+
+pub const CONFIG: &str = "\
+code-orchestration: { vendor: claude, model: sonnet, effort: high }
+system-1: { vendor: claude, model: haiku, effort: low }
+ask-claude: { vendor: claude, model: haiku, effort: low }
+freehand: { vendor: claude, model: opus, effort: high }
+freehand-hard: { vendor: claude, model: fable, effort: high }
+worker: { vendor: claude, model: sonnet, effort: medium }
+critic: { vendor: claude, model: opus, effort: high }
+challenger: { vendor: claude, model: fable, effort: high }
+code-clean-prune: { vendor: claude, model: haiku, effort: low }
+code-clean-ergonomics: { vendor: claude, model: haiku, effort: low }
+code-clean-architecture: { vendor: claude, model: haiku, effort: low }
+code-clean-commenting: { vendor: claude, model: haiku, effort: low }
+code-clean-small: { vendor: claude, model: haiku, effort: low }
+code-clean-audit: { vendor: claude, model: haiku, effort: low }
+";
+
+/// system-1's answers to the questions of the built-in table: `yes` true,
+/// every other false.
+pub fn answers(yes: &[&str]) -> String {
+    let questions = [
+        "checkable",
+        "decomposable",
+        "hard",
+        "hard_to_judge",
+        "irreversible",
+        "sequential",
+        "too_big",
+        "volume",
+    ];
+    let answers: serde_json::Map<String, serde_json::Value> = questions
+        .iter()
+        .map(|id| (id.to_string(), serde_json::Value::from(yes.contains(id))))
+        .collect();
+    crate::decide::claude_stream(&serde_json::Value::from(answers).to_string())
+}
+
+pub const VALIDATION: &str = "\
+version: 1
+good: The file `out.txt` says hello.
+must:
+  - id: M1
+    check: \"`out.txt` holds the word hello.\"
+    run: grep -q hello out.txt
+negotiable:
+  - id: N1
+    check: \"`notes.md` names the file.\"
+    observe: \"`notes.md` has a line naming `out.txt`.\"
+";
+
+/// A project with a fake Claude, a confirmed brief and two orchestrators.
+pub fn project() -> Fake {
+    let fake = Fake::without_vendor();
+    fake.install("claude");
+    fake.write_config("default", CONFIG);
+    fake.set("stdout", &answers(&["checkable"]));
+    let job = fake.project_file(".super-code/jobs/1");
+    fs::create_dir_all(&job).expect("job folder");
+    fs::write(job.join("brief.md"), "Write out.txt.\n").expect("brief");
+    fs::write(
+        job.join("orchestrators.txt"),
+        "label=\"Hello file\"\nlabel=Notes\n",
+    )
+    .expect("list");
+    fake
+}
+
+/// The project with both packets written as `validation` says.
+pub fn written(validation: &str) -> Fake {
+    let fake = project();
+    fake.stdout_of(&["packets", "new", "1"]);
+    for packet in ["o1", "o2"] {
+        let dir = fake.project_file(&format!(".super-code/jobs/1/{packet}"));
+        fs::write(dir.join("job.md"), "Write out.txt with the word hello.\n").expect("job");
+        fs::write(dir.join("validation.yaml"), validation).expect("validation");
+    }
+    fake
+}
+
+/// The hash on the screen of `packets ready`.
+pub fn hash_of(screen: &str) -> String {
+    let line = screen
+        .lines()
+        .find(|line| line.starts_with("To confirm:"))
+        .expect("a confirm line");
+    line.rsplit(' ').next().expect("a hash").to_owned()
+}
+
+/// The project with both packets written, made ready and confirmed.
+pub fn confirmed(validation: &str) -> Fake {
+    let fake = written(validation);
+    let screen = fake.stdout_of(&["packets", "ready", "1"]);
+    fake.stdout_of(&[
+        "packets",
+        "confirm",
+        "1",
+        "--hash",
+        &hash_of(&screen),
+        "--said",
+        "yes",
+    ]);
+    fake
+}
+
+#[test]
+fn new_makes_a_folder_for_each_orchestrator_and_prints_the_authoring_text() {
+    let fake = project();
+
+    let printed = fake.stdout_of(&["packets", "new", "1"]);
+
+    assert!(printed.starts_with("Write one packet for each orchestrator"));
+    assert!(printed.contains("Then run `super-code packets ready 1`."));
+    assert!(printed.contains("o1  \"Hello file\"  "));
+    assert!(printed.contains("o2  \"Notes\"  "));
+    let o1 = fake.project_file(".super-code/jobs/1/o1");
+    assert_eq!(fs::read_to_string(o1.join("job.md")).expect("job"), "");
+    assert!(
+        fs::read_to_string(o1.join("validation.yaml"))
+            .expect("skeleton")
+            .contains("# must: 1 to 12 checks")
+    );
+    let again = fake.super_code(&["packets", "new", "1"]).assert().code(1);
+    assert!(stderr_of(again.get_output()).contains("its packets exist already"));
+}
+
+#[test]
+fn new_needs_the_list_of_orchestrators() {
+    let fake = project();
+    fs::remove_file(fake.project_file(".super-code/jobs/1/orchestrators.txt")).expect("remove");
+
+    let assert = fake.super_code(&["packets", "new", "1"]).assert().code(1);
+
+    assert!(stderr_of(assert.get_output()).contains("run `super-code orchestrators --brief-file"));
+}
+
+#[test]
+fn ready_refuses_the_skeleton_and_lists_every_fault() {
+    let fake = project();
+    fake.stdout_of(&["packets", "new", "1"]);
+
+    let assert = fake.super_code(&["packets", "ready", "1"]).assert().code(1);
+
+    let faults = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+    assert!(faults.contains("o1/job.md: it is empty"));
+    assert!(faults.contains("o2/validation.yaml: good must be 1 to 3 sentences"));
+    assert!(faults.contains("o1/validation.yaml: there must be 1 to 12 musts; there are 0"));
+    assert!(
+        stderr_of(assert.get_output()).starts_with("error: 6 fault(s) in the packets of job 1")
+    );
+}
+
+#[test]
+fn ready_fits_each_job_and_prints_the_screen_with_a_stable_hash() {
+    let fake = written(VALIDATION);
+
+    let screen = fake.stdout_of(&["packets", "ready", "1"]);
+    let again = fake.stdout_of(&["packets", "ready", "1"]);
+
+    assert!(screen.starts_with("Job 1: 2 orchestrator(s).\no1 \"Hello file\"\n"));
+    assert!(
+        screen
+            .contains("   M1 `out.txt` holds the word hello.\n      run: grep -q hello out.txt\n")
+    );
+    assert!(screen.contains("   + 1 negotiable (super-code packets show 1 --all)"));
+    assert!(screen.contains("A must that cannot be met stops the whole request."));
+    assert_eq!(hash_of(&screen).len(), 8);
+    assert_eq!(hash_of(&screen), hash_of(&again));
+    let fitted = fake.project_file(".super-code/jobs/1/o1/fitted.md");
+    assert_eq!(
+        fs::read_to_string(fitted).expect("fitted"),
+        "Write out.txt with the word hello.\n"
+    );
+}
+
+#[test]
+fn confirm_refuses_a_hash_of_files_that_changed_since() {
+    let fake = written(VALIDATION);
+    let screen = fake.stdout_of(&["packets", "ready", "1"]);
+    let validation = fake.project_file(".super-code/jobs/1/o2/validation.yaml");
+    fs::write(&validation, VALIDATION.replace("hello", "hullo")).expect("edit");
+
+    let assert = fake
+        .super_code(&[
+            "packets",
+            "confirm",
+            "1",
+            "--hash",
+            &hash_of(&screen),
+            "--said",
+            "ok",
+        ])
+        .assert()
+        .code(1);
+
+    assert!(stderr_of(assert.get_output()).contains("changed since that screen"));
+    let screen = fake.stdout_of(&["packets", "ready", "1"]);
+    let confirmed = fake.stdout_of(&[
+        "packets",
+        "confirm",
+        "1",
+        "--hash",
+        &hash_of(&screen),
+        "--said",
+        "ok",
+    ]);
+    assert!(confirmed.starts_with("confirmed job=1 hash="));
+}
+
+#[test]
+fn orchestrators_saves_its_list_beside_a_brief_in_a_job_folder() {
+    let fake = project();
+    fake.write_config("default", CONFIG);
+    let answer = r#"{"orchestrators":[{"label":"One"},{"label":"Two words"}]}"#;
+    fake.set("stdout", &crate::decide::claude_stream(answer));
+    let brief = fake.project_file(".super-code/jobs/1/brief.md");
+
+    let printed = fake.stdout_of(&[
+        "orchestrators",
+        "--brief-file",
+        brief.to_str().expect("utf8"),
+    ]);
+
+    let saved = fs::read_to_string(fake.project_file(".super-code/jobs/1/orchestrators.txt"))
+        .expect("saved");
+    assert_eq!(saved, printed);
+    assert_eq!(saved, "label=One\nlabel=\"Two words\"\n");
+}
+
+#[test]
+fn a_run_tells_its_agent_its_own_id_and_records_its_parent_job_and_packet() {
+    let fake = Fake::replaying("claude", "claude_tool.jsonl");
+
+    fake.super_code(&["run", "--purpose", "ask-claude", "x"])
+        .env("SUPER_CODE_RUN", "41")
+        .env("SUPER_CODE_JOB", "3")
+        .env("SUPER_CODE_PACKET", "/jobs/3/o2")
+        .assert()
+        .success();
+
+    let environment = fake.environment();
+    assert!(environment.contains("SUPER_CODE_RUN=1\n"));
+    assert!(environment.contains("SUPER_CODE_PACKET=/jobs/3/o2\n"));
+    assert!(environment.contains("SUPER_CODE_STORE="));
+    let record: serde_json::Value =
+        serde_json::from_str(&fake.stdout_of(&["show", "1", "--json"])).expect("json");
+    assert_eq!(record["parent"], 41);
+    assert_eq!(record["job"], "3");
+    assert_eq!(record["packet"], "/jobs/3/o2");
+}
+
+#[test]
+fn a_store_named_by_a_relative_path_reaches_the_agent_as_a_real_path() {
+    let fake = Fake::replaying("claude", "claude_tool.jsonl");
+
+    fake.super_code(&["run", "--purpose", "ask-claude", "x"])
+        .env("SUPER_CODE_STORE", "relative-store")
+        .assert()
+        .success();
+
+    let environment = fake.environment();
+    let store = environment
+        .lines()
+        .find_map(|line| line.strip_prefix("SUPER_CODE_STORE="))
+        .expect("the store is named");
+    assert!(
+        store.starts_with('/') && store.ends_with("/work/relative-store"),
+        "{store}"
+    );
+}

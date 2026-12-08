@@ -8,10 +8,10 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use super_code::commands::{
-    codebase, config, decision, follow, install, orchestrators, prompt, run, runs, show, start,
-    vendors, watch,
+    check, codebase, config, decision, follow, halt, install, orchestrators, packets, prompt, run,
+    runs, show, start, tree, vendors, watch,
 };
-use super_code::error::Error;
+use super_code::error::{Error, HALT_EXIT};
 
 #[derive(Parser)]
 #[command(
@@ -41,6 +41,11 @@ enum Command {
     Prompt(prompt::PromptOptions),
     Orchestrators(orchestrators::OrchestratorsOptions),
     Install(install::InstallOptions),
+    Halt(halt::HaltOptions),
+    Packets(packets::PacketsOptions),
+    Check(check::CheckOptions),
+    Tree(tree::TreeOptions),
+    Clean(packets::clean::CleanOptions),
 }
 
 fn main() -> ExitCode {
@@ -61,15 +66,26 @@ fn main() -> ExitCode {
         Command::Prompt(options) => finish(prompt::run(&cwd, options)),
         Command::Orchestrators(options) => finish(orchestrators::run(&cwd, &options)),
         Command::Install(options) => finish(install::run(&cwd, &options)),
+        Command::Halt(options) => finish(halt::run(&cwd, &options)),
+        Command::Packets(options) => finish(packets::run(&cwd, &options)),
+        Command::Check(options) => finish(check::run(&cwd, &options)),
+        Command::Tree(options) => finish(tree::run(&cwd, &options)),
+        Command::Clean(options) => finish(packets::clean::run(&cwd, &options)),
     }
 }
 
 /// A failure writes exactly one line on stderr, `error: ` and the error, and
-/// exits 1. Clap exits 2 itself when the command line is wrong.
+/// exits 1; a halt writes its fixed line and exits 3. Clap exits 2 itself
+/// when the command line is wrong.
 fn finish(result: Result<(), Error>) -> ExitCode {
     let Err(error) = result else {
         return ExitCode::SUCCESS;
     };
+    if let Error::Halted { code, message } = &error {
+        let line = format!("super-code HALT: {code}: {message}").replace(['\r', '\n'], " ");
+        let _ = writeln!(std::io::stderr(), "{line}");
+        return ExitCode::from(HALT_EXIT);
+    }
     // If stderr cannot be written to, there is nowhere left to report it.
     let _ = writeln!(std::io::stderr(), "{}", error_line(error));
     ExitCode::FAILURE

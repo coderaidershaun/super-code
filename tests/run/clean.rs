@@ -1,0 +1,278 @@
+//! Tests the clean-up after the validated commit: each lens resolves what it can and
+//! labels the rest; its work is committed only when it keeps to its scope and flags and
+//! every must still passes; architecture may move code and update callers outside the
+//! job; a small change gets one run; and the job's branch is pushed at the end.
+
+use std::fs;
+use std::process::Command;
+
+use crate::support::{Fake, stderr_of};
+use crate::trees::{finish, git, started_with};
+
+/// The record path a lens's prompt names, for the acts below.
+const RECORD: &str = r#"record=$(printf '%s\n' "$prompt" | sed -n 's/^When you end, write to \(.*\):$/\1/p' | head -1)"#;
+
+/// The work of each fake agent, chosen by its prompt.
+const ACT: &str = r#"
+case "$prompt" in
+  *"Now only label"*) printf '# SMELL: left as it is; the fix broke a check.\n' >> lib.sh ;;
+  *"super-code checked your work"*) echo "still broken" > out.txt ;;
+  *"Your lens is pruning"*)
+    grep -v unused lib.sh > lib.tmp; mv lib.tmp lib.sh
+    echo '{"resolved":["lib.sh:7 removed the unused function"]}' > "$record" ;;
+  *"Your lens is ergonomics"*) echo changed > kept.txt ;;
+  *"Answer one question"*)
+    echo '{"answer":"no","reasons":["The change adds one function to one file."]}' > "$record" ;;
+  *"Your lens is commenting"*) grep -v SMELL lib.sh > lib.tmp; mv lib.tmp lib.sh ;;
+  *"Your task: the audit"*)
+    path=$(printf '%s\n' "$prompt" | sed -n 's/^Write your findings as JSON to \(.*\):$/\1/p')
+    echo '{"findings":[{"severity":"blocking","file":"lib.sh","line":2,"claim":"greet says hello.","evidence":"line 2"},{"severity":"note","file":"nowhere.sh","line":3,"claim":"no such file."}]}' > "$path" ;;
+  *"blocking defects"*) echo broken > out.txt ;;
+  *"This change is small"*) echo new > new.txt ;;
+esac
+"#;
+
+const LIB: &str = "\
+# Greets the person.
+greet() { echo hello; }
+
+# SMELL: reads a global that the caller sets.
+shout() { echo \"$LOUD\"; }
+
+unused() { echo never; }
+";
+
+/// A job merged and ready for `verify`, with lib.sh added by o1, and `act`
+/// as the agents' work.
+fn merged_with(base: &[(&str, &str)], act: &str) -> Fake {
+    let (fake, packets) = started_with(base);
+    fs::write(packets[0].1.join("lib.sh"), LIB).expect("lib");
+    finish(&fake, "o1", &packets[0], "hello\n");
+    finish(&fake, "o2", &packets[1], "hello\n");
+    fake.stdout_of(&["packets", "merge", "1"]);
+    fake.set("act", &format!("prompt=$(cat)\n{RECORD}\n{act}"));
+    fake
+}
+
+fn merged() -> Fake {
+    merged_with(&[], ACT)
+}
+
+/// Rewrites the project's orchestration table.
+fn edit_table(fake: &Fake, edits: &[(&str, &str)]) {
+    let table = fake.config_path("orchestration");
+    let mut text = fs::read_to_string(&table).expect("table");
+    for (from, to) in edits {
+        assert!(text.contains(from), "the table has no `{from}`");
+        text = text.replace(from, to);
+    }
+    fs::write(&table, text).expect("table");
+}
+
+/// The table with only the architecture lens and no audit, for every change.
+const ONLY_ARCHITECTURE: [(&str, &str); 5] = [
+    ("small_below: 50", "small_below: 1"),
+    ("    - { lens: prune, purpose: code-clean-prune }\n", ""),
+    (
+        "    - { lens: ergonomics, purpose: code-clean-ergonomics }\n",
+        "",
+    ),
+    (
+        "    - { lens: commenting, purpose: code-clean-commenting }\n",
+        "",
+    ),
+    (
+        "  audit: { purpose: code-clean-audit, fix: freehand }\n",
+        "",
+    ),
+];
+
+/// A bare repository beside the project, as its `origin`.
+fn with_remote(fake: &Fake) -> std::path::PathBuf {
+    let remote = fake.path("remote.git");
+    let made = Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&remote)
+        .status()
+        .expect("git");
+    assert!(made.success());
+    git(
+        fake,
+        &["remote", "add", "origin", remote.to_str().expect("utf8")],
+    );
+    remote
+}
+
+#[test]
+fn each_lens_resolves_or_labels_inside_its_limits_and_the_branch_is_pushed() {
+    let fake = merged();
+    let remote = with_remote(&fake);
+    edit_table(&fake, &[("small_below: 50", "small_below: 1")]);
+
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+
+    let has = |text: &str| assert!(report.contains(text), "no `{text}` in:\n{report}");
+    has("the change has 8 changed lines, so each lens ran.\n");
+    has(
+        "after all 2 gating checks passed: lib.sh; +0 -1\n  resolved 1 (its word); labelled 0 (from the diff)\n",
+    );
+    has(
+        "discarded: after one retry, still: changes kept.txt, which the job did not change, and no recorded move or rename of the job's code explains it; then labelled in ",
+    );
+    has(
+        "labelled 1 (from the diff)\n    lib.sh:7 # SMELL: left as it is; the fix broke a check.\n",
+    );
+    has("no. The change adds one function to one file.\n  changed nothing");
+    has(
+        "discarded: after one retry, still: removes the flag `# SMELL: reads a global that the caller sets.` at lib.sh:4 while the code it flags stays; then labelled in ",
+    );
+    has(
+        "1 finding(s), 1 blocking; 1 dropped for want of a file and line that exist\n  blocking lib.sh:2 greet says hello.\n",
+    );
+    has(
+        "discarded: after one retry, still: o1 M1 (`grep -q hello out.txt`): exit 1 (expected 0); then labelled in ",
+    );
+    has("Pushed: super-code/1/merged to origin as super-code/1, at ");
+
+    let log = git(&fake, &["log", "--format=%s", "super-code/1/merged"]);
+    assert!(log.starts_with("super-code clean-up of job 1: audit-fix\nsuper-code clean-up of job 1: commenting\nsuper-code clean-up of job 1: ergonomics\nsuper-code clean-up of job 1: prune\nWrite out.txt.\n"), "{log}");
+    let message = git(
+        &fake,
+        &["log", "-1", "--format=%B", "super-code/1/merged~3"],
+    );
+    assert!(
+        message.contains("Files: lib.sh.\nLines: +0 -1.\nLabels: 0.\n"),
+        "{message}"
+    );
+    let lib = git(&fake, &["show", "super-code/1/merged:lib.sh"]);
+    assert!(lib.contains("# SMELL: reads a global") && !lib.contains("unused"));
+    let out = git(&fake, &["show", "super-code/1/merged:out.txt"]);
+    assert_eq!(out, "hello\n", "the broken fix is not kept");
+    let kept = git(&fake, &["show", "super-code/1/merged:kept.txt"]);
+    assert_eq!(kept, "kept\n", "a change outside the job is not kept");
+    let pushed = Command::new("git")
+        .args(["rev-parse", "super-code/1"])
+        .current_dir(&remote)
+        .output()
+        .expect("git");
+    assert_eq!(
+        String::from_utf8_lossy(&pushed.stdout),
+        git(&fake, &["rev-parse", "super-code/1/merged"])
+    );
+    assert_eq!(git(&fake, &["log", "--format=%s"]), "base\n");
+}
+
+#[test]
+fn architecture_moves_code_updates_a_caller_outside_the_job_and_adds_a_file() {
+    let act = r#"
+case "$prompt" in
+  *"Answer one question"*)
+    sed 's/lib.sh/greet.sh/' caller.txt > c.tmp; mv c.tmp caller.txt
+    grep '^greet' lib.sh > greet.sh; grep -v '^greet' lib.sh > l.tmp; mv l.tmp lib.sh
+    mkdir -p __pycache__; echo x > __pycache__/greet.pyc
+    echo '{"answer":"yes","reasons":["greet is a concern of its own."],"resolved":["lib.sh:2 moved greet to greet.sh"],"moves":[{"from":"lib.sh","to":"greet.sh"}]}' > "$record" ;;
+esac
+"#;
+    let fake = merged_with(&[("caller.txt", "source lib.sh\n")], act);
+    edit_table(&fake, &ONLY_ARCHITECTURE);
+
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+
+    let has = |text: &str| assert!(report.contains(text), "no `{text}` in:\n{report}");
+    has("architecture (code-clean-architecture, run ");
+    has("yes, and made. greet is a concern of its own.\n  committed ");
+    has(
+        "after all 2 gating checks passed: caller.txt, greet.sh, lib.sh; +2 -2; outside the job's diff: caller.txt; new files: greet.sh; new files left out: __pycache__/greet.pyc\n  resolved 1 (its word); labelled 0",
+    );
+    let message = git(&fake, &["log", "-1", "--format=%B", "super-code/1/merged"]);
+    assert!(
+        message.contains("Outside the job's diff: caller.txt (moves: lib.sh -> greet.sh).\nNew files: greet.sh.\n"),
+        "{message}"
+    );
+    assert_eq!(
+        git(&fake, &["show", "super-code/1/merged:caller.txt"]),
+        "source greet.sh\n"
+    );
+}
+
+#[test]
+fn architecture_labels_a_change_not_worth_making_and_writes_the_brief() {
+    let act = r#"
+case "$prompt" in
+  *"Answer one question"*)
+    printf '# SMELL: greet and shout belong apart; too small a gain for a move now.\n' >> lib.sh
+    printf '# Brief\n\nSplit lib.sh.\n' > "$(dirname "$record")/architecture-brief.md"
+    echo '{"answer":"yes","reasons":["lib.sh holds two concerns."]}' > "$record" ;;
+esac
+"#;
+    let fake = merged_with(&[], act);
+    edit_table(&fake, &ONLY_ARCHITECTURE);
+
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+
+    let has = |text: &str| assert!(report.contains(text), "no `{text}` in:\n{report}");
+    has("yes. lib.sh holds two concerns.\n  Labelled, not made: the design brief is ");
+    has("architecture-brief.md. Start it as a new `/super-code` job with that brief.\n");
+    has("labelled 1 (from the diff)\n    lib.sh:8 # SMELL: greet and shout belong apart;");
+    assert!(
+        fake.project_file(".super-code/jobs/1/clean/architecture-brief.md")
+            .is_file()
+    );
+}
+
+#[test]
+fn a_small_change_gets_one_run_and_a_second_clean_runs_nothing_again() {
+    let fake = merged();
+    let early = fake.super_code(&["clean", "1"]).assert().code(1);
+    assert!(stderr_of(early.get_output()).contains("it has no validated commit"));
+
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+    let calls = fake.calls();
+    let again = fake.stdout_of(&["clean", "1"]);
+    let twice = fake
+        .super_code(&["packets", "verify", "1"])
+        .assert()
+        .code(1);
+
+    assert!(
+        report.contains("fewer than 50, so one run of code-clean-small took the place"),
+        "{report}"
+    );
+    assert!(
+        report.contains("changed nothing; new files left out: new.txt\n  resolved: not recorded"),
+        "{report}"
+    );
+    assert!(
+        report.contains("Not pushed: the repository has no remote."),
+        "{report}"
+    );
+    assert_eq!(fake.calls(), calls, "a recorded step is not run again");
+    assert!(again.starts_with("Clean-up of job 1"), "{again}");
+    assert!(stderr_of(twice.get_output()).contains("run `super-code clean 1` to resume"));
+}
+
+#[test]
+fn a_lens_that_breaks_a_must_is_resumed_once_with_the_failure() {
+    let act = r#"
+case "$prompt" in
+  *"super-code checked your work"*) echo hello > out.txt ;;
+  *"This change is small"*) echo bye > out.txt; grep -v unused lib.sh > lib.tmp; mv lib.tmp lib.sh ;;
+esac
+"#;
+    let fake = merged_with(&[], act);
+
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+
+    assert!(report.contains("after one retry, committed "), "{report}");
+    let retry = fs::read_to_string(fake.project_file(".super-code/jobs/1/clean/small-retry.md"))
+        .expect("the retry's prompt");
+    assert!(
+        retry.contains("o1 M1 (`grep -q hello out.txt`): exit 1 (expected 0)"),
+        "{retry}"
+    );
+    assert_eq!(
+        git(&fake, &["show", "super-code/1/merged:out.txt"]),
+        "hello\n"
+    );
+    assert!(!git(&fake, &["show", "super-code/1/merged:lib.sh"]).contains("unused"));
+}

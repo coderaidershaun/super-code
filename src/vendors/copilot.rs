@@ -24,6 +24,8 @@ static FACTS: Facts = Facts {
     example_model: "claude-haiku-5.5",
     example_effort: Effort::Low,
     harness: None,
+    subagent_tools: &[],
+    subagent_switch: "none known",
 };
 
 impl Vendor for Copilot {

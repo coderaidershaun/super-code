@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::child::{Next, VendorProcess};
 use super::recorder::Recorder;
 use crate::error::Error;
+use crate::store::OpenHalt;
 use crate::vendors::event::{Event, Normaliser, Outcome, Status, Stream};
 
 pub(super) struct Launch<'a> {
@@ -20,14 +21,25 @@ pub(super) struct Launch<'a> {
     pub(super) cwd: &'a Path,
     pub(super) stdin: Option<String>,
     pub(super) env_remove: Vec<&'static str>,
+    /// Variables set for the vendor and every tool it starts.
+    pub(super) env_set: Vec<(String, String)>,
     pub(super) timeout_seconds: Option<u64>,
+    /// The folder of the packet the run works for, whose stop ends it.
+    pub(super) packet: Option<&'a str>,
 }
 
 /// Why `super-code` itself ended the vendor.
 enum Stopped {
     Interrupted,
     TimedOut(u64),
+    Halted(OpenHalt),
+    /// The packet's request was stopped, or its must blocked; the reason.
+    PacketEnded(String),
 }
+
+/// How long the runs of a packet whose must is blocked may go on, so that its
+/// orchestrator can end with the reason.
+const BLOCK_GRACE_S: u64 = 60;
 
 /// What the loop gathers while the vendor writes.
 struct Progress {
@@ -42,6 +54,8 @@ struct Progress {
 
 const STDERR_TAIL_LINES: usize = 5;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// How often a live run looks for an open halt in the store.
+const HALT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Starts the vendor, records its stream to the end, and closes the run.
 ///
@@ -70,6 +84,7 @@ pub(super) fn run_to_end(
         launch.cwd,
         launch.stdin.clone(),
         &launch.env_remove,
+        &launch.env_set,
     );
     let mut process = match spawned {
         Ok(process) => process,
@@ -88,7 +103,14 @@ pub(super) fn run_to_end(
     let deadline = launch
         .timeout_seconds
         .map(|seconds| (seconds, started + Duration::from_secs(seconds)));
-    let stopped = match pump(&process, &mut progress, recorder, interrupted, deadline) {
+    let stopped = match pump(
+        &process,
+        &mut progress,
+        recorder,
+        interrupted,
+        deadline,
+        launch.packet,
+    ) {
         Ok(stopped) => stopped,
         Err(error) => {
             // Nothing can be recorded any more; the vendor must not run on unwatched.
@@ -104,9 +126,14 @@ pub(super) fn run_to_end(
         source,
     })?;
 
+    let halted = match &stopped {
+        Some(Stopped::Halted(halt)) => Some(halt.clone()),
+        _ => None,
+    };
     let status = finish(launch.binary, stopped, exit, &mut progress, recorder)?;
     close(recorder, &progress, status, exit.code(), started)?;
     Ok(Finished {
+        halted,
         run: recorder.run,
         status,
         session_id: progress.outcome.session_id,
@@ -123,6 +150,8 @@ pub(in crate::commands) struct Finished {
     pub(in crate::commands) final_message: Option<String>,
     /// The message of the last error event, when there was one.
     pub(in crate::commands) last_error: Option<String>,
+    /// The halt that stopped the run, when one did.
+    pub(in crate::commands) halted: Option<OpenHalt>,
 }
 
 /// The flag that an interrupt or terminate signal sets. A process may install
@@ -147,10 +176,23 @@ fn pump(
     recorder: &Recorder<'_>,
     interrupted: &AtomicBool,
     deadline: Option<(u64, Instant)>,
+    packet: Option<&str>,
 ) -> Result<Option<Stopped>, Error> {
+    let mut halt_checked = Instant::now();
     loop {
         if interrupted.load(Ordering::SeqCst) {
             return Ok(Some(Stopped::Interrupted));
+        }
+        if halt_checked.elapsed() >= HALT_INTERVAL {
+            halt_checked = Instant::now();
+            if let Some(halt) = recorder.store.open_halt()? {
+                return Ok(Some(Stopped::Halted(halt)));
+            }
+            if let Some(packet) = packet
+                && let Some(reason) = recorder.store.packet_stop(packet, BLOCK_GRACE_S)?
+            {
+                return Ok(Some(Stopped::PacketEnded(reason)));
+            }
         }
         if let Some((seconds, at)) = deadline
             && Instant::now() >= at
@@ -230,6 +272,17 @@ fn finish(
         Some(Stopped::Interrupted) => (
             Status::Killed,
             Some("super-code was interrupted and stopped the vendor".to_owned()),
+        ),
+        Some(Stopped::Halted(halt)) => (
+            Status::Killed,
+            Some(format!(
+                "stopped by the halt {}: {}",
+                halt.code, halt.message
+            )),
+        ),
+        Some(Stopped::PacketEnded(reason)) => (
+            Status::Killed,
+            Some(format!("stopped by super-code: {reason}")),
         ),
         Some(Stopped::TimedOut(seconds)) => (
             Status::Killed,

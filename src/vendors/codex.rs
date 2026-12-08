@@ -34,6 +34,10 @@ static FACTS: Facts = Facts {
         entry_path: AGENTS_SKILL_PATH,
         entry_text: AGENTS_SKILL_TEXT,
     }),
+    subagent_tools: &["collab_tool_call"],
+    subagent_switch: "none found: in codex-cli 0.171.0, -c features.multi_agent=false and \
+                      features.multi_agent_v2=false both leave the collaboration tools \
+                      (spawn_agent and the rest)",
 };
 
 /// A model of the catalog Codex caches for the signed-in account.

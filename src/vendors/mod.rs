@@ -125,6 +125,9 @@ pub struct Request<'a> {
     /// Set when the run must answer with JSON that fits a schema and needs no
     /// tools. A vendor with an option of its own for this passes it.
     pub answer_schema: Option<AnswerSchema<'a>>,
+    /// Set when the vendor's own sub-agent tool must be off, so that the
+    /// agent starts other agents only through `super-code run`.
+    pub no_subagents: bool,
 }
 
 /// A JSON Schema for a run's answer, as text and as a file that holds it.
@@ -194,6 +197,11 @@ pub struct Facts {
     /// How `super-code` meets the vendor's own interactive session, where an
     /// entry point is built for it.
     pub harness: Option<Harness>,
+    /// The names of the vendor's own sub-agent tools as its `tool_call`
+    /// events show them; empty when they are not known.
+    pub subagent_tools: &'static [&'static str],
+    /// How [`Request::no_subagents`] is applied, or why it cannot be.
+    pub subagent_switch: &'static str,
 }
 
 /// What a vendor's interactive session tells a shell command it runs, and the

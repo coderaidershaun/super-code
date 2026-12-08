@@ -26,6 +26,8 @@ static FACTS: Facts = Facts {
     example_model: "gpt-5.4-high",
     example_effort: Effort::High,
     harness: None,
+    subagent_tools: &[],
+    subagent_switch: "none known",
 };
 
 /// The effort a Cursor model id names: `effort=<level>` in the bracket form, or

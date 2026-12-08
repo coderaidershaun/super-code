@@ -46,6 +46,9 @@ pub struct RunRecord {
     pub command: Vec<String>,
     pub prompt: String,
     pub final_message: Option<String>,
+    pub parent: Option<i64>,
+    pub job: Option<String>,
+    pub packet: Option<String>,
 }
 
 /// One line exactly as a vendor wrote it.
@@ -97,6 +100,9 @@ fn run_of(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
         command: serde_json::from_str(&command).unwrap_or_default(),
         prompt: row.get("prompt")?,
         final_message: row.get("final_message")?,
+        parent: row.get("parent")?,
+        job: row.get("job")?,
+        packet: row.get("packet")?,
     })
 }
 
@@ -155,6 +161,32 @@ impl Store {
         );
         let runs = self.connection.prepare(&query).and_then(|mut statement| {
             let rows = statement.query_map(params![vendor, status, limit], run_of)?;
+            rows.collect::<rusqlite::Result<Vec<RunRecord>>>()
+        });
+        runs.map_err(|source| self.failure(source))
+    }
+
+    /// Every run recorded for `job`, oldest first.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn runs_of_job(&self, job: &str) -> Result<Vec<RunRecord>, Error> {
+        self.runs_with("job", job)
+    }
+
+    /// Every run recorded for the packet whose folder is `packet`, oldest
+    /// first: its orchestrator and every agent started under it.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn runs_of_packet(&self, packet: &str) -> Result<Vec<RunRecord>, Error> {
+        self.runs_with("packet", packet)
+    }
+
+    fn runs_with(&self, column: &'static str, value: &str) -> Result<Vec<RunRecord>, Error> {
+        let query = format!("SELECT {RUN_COLUMNS} FROM run WHERE {column} = ?1 ORDER BY id");
+        let runs = self.connection.prepare(&query).and_then(|mut statement| {
+            let rows = statement.query_map(params![value], run_of)?;
             rows.collect::<rusqlite::Result<Vec<RunRecord>>>()
         });
         runs.map_err(|source| self.failure(source))

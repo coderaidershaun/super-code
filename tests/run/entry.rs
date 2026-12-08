@@ -13,7 +13,7 @@ use crate::support::{Fake, stderr_of};
 const CLAUDE_ENTRY: &str = ".claude/commands/super-code.md";
 const AGENTS_ENTRY: &str = ".agents/skills/super-code/SKILL.md";
 
-/// The orchestrator's purpose names the fake `claude`, with one skill.
+/// The lead's purpose names the fake `claude`, with one skill.
 fn orchestrating() -> Fake {
     let fake = Fake::without_vendor();
     fake.install("claude");
@@ -22,7 +22,7 @@ fn orchestrating() -> Fake {
         "default",
         "system-1: { vendor: claude, model: haiku, effort: low }\n\
          prompt-improve: { vendor: claude, model: sonnet, effort: medium }\n\
-         code-orchestration: { vendor: claude, model: opus, effort: high, skills: [code-essentials] }\n",
+         code-lead: { vendor: claude, model: opus, effort: high, skills: [code-essentials] }\n",
     );
     fake.write_config("prompt", NOTES);
     fake

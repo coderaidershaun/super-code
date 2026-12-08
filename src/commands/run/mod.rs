@@ -16,7 +16,8 @@ use super::store_options::StoreOptions;
 use crate::config::is_purpose_name;
 use crate::config::prompt::Receiver;
 use crate::error::Error;
-use crate::skills;
+use crate::halt;
+use crate::skills::{self, SkillsError};
 use crate::store::{NewRun, Store};
 use crate::vendors::event::{Event, Status};
 use crate::vendors::probe::find_on_path;
@@ -144,7 +145,10 @@ fn purpose_name(text: &str) -> Result<String, String> {
 pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
     let prompt = prompt::read_prompt(options.prompt.as_deref(), options.prompt_file.as_deref())?;
     let store = options.store.open(cwd)?;
+    // The fitting below never fails, so a halt must be met here, not in it.
+    crate::halt::refuse_if_open(&store)?;
     let plan = plan::plan(cwd, &options, &store)?;
+    refuse_if_packet_ended(&store, &plan)?;
     let fit_mode = options
         .fit_prompt
         .unwrap_or_else(|| fit::run_default(&plan.purpose));
@@ -241,12 +245,14 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         prompt,
         ..
     } = execution;
+    halt::refuse_if_open(store)?;
     let request = Request {
         model: Some(&plan.model),
         effort: Some(plan.effort),
         cwd: &plan.cwd,
         session: plan.session.as_deref(),
         answer_schema: execution.answer_schema,
+        no_subagents: plan.purpose == ORCHESTRATION,
     };
 
     let inexact = match plan.vendor.check(&request) {
@@ -271,7 +277,9 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
     // A resumed session has read its skills; only a new one is handed them.
     let ingested = match plan.session {
         Some(_) => None,
-        None => skills::ingest(&plan.cwd, &plan.skills)?,
+        None => {
+            skills::ingest(&plan.cwd, &plan.skills).map_err(|error| skills_halt(store, &error))?
+        }
     };
     let prompt = match &ingested {
         Some(ingested) => ingested.preface() + &prompt,
@@ -302,6 +310,9 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         cwd: &cwd_text,
         command: &command,
         resumed_from: execution.resumed_from,
+        parent: halt::calling_run(),
+        job: plan.job.as_deref(),
+        packet: plan.packet.as_deref(),
     })?;
     let recorder = Recorder {
         store,
@@ -342,7 +353,86 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         cwd: &plan.cwd,
         stdin,
         env_remove: invocation.env_remove,
+        env_set: environment(store, run, &plan),
         timeout_seconds: execution.timeout_seconds,
+        packet: plan.packet.as_deref(),
     };
-    pump::run_to_end(&launch, plan.vendor.normaliser(), &recorder)
+    let finished = pump::run_to_end(&launch, plan.vendor.normaliser(), &recorder)?;
+    match finished.halted {
+        Some(halt) => Err(Error::Halted {
+            code: halt.code,
+            message: halt.message,
+        }),
+        None => Ok(finished),
+    }
+}
+
+/// The purpose whose runs have their vendor's own sub-agent tool turned off,
+/// so that every agent they start goes through `super-code run`.
+pub(in crate::commands) const ORCHESTRATION: &str = "code-orchestration";
+
+/// A packet whose must is blocked, or whose request was stopped, starts
+/// nothing; and a folder of a packet holds one writer at a time.
+fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), Error> {
+    let Some(dir) = &plan.packet else {
+        return Ok(());
+    };
+    let Some(packet) = store.packet_by_dir(dir)? else {
+        return Ok(());
+    };
+    if packet.status == "blocked" || packet.status == "stopped" {
+        return Err(Error::CheckRefused {
+            reason: format!(
+                "packet {} of job {} is {}; it starts nothing more",
+                packet.id, packet.job, packet.status
+            ),
+        });
+    }
+    // The orchestrator only reads its worktree; every other run there writes.
+    if plan.purpose == ORCHESTRATION || plan.session.is_some() {
+        return Ok(());
+    }
+    store.close_abandoned_runs()?;
+    let cwd = plan.cwd.display().to_string();
+    let writer = store
+        .runs_of_packet(dir)?
+        .into_iter()
+        .find(|run| run.status == "running" && run.cwd == cwd && run.purpose != ORCHESTRATION);
+    match writer {
+        None => Ok(()),
+        Some(run) => Err(Error::CheckRefused {
+            reason: format!(
+                "run {} writes in {cwd} already; give each parallel writer its own worktree \
+                 with `super-code tree new`",
+                run.run
+            ),
+        }),
+    }
+}
+
+/// What the agent and every tool it starts are told: its own run, so a run it
+/// starts names it as parent; the store, so they all record in one place; and
+/// the job and packet it works for.
+fn environment(store: &Store, run: i64, plan: &Plan) -> Vec<(String, String)> {
+    let mut set = vec![(halt::RUN_VARIABLE.to_owned(), run.to_string())];
+    if let Some(folder) = store.path().parent() {
+        set.push(("SUPER_CODE_STORE".to_owned(), folder.display().to_string()));
+    }
+    if let Some(job) = &plan.job {
+        set.push((plan::JOB_VARIABLE.to_owned(), job.clone()));
+    }
+    if let Some(packet) = &plan.packet {
+        set.push((plan::PACKET_VARIABLE.to_owned(), packet.clone()));
+    }
+    set
+}
+
+/// A skill that cannot be had is a fault of the workflow, not of the work: the
+/// config names something the library does not give.
+fn skills_halt(store: &Store, error: &SkillsError) -> Error {
+    let code = match error {
+        SkillsError::UnknownSkill { .. } | SkillsError::NotInstalled { .. } => halt::SKILL_MISSING,
+        _ => halt::SKILLS_FAILED,
+    };
+    halt::raise(store, code, &error.to_string())
 }

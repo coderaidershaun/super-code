@@ -1,6 +1,7 @@
 //! Provides the purpose configs of a project, to support deterministic sub-agent
 //! calls so that a file, not the calling agent, decides vendor, model, effort and skills.
 
+pub mod orchestration;
 pub mod prompt;
 
 use std::collections::BTreeMap;
@@ -39,6 +40,7 @@ impl Agent {
             cwd: Path::new("."),
             session: None,
             answer_schema: None,
+            no_subagents: false,
         })
     }
 }
@@ -98,7 +100,7 @@ pub enum ConfigError {
     #[error("{} is not valid: {problem}", path.display())]
     PromptNotes { path: PathBuf, problem: String },
 
-    #[error("`{name}` names the prompt notes, config-{name}.yaml, not a config of purposes")]
+    #[error("`{name}` names config-{name}.yaml, which is not a config of purposes")]
     NotPurposes { name: String },
 
     #[error("no purpose `{purpose}` in {searched}; the purposes are: {existing}")]
@@ -174,8 +176,9 @@ impl Configs {
             .filter_map(|entry| entry.file_name().into_string().ok())
             .filter_map(|file| {
                 let name = file.strip_prefix("config-")?.strip_suffix(".yaml")?;
-                // The prompt notes share the folder and the file pattern.
-                (name != prompt::NAME).then(|| name.to_owned())
+                // The prompt notes and the orchestration table share the
+                // folder and the file pattern.
+                (name != prompt::NAME && name != orchestration::NAME).then(|| name.to_owned())
             })
             .collect();
         names.sort();
@@ -190,7 +193,7 @@ impl Configs {
     /// [`ConfigError::NotPurposes`] for the name of the prompt notes, and the errors of
     /// reading, parsing and checking it.
     pub fn load(&self, config: &str) -> Result<BTreeMap<String, Agent>, ConfigError> {
-        if config == prompt::NAME {
+        if config == prompt::NAME || config == orchestration::NAME {
             return Err(ConfigError::NotPurposes {
                 name: config.to_owned(),
             });

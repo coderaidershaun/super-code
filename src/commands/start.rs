@@ -17,8 +17,8 @@ use crate::error::Error;
 use crate::skills;
 use crate::vendors::{Effort, VendorName, harness_of_environment};
 
-/// The purpose of the agent that receives a person's request.
-pub const ORCHESTRATION: &str = "code-orchestration";
+/// The purpose of the agent that receives a person's request: the lead.
+pub const LEAD: &str = "code-lead";
 
 /// Start a job from a person's request: fit it to the orchestrator's model, make a job folder, and print the orchestrator's task with its skill files.
 #[derive(clap::Args)]
@@ -28,14 +28,14 @@ vendor. The orchestrator is the agent of the session the command runs in.
 
 Its vendor is --vendor, else the vendor whose session runs this command (found from the
 environment). Its model and effort are --model and --effort, else what the session exposes
-(Claude Code: the effort), else the purpose code-orchestration of the config when that names
+(Claude Code: the effort), else the purpose code-lead of the config when that names
 the same vendor. What is still unknown takes the vendor's notes in config-prompt.yaml.
 
 The request is checked by system-1 and, on yes, rewritten by prompt-improve (see `super-code
 prompt`). The job folder .super-code/jobs/<N>/ holds prompt.md, the request as typed, and
 improved.md when it was rewritten; the orchestrator saves the brief there as brief.md.
 
-stdout: the note that names the skill files of code-orchestration, the job folder, and the
+stdout: the note that names the skill files of code-lead, the job folder, and the
 task. Notes on stderr. A check or improver that fails, or skills that cannot be fetched, are
 reported on stderr and do not stop the job.")]
 pub struct StartOptions {
@@ -51,7 +51,7 @@ pub struct StartOptions {
     #[arg(long, value_enum)]
     effort: Option<Effort>,
 
-    /// The config to read code-orchestration, system-1 and prompt-improve from [default: default]
+    /// The config to read code-lead, system-1 and prompt-improve from [default: default]
     #[arg(long, value_name = "NAME")]
     config: Option<String>,
 
@@ -77,8 +77,10 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
         source,
     })?;
     let store = options.store.open(cwd)?;
+    // The fitting below never fails, so a halt must be met here, not in it.
+    crate::halt::refuse_if_open(&store)?;
     let config = options.config.as_deref().unwrap_or(DEFAULT_NAME);
-    let orchestration = configs_of(cwd)?.resolve(config, ORCHESTRATION);
+    let orchestration = configs_of(cwd)?.resolve(config, LEAD);
     let receiver = receiver(&options, orchestration.as_ref().ok())?;
 
     let calls = Calls {

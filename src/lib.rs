@@ -3,6 +3,8 @@
 pub mod commands;
 pub mod config;
 pub mod error;
+pub mod halt;
+pub mod packets;
 pub mod skills;
 pub mod store;
 pub mod vendors;

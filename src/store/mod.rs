@@ -1,8 +1,12 @@
 //! Provides the SQLite record of every run, to support watching and resuming
 //! sub-agents so that a run leaves its row and events even when it is killed.
 
+mod clean;
+mod halt;
+mod packets;
 mod read;
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,13 +17,25 @@ use crate::config::ensure_folder;
 use crate::error::Error;
 use crate::vendors::event::{Outcome, Status, Stream};
 
+pub use clean::{CleanStep, NewCleanStep};
+pub use halt::OpenHalt;
+pub use packets::{CheckRecord, JobField, JobRecord, NewCheck, PacketField, PacketRecord};
 pub use read::{RawLine, RunRecord};
 
 const SCHEMA: &str = include_str!("schema.sql");
 
 const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 6;
+/// The oldest store that can still be brought up to date.
+const OLDEST_UPGRADABLE: i64 = 2;
+/// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
+/// add: the new columns of old tables. New tables come from `schema.sql` itself.
+const UPGRADES: &[(i64, &str)] = &[(
+    3,
+    "ALTER TABLE run ADD COLUMN parent INTEGER; ALTER TABLE run ADD COLUMN job TEXT; \
+     ALTER TABLE run ADD COLUMN packet TEXT;",
+)];
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 /// What is known about a run when it starts.
@@ -40,6 +56,11 @@ pub struct NewRun<'a> {
     pub cwd: &'a str,
     pub command: &'a [String],
     pub resumed_from: Option<i64>,
+    /// The run whose agent started this one.
+    pub parent: Option<i64>,
+    /// The job and packet the run works for.
+    pub job: Option<&'a str>,
+    pub packet: Option<&'a str>,
 }
 
 /// How long a command waits for another command's write to the store.
@@ -71,6 +92,12 @@ impl Store {
     pub fn open(folder: &Path) -> Result<Store, Error> {
         // The store holds prompts and transcripts, so Git must never pick it up.
         ensure_folder(folder).map_err(|source| Error::Io {
+            path: folder.to_path_buf(),
+            source,
+        })?;
+        // A real path, so that the store named to a child in another folder
+        // is this same store.
+        let folder = fs::canonicalize(folder).map_err(|source| Error::Io {
             path: folder.to_path_buf(),
             source,
         })?;
@@ -135,13 +162,23 @@ impl Store {
             });
         match state.map_err(|source| self.failure(source))? {
             (SCHEMA_VERSION, _) => Ok(()),
-            (_, true) => Err(Error::StoreOutdated {
-                path: self.path.clone(),
-            }),
-            (_, false) => connection
-                .execute_batch(SCHEMA)
-                .and_then(|()| connection.pragma_update(None, "user_version", SCHEMA_VERSION))
-                .map_err(|source| self.failure(source)),
+            (version, true) if !(OLDEST_UPGRADABLE..SCHEMA_VERSION).contains(&version) => {
+                Err(Error::StoreOutdated {
+                    path: self.path.clone(),
+                })
+            }
+            (version, has_runs) => {
+                // A store with runs keeps them: its old tables gain their new
+                // columns, then every table it lacks is made.
+                let upgrades = UPGRADES
+                    .iter()
+                    .filter(|(from, _)| has_runs && *from >= version)
+                    .try_for_each(|(_, sql)| connection.execute_batch(sql));
+                upgrades
+                    .and_then(|()| connection.execute_batch(SCHEMA))
+                    .and_then(|()| connection.pragma_update(None, "user_version", SCHEMA_VERSION))
+                    .map_err(|source| self.failure(source))
+            }
         }
     }
 
@@ -168,9 +205,9 @@ impl Store {
             &format!(
                 "INSERT INTO run (purpose, label, config, config_file, overridden, skills, \
                  skills_version, vendor, model, effort, inexact, prompt, cwd, command, \
-                 resumed_from, recorder_pid, started_at, status) \
+                 resumed_from, recorder_pid, parent, job, packet, started_at, status) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-                 ?16, {NOW}, 'running')"
+                 ?16, ?17, ?18, ?19, {NOW}, 'running')"
             ),
             params![
                 run.purpose,
@@ -189,6 +226,9 @@ impl Store {
                 command,
                 run.resumed_from,
                 std::process::id(),
+                run.parent,
+                run.job,
+                run.packet,
             ],
         );
         inserted
@@ -279,5 +319,40 @@ impl Store {
             ],
         );
         finished.map(|_| ()).map_err(|source| self.failure(source))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::{SCHEMA, SCHEMA_VERSION, Store};
+
+    #[test]
+    fn a_store_of_the_last_version_keeps_its_runs_and_gains_the_new_tables() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let path = folder.path().join("runs.db");
+        let old = Connection::open(&path).expect("open");
+        old.execute_batch(SCHEMA).expect("tables");
+        old.execute_batch(
+            "DROP TABLE halt; DROP TABLE validated_commit; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; \
+             ALTER TABLE run DROP COLUMN parent; ALTER TABLE run DROP COLUMN job; \
+             ALTER TABLE run DROP COLUMN packet; PRAGMA user_version = 2; \
+             INSERT INTO run (purpose, config, config_file, skills, vendor, model, effort, \
+             prompt, cwd, command, recorder_pid, started_at, status) VALUES ('p', 'default', \
+             'f', '[]', 'claude', 'haiku', 'low', 'x', '/', '[]', 1, 'now', 'completed')",
+        )
+        .expect("an old store");
+        drop(old);
+
+        let store = Store::open(folder.path()).expect("the store opens");
+
+        assert_eq!(store.runs(None, None, 10).expect("runs").len(), 1);
+        assert!(store.halts(true).expect("the halt table").is_empty());
+        let version: i64 = store
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, SCHEMA_VERSION);
     }
 }

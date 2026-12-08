@@ -25,6 +25,7 @@ rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["preserve_order", "std"] }
 serde_yaml_ng = "0.10.0"
+sha2 = { version = "0.10.9", default-features = false }
 thiserror = { version = "2.0.21", default-features = false }
 
 [dev-dependencies]
