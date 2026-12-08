@@ -37,11 +37,8 @@ impl JobField {
     }
 }
 
-const JOB_COLUMNS: &str = concat!(
-    "id, dir, status, confirmed_hash, ",
-    iso!("confirmed_at"),
-    " AS confirmed_at, said, base, merged_tree, stop_reason::text AS stop_reason"
-);
+const JOB_COLUMNS: &str =
+    "id, dir, status, confirmed_hash, said, base, merged_tree, stop_reason::text AS stop_reason";
 const PACKET_COLUMNS: &str = "job, id, label, dir, status, job_hash, fit, decision, \
                               validation_hash, run_id, tree, branch, step_up_told";
 
@@ -51,7 +48,6 @@ fn job_of(row: &Row) -> Result<JobRecord, postgres::Error> {
         dir: row.try_get("dir")?,
         status: row.try_get("status")?,
         confirmed_hash: row.try_get("confirmed_hash")?,
-        confirmed_at: row.try_get("confirmed_at")?,
         said: row.try_get("said")?,
         base: row.try_get("base")?,
         merged_tree: row.try_get("merged_tree")?,
@@ -157,8 +153,8 @@ impl Postgres {
     /// # Errors
     /// The errors of the store.
     pub fn confirm_job(&self, id: &str, hash: &str, said: &str) -> Result<(), Error> {
-        let sql = "UPDATE job SET status = 'confirmed', confirmed_hash = $3, said = $4, \
-                   confirmed_at = now() WHERE project = $1 AND id = $2";
+        let sql = "UPDATE job SET status = 'confirmed', confirmed_hash = $3, said = $4 \
+                   WHERE project = $1 AND id = $2";
         self.execute(sql, &[self.project(), &id, &hash, &said])
             .map(|_| ())
     }

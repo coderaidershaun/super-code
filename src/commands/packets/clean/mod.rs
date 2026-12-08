@@ -153,7 +153,6 @@ pub(super) struct Cleanup<'a> {
 pub(super) struct Done {
     pub(super) status: &'static str,
     pub(super) runs: Vec<i64>,
-    pub(super) commit: Option<String>,
     pub(super) detail: String,
 }
 
@@ -162,7 +161,6 @@ impl Done {
         Done {
             status,
             runs: runs.to_vec(),
-            commit: None,
             detail,
         }
     }
@@ -294,7 +292,6 @@ impl<'a> Cleanup<'a> {
             status: done.status,
             purpose: concern,
             runs: &done.runs,
-            commit_hash: done.commit.as_deref(),
             detail: &done.detail,
         })
     }

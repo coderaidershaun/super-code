@@ -368,7 +368,8 @@ fn store_of_version_2(folder: &std::path::Path) {
         "DROP TABLE halt; DROP TABLE validated_commit; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; DROP TABLE project; \
          ALTER TABLE run DROP COLUMN parent; ALTER TABLE run DROP COLUMN job; \
          ALTER TABLE run DROP COLUMN packet; ALTER TABLE run DROP COLUMN tokens_from; \
-         ALTER TABLE run DROP COLUMN skills_read; ALTER TABLE run DROP COLUMN step; PRAGMA user_version = 2; \
+         ALTER TABLE run DROP COLUMN skills_read; ALTER TABLE run DROP COLUMN step; \
+         ALTER TABLE clean_step ADD COLUMN commit_hash TEXT; PRAGMA user_version = 2; \
          INSERT INTO run (purpose, config, config_file, skills, vendor, model, effort, \
          prompt, cwd, command, recorder_pid, started_at, status) VALUES ('p', 'default', \
          'f', '[]', 'claude', 'haiku', 'low', 'x', '/', '[]', 1, 'now', 'completed')",
@@ -399,11 +400,19 @@ fn a_store_of_an_older_version_keeps_its_runs_and_one_of_another_version_is_refu
         Value::Null,
         "a new run is recorded with the new columns"
     );
-    let version: i64 = Connection::open(store.join("runs.db"))
-        .expect("open")
+    let upgraded = Connection::open(store.join("runs.db")).expect("open");
+    let version: i64 = upgraded
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 9, "the store is of the current version");
+    assert_eq!(version, 10, "the store is of the current version");
+    let unread: i64 = upgraded
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('clean_step') WHERE name = 'commit_hash'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the columns");
+    assert_eq!(unread, 0, "a column nothing reads is dropped");
 
     for version in [1, 99] {
         let other = Fake::without_vendor();

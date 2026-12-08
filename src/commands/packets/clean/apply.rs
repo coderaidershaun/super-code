@@ -131,9 +131,7 @@ pub(super) fn apply(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
                 short(&before),
                 short(&tip)
             );
-            let mut done = Done::new("applied", &[], detail);
-            done.commit = Some(tip);
-            Ok(done)
+            Ok(Done::new("applied", &[], detail))
         }
         Err(NotApplied(reason)) => Ok(not_applied(cleanup, &reason)),
     }

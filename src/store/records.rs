@@ -88,7 +88,6 @@ pub struct CleanStep {
     /// The concern the step belongs to, when it has one.
     pub purpose: Option<String>,
     pub runs: Vec<i64>,
-    pub commit_hash: Option<String>,
     pub detail: String,
 }
 
@@ -100,7 +99,6 @@ pub struct NewCleanStep<'a> {
     pub status: &'a str,
     pub purpose: Option<&'a str>,
     pub runs: &'a [i64],
-    pub commit_hash: Option<&'a str>,
     pub detail: &'a str,
 }
 
@@ -111,7 +109,6 @@ pub struct JobRecord {
     pub dir: String,
     pub status: String,
     pub confirmed_hash: Option<String>,
-    pub confirmed_at: Option<String>,
     pub said: Option<String>,
     pub base: Option<String>,
     pub merged_tree: Option<String>,

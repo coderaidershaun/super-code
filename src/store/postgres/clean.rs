@@ -17,7 +17,6 @@ fn step_of(row: &Row) -> Result<CleanStep, postgres::Error> {
         status: row.try_get("status")?,
         purpose: row.try_get("purpose")?,
         runs: serde_json::from_value(runs).unwrap_or_default(),
-        commit_hash: row.try_get("commit_hash")?,
         detail: row.try_get("detail")?,
     })
 }
@@ -30,12 +29,12 @@ impl Postgres {
     pub fn set_clean_step(&self, step: &NewCleanStep<'_>) -> Result<(), Error> {
         let runs = Value::from(step.runs.to_vec());
         let sql = "INSERT INTO clean_step \
-                   (project, job, step, position, status, purpose, runs, commit_hash, detail) \
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                   (project, job, step, position, status, purpose, runs, detail) \
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
                    ON CONFLICT (project, job, step) DO UPDATE SET position = EXCLUDED.position, \
                    status = EXCLUDED.status, purpose = EXCLUDED.purpose, runs = EXCLUDED.runs, \
-                   commit_hash = EXCLUDED.commit_hash, detail = EXCLUDED.detail, at = now()";
-        let values: [Param<'_>; 9] = [
+                   detail = EXCLUDED.detail, at = now()";
+        let values: [Param<'_>; 8] = [
             self.project(),
             &step.job,
             &step.step,
@@ -43,7 +42,6 @@ impl Postgres {
             &step.status,
             &step.purpose,
             &runs,
-            &step.commit_hash,
             &step.detail,
         ];
         self.execute(sql, &values).map(|_| ())
@@ -54,7 +52,7 @@ impl Postgres {
     /// # Errors
     /// The errors of the store.
     pub fn clean_steps(&self, job: &str) -> Result<Vec<CleanStep>, Error> {
-        let sql = "SELECT step, position, status, purpose, runs, commit_hash, detail \
+        let sql = "SELECT step, position, status, purpose, runs, detail \
                    FROM clean_step WHERE project = $1 AND job = $2 ORDER BY position";
         self.rows(sql, &[self.project(), &job], step_of)
     }
