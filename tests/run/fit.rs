@@ -104,7 +104,7 @@ fn a_prompt_with_a_major_finding_is_improved_and_both_texts_are_recorded() {
 
     let checked = record(&fake, "1");
     assert_eq!(checked["purpose"], "system-1");
-    assert_eq!(checked["label"], "prompt check");
+    assert_eq!(checked["label"], "does the prompt need rewriting?");
     let improved = record(&fake, "2");
     assert_eq!(improved["purpose"], "prompt-improve");
     assert!(improved["prompt"].as_str().expect("prompt").contains(VAGUE));

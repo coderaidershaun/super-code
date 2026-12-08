@@ -95,6 +95,8 @@ pub fn run(cwd: &Path, options: PromptOptions) -> Result<(), Error> {
         store: &store,
         config,
         job: None,
+        step: super::decision::step::FIT_PROMPT,
+        subject: "the prompt",
     };
     let fitted = fit::improve(&calls, &receiver, prompt.trim_end());
     let mut stderr = std::io::stderr();

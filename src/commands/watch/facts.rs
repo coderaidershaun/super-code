@@ -5,7 +5,7 @@ use super::data::{PacketData, WatchData};
 use super::nav::Node;
 use super::view::{
     Spent, counted, dash, duration_text, hit_text, model_of, short_count, short_model, spend_text,
-    started_text,
+    started_text, step_sentence,
 };
 use crate::store::RunRecord;
 
@@ -167,6 +167,27 @@ impl WatchData {
                 ),
             ),
         ];
+        if let Some(sentence) = step_sentence(run) {
+            facts.push(("for", sentence));
+            let answer = run
+                .final_message
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty());
+            facts.push((
+                "answer",
+                answer.map_or_else(
+                    || "none yet".to_owned(),
+                    |text| text.split_whitespace().collect::<Vec<_>>().join(" "),
+                ),
+            ));
+        } else if run.step.is_none() && run.purpose == "system-1" {
+            facts.push((
+                "for",
+                "A question asked without saying what it is for: no step was recorded with it."
+                    .to_owned(),
+            ));
+        }
         if let Some(decided) = self
             .packet_of_run(run.run)
             .and_then(|packet| packet.decided.as_ref())

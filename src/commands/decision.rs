@@ -20,6 +20,46 @@ use crate::store::Store;
 use crate::vendors::AnswerSchema;
 use crate::vendors::event::Status;
 
+/// The steps of the workflow at which super-code asks a decision of its own,
+/// recorded with each run so that a view can say what the decision is for.
+pub mod step {
+    /// Does the person's request need rewriting for the lead's model, and the rewrite.
+    pub const FIT_REQUEST: &str = "fit-request";
+    /// Does an orchestrator's job need rewriting for its model, and the rewrite.
+    pub const FIT_JOB: &str = "fit-job";
+    /// The same for a prompt given to `super-code prompt` or `run --fit-prompt improve`.
+    pub const FIT_PROMPT: &str = "fit-prompt";
+    /// How many orchestrators the brief needs.
+    pub const COUNT_ORCHESTRATORS: &str = "count-orchestrators";
+    /// Which pattern an orchestrator's job gets.
+    pub const CHOOSE_PATTERN: &str = "choose-pattern";
+    /// An agent's own question, through `super-code decision`.
+    pub const ASK: &str = "ask";
+}
+
+/// `text` cut to at most `limit` characters, with `…` as its last when cut.
+pub(in crate::commands) fn cut_label(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(limit.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// The label of an attempt: a retry keeps the label's words, cut so that
+/// `, retry <n>` still fits a label.
+fn attempt_label(label: Option<&str>, attempt: u32) -> Option<String> {
+    match (attempt, label) {
+        (0, label) => label.map(str::to_owned),
+        (_, Some(label)) => {
+            let suffix = format!(", retry {attempt}");
+            let room = super::run::LABEL_LIMIT - suffix.chars().count();
+            Some(format!("{}{suffix}", cut_label(label, room)))
+        }
+        (_, None) => Some(format!("retry {attempt}")),
+    }
+}
+
 /// Put after the fault when an answer is sent back; the session has the schema.
 const RETRY_RULE: &str = "Answer again with one JSON value that fits it, and nothing else.";
 
@@ -43,6 +83,9 @@ times. Each attempt is recorded as a run of purpose system-1.
 The agent gets no tools where the vendor can turn them off, and it works in an empty
 temporary directory, not in the current one.
 
+Pass --label with a few words that say what the question is for, such as `did the checks
+pass?`, so that `super-code watch` shows it; a retry keeps the label and adds `, retry <n>`.
+
 Exit status: 0 with the answer on stdout; 1 with nothing on stdout and one line on stderr.")]
 pub struct DecisionOptions {
     /// The text to decide about; without it the text is read from stdin
@@ -60,6 +103,10 @@ pub struct DecisionOptions {
     /// The config to read the purpose system-1 from [default: default]
     #[arg(long, value_name = "NAME")]
     config: Option<String>,
+
+    /// A few words that say what the question is for, shown by `super-code watch` (at most 40 characters)
+    #[arg(long, value_parser = super::run::short_label)]
+    label: Option<String>,
 
     /// How many times an answer that does not fit is sent back
     #[arg(long, value_name = "COUNT", default_value_t = 2)]
@@ -89,7 +136,8 @@ pub fn run(cwd: &Path, options: DecisionOptions) -> Result<(), Error> {
         &store,
         &Ask {
             purpose: PURPOSE,
-            label: None,
+            label: options.label.as_deref(),
+            step: Some(step::ASK),
             config: options.config.as_deref().unwrap_or(DEFAULT_NAME),
             text: &text,
             schema: &schema,
@@ -106,6 +154,8 @@ pub(in crate::commands) struct Ask<'a> {
     pub(in crate::commands) purpose: &'a str,
     /// A few words that tell this decision from others of its purpose.
     pub(in crate::commands) label: Option<&'a str>,
+    /// The step of the workflow the decision belongs to, from [`step`].
+    pub(in crate::commands) step: Option<&'a str>,
     pub(in crate::commands) config: &'a str,
     pub(in crate::commands) text: &'a str,
     pub(in crate::commands) schema: &'a Value,
@@ -164,12 +214,9 @@ pub(in crate::commands) fn decide(
     });
     let mut previous: Option<Finished> = None;
     for attempt in 0..=ask.retries {
-        let label = match (attempt, ask.label) {
-            (0, label) => label.map(str::to_owned),
-            (_, Some(label)) => Some(format!("{label}, retry {attempt}")),
-            (_, None) => Some(format!("retry {attempt}")),
-        };
+        let label = attempt_label(ask.label, attempt);
         let plan = Plan {
+            step: ask.step.map(str::to_owned),
             purpose: resolved.purpose.clone(),
             label,
             config: resolved.config.clone(),

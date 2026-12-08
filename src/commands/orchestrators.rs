@@ -92,7 +92,8 @@ pub fn run(cwd: &Path, options: &OrchestratorsOptions) -> Result<(), Error> {
         &store,
         &Ask {
             purpose: PURPOSE,
-            label: Some("orchestrators"),
+            label: Some("how many orchestrators?"),
+            step: Some(super::decision::step::COUNT_ORCHESTRATORS),
             config: options.config.as_deref().unwrap_or(DEFAULT_NAME),
             text: &text,
             schema: &schema(),

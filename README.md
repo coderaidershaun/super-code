@@ -148,7 +148,19 @@ Sometimes an agent needs a small decision, not a piece of work: which of three o
 
 - The config's `system-1` purpose says which model answers. It should be a small, fast one.
 - It works on any vendor, because `super-code` checks the answer against the schema itself and asks again if it does not fit.
-- Each decision is recorded like any other run.
+- Each decision is recorded like any other run. Pass `--label` with a few words that say what the question is for (at most 40 characters), so that `super-code watch` can show it; a decision without one shows as an agent's own question with no purpose given.
+- `super-code` asks its own decisions at fixed steps, and each says which step it is, in `super-code watch` and `super-code runs`:
+
+  | Step | Label | Row word |
+  |---|---|---|
+  | `/super-code`, before the lead reads the request | `does the request need rewriting?`, then `rewrite the request for <model>` | `fit request` |
+  | `orchestrators`, after the brief | `how many orchestrators?` | `sizing` |
+  | `packets ready`, for each packet | `which pattern for o1 <its label>?` | `choosing` |
+  | `packets ready`, for each orchestrator's job | `does o1 <its label> need rewriting?`, then `rewrite o1 <its label> for <model>` | `fit job` |
+  | `super-code prompt`, `run --fit-prompt improve` | `does the prompt need rewriting?`, then `rewrite the prompt for <model>` | `fit prompt` |
+  | an agent's `super-code decision` | its `--label` | `question` |
+
+  A label is cut with `…` to fit 40 characters; a retry keeps its words and adds `, retry 1`. Opened in `watch`, a decision has a `for` fact, a sentence on what it decides and what its answer is used for, and an `answer` fact with the answer once recorded.
 
 ### 5. Prompts are fitted to the model that receives them
 
@@ -286,7 +298,7 @@ super-code orchestrators --brief-file FILE   # one label per orchestrator
 super-code run --purpose <purpose> [--config NAME] [--label "<few words>"] [--cwd DIR] "<prompt>"
 super-code run ... --prompt-file FILE        # or pipe the prompt on stdin
 super-code run --resume <RUN> "<prompt>"     # continue the vendor session of a recorded run
-super-code decision --prompt "<text>" --format '<JSON Schema>' [--config NAME]
+super-code decision --prompt "<text>" --format '<JSON Schema>' [--label WORDS] [--config NAME]
 super-code watch [--once]                    # a live tree of jobs and agents; --once: one line per run in progress
 super-code runs [--vendor V] [--status S] [--limit N]
 super-code show [RUN] [--json | --events | --raw]
@@ -308,7 +320,7 @@ super-code tree new [--label L] | merge <PATH>              # the orchestrator: 
 
 **Init.** Run `super-code init` once in a project, from its root. It writes the default config, the prompt notes and the orchestration table into `.super-code/`, writes the `/super-code` command for each vendor, and checks every config, skill names included. A file that is there is left as it is, so it is safe to run again. It is the same as `config init`, `install` and `config check`, in that order. The models in the default config are examples: edit `.super-code/config-default.yaml` before the first job. After the lines for machines, `init` ends with a plain statement: the full path of the default config, whether this run created it, and that you should check its models. A folder that is not in a git repository gets a note, since a job needs one.
 
-**Watch.** Run `super-code watch` from the root of the project that runs the job: the store of runs is `.super-code/` in the folder where `super-code` was started, and the footer of the view names it. On a terminal the view is live and is read again every two seconds. The home screen lists every job, and every run that hangs under no job, newest first, with a `●` while it or a run below it is at work; an empty store says so and why. Enter opens a row: its facts on top, and every run below it as a tree. A run hangs under the run whose agent started it, else under its job: the orchestrators of `packets start`, the lenses of the clean-up and the `system-1` decisions of `start`, `orchestrators` and `packets ready` hang under their job, and the workers an orchestrator starts hang under it. The session you talk to is not a run, so a job is the top of its tree. A row shows what the run is (orchestrator, worker, helper, decision, lens, audit or agent), its label else its purpose (an orchestrator's followed by the word pattern and its pattern and additions, such as `pattern fan-out+critic`; on a narrow terminal the kind shortens to `orch` and the label gives way first), its state, model, time, tokens, spend, cache hit and how many of its skills it opened; the facts list an orchestrator's pattern with the reasons the decision gave, and its roles with their models, the skills it was given and each skill file it opened, and add up the tokens of every run below. Claude Code and Antigravity report the tokens of each model call, so their tokens show as the run goes, marked `≈` until the vendor's own total replaces them at the end; Claude tells a call's output only at the end, so `out` stays low until then. Codex and Cursor report tokens only at the end, and Copilot not at all. An open halt takes the line under the top bar. `?` lists the keys and `q` quits. Elsewhere, or with `--once`, it prints one plain `key=value` line for each run in progress, for agents and scripts (an orchestrator's has `pattern=` and `adds=`): an open halt first as a `HALT` line, and a stopped request keeps a line with what was blocked and why.
+**Watch.** Run `super-code watch` from the root of the project that runs the job: the store of runs is `.super-code/` in the folder where `super-code` was started, and the footer of the view names it. On a terminal the view is live and is read again every two seconds. The home screen lists every job, and every run that hangs under no job, newest first, with a `●` while it or a run below it is at work; an empty store says so and why. Enter opens a row: its facts on top, and every run below it as a tree. A run hangs under the run whose agent started it, else under its job: the orchestrators of `packets start`, the lenses of the clean-up and the `system-1` decisions of `start`, `orchestrators` and `packets ready` hang under their job, and the workers an orchestrator starts hang under it. The session you talk to is not a run, so a job is the top of its tree. A row shows what the run is (orchestrator, worker, helper, decision, lens, audit or agent; a decision of super-code's own shows its step instead, such as `sizing` or `choosing`, see section 4), its label else its purpose (an orchestrator's followed by the word pattern and its pattern and additions, such as `pattern fan-out+critic`; on a narrow terminal the kind shortens to `orch` and the label gives way first), its state, model, time, tokens, spend, cache hit and how many of its skills it opened; the facts list an orchestrator's pattern with the reasons the decision gave, and its roles with their models, the skills it was given and each skill file it opened, and add up the tokens of every run below. Claude Code and Antigravity report the tokens of each model call, so their tokens show as the run goes, marked `≈` until the vendor's own total replaces them at the end; Claude tells a call's output only at the end, so `out` stays low until then. Codex and Cursor report tokens only at the end, and Copilot not at all. An open halt takes the line under the top bar. `?` lists the keys and `q` quits. Elsewhere, or with `--once`, it prints one plain `key=value` line for each run in progress, for agents and scripts (an orchestrator's has `pattern=` and `adds=`): an open halt first as a `HALT` line, and a stopped request keeps a line with what was blocked and why.
 
 **Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default, and `none` for the purpose `freehand`. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run; `--raw` adds the vendor's own lines to the stream. `--allow-inexact` runs a model and effort that would be refused, and records why.
 
@@ -337,7 +349,7 @@ super-code tree new [--label L] | merge <PATH>              # the orchestrator: 
 **Decision.** The text comes from `--prompt` or stdin, the schema from `--format` or `--format-file FILE`.
 
 ```
-$ super-code decision --prompt 'The run printed "73 passed; 0 failed". Did the checks pass?' \
+$ super-code decision --label 'did the checks pass?' --prompt 'The run printed "73 passed; 0 failed". Did the checks pass?' \
     --format '{"type":"object","properties":{"verdict":{"enum":["pass","fail"]},"reason":{"type":"string"}},"required":["verdict","reason"],"additionalProperties":false}'
 {"verdict":"pass","reason":"73 tests passed and none failed."}
 ```

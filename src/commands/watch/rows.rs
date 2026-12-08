@@ -152,7 +152,7 @@ fn name_cell(text: &RowText, guide: String, width: u16, is_selected: bool) -> Li
         usize::from(width)
             .saturating_sub(text_width(mark) + 1 + text_width(&guide) + kind.len() + 1)
     };
-    let mut kind = text.kind.name();
+    let mut kind = text.word.unwrap_or_else(|| text.kind.name());
     // A narrow name column keeps the pattern whole by shortening the kind.
     if let Some(pattern) = &text.pattern {
         let wants = text_width(PATTERN_WORD)

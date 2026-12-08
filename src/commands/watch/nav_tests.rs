@@ -48,6 +48,7 @@ fn run(id: i64, purpose: &str, parent: Option<i64>, job: Option<&str>) -> RunRec
         job: job.map(str::to_owned),
         packet: None,
         skills_read: Vec::new(),
+        step: None,
     }
 }
 
@@ -388,4 +389,46 @@ fn an_orchestrator_shows_its_pattern_in_its_row_and_its_reasons_when_opened() {
         job_text.contains("o1 Billing  running  pattern fan-out+critic  musts 0/2"),
         "{job_text}"
     );
+}
+
+#[test]
+fn a_decision_says_which_step_it_is_and_what_its_answer_was_for() {
+    let mut pattern = run(2, "system-1", None, Some("1"));
+    pattern.label = Some("which pattern for o1 Billing?".to_owned());
+    pattern.step = Some("choose-pattern".to_owned());
+    pattern.final_message = Some("{\"hard\": false}".to_owned());
+    let old = run(8, "system-1", None, Some("1"));
+    let data = WatchData::new(
+        vec![old, pattern],
+        vec![job("1")],
+        Vec::new(),
+        String::new(),
+    );
+    let in_job = Nav {
+        at: vec![Node::Job("1".into())],
+        selected: vec![Node::Job("1".into()), Node::Run(2)],
+        is_help_shown: false,
+    };
+
+    let text = screen(&data, &in_job, 140, 30).join("\n");
+    assert!(
+        text.contains("choosing which pattern for o1 Billing?"),
+        "{text}"
+    );
+    assert!(
+        text.contains("decision system-1 8"),
+        "an older run keeps its kind: {text}"
+    );
+
+    let opened = Nav {
+        at: vec![Node::Job("1".into()), Node::Run(2)],
+        selected: vec![Node::Job("1".into()), Node::Run(2)],
+        is_help_shown: false,
+    };
+    let text = screen(&data, &opened, 200, 30).join("\n");
+    assert!(
+        text.contains("for            Choosing the pattern, at packets ready"),
+        "{text}"
+    );
+    assert!(text.contains("answer         {\"hard\": false}"), "{text}");
 }

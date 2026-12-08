@@ -278,3 +278,34 @@ fn a_vendor_run_that_fails_is_not_asked_again() {
     assert_eq!(stderr.lines().count(), 1);
     assert_eq!(fake.calls(), 1);
 }
+
+#[test]
+fn a_labelled_question_keeps_its_words_on_a_retry_and_is_recorded_as_an_agents_own() {
+    let fake = deciding("agy", "agy", "gemini-4-hydrogen");
+    fake.set("stdout-1", &agy_stream(BAD));
+    fake.set("stdout-2", &agy_stream(GOOD));
+    let label = "is seventeen a prime number, by trial?";
+
+    fake.stdout_of(&[
+        "decision",
+        "--label",
+        label,
+        "--prompt",
+        "Is 17 prime?",
+        "--format",
+        SCHEMA,
+    ]);
+
+    let runs = fake.stdout_of(&["runs"]);
+    assert!(
+        runs.contains("label=\"is seventeen a prime number, b…, retry 1\" run=2"),
+        "{runs}"
+    );
+    assert!(runs.contains(&format!("label=\"{label}\" run=1")), "{runs}");
+    assert!(fake.stdout_of(&["show", "1"]).contains(" step=ask"));
+    let long = fake
+        .super_code(&["decision", "--label", &"x".repeat(41), "--format", SCHEMA])
+        .assert()
+        .code(2);
+    assert!(stderr_of(long.get_output()).contains("a label has at most 40 characters"));
+}

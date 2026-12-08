@@ -19,6 +19,8 @@ pub struct RowText {
     pub name: String,
     /// An orchestrator's pattern and additions, `fan-out+critic`, shown after its name.
     pub pattern: Option<String>,
+    /// The word in front of the name in place of the kind's: a decision's step.
+    pub word: Option<&'static str>,
     pub state: String,
     /// The row, or a run below it, is at work.
     pub is_live: bool,
@@ -182,6 +184,47 @@ pub fn skills_opened(run: &RunRecord) -> usize {
         .count()
 }
 
+/// The word for the step of the workflow a decision belongs to, in place of
+/// `decision`; `None` for a run that is no decision of a known step.
+pub fn step_word(run: &RunRecord) -> Option<&'static str> {
+    use crate::commands::decision::step;
+    match run.step.as_deref()? {
+        step::FIT_REQUEST => Some("fit request"),
+        step::FIT_JOB => Some("fit job"),
+        step::FIT_PROMPT => Some("fit prompt"),
+        step::COUNT_ORCHESTRATORS => Some("sizing"),
+        step::CHOOSE_PATTERN => Some("choosing"),
+        step::ASK => Some("question"),
+        _ => None,
+    }
+}
+
+/// What a decision is for and what its answer was used for, in a sentence.
+pub fn step_sentence(run: &RunRecord) -> Option<String> {
+    use crate::commands::decision::step;
+    let rewrite = run.purpose == "prompt-improve";
+    let fit = |what: &str, used: &str| match rewrite {
+        true => format!("Rewrites {what} for the model that receives it; {used} gets the rewrite."),
+        false => format!(
+            "Checks whether {what} needs rewriting for the model that receives it; on yes, a \
+             rewrite follows, else {used} gets it unchanged."
+        ),
+    };
+    let sentence = match run.step.as_deref()? {
+        step::FIT_REQUEST => format!("Fitting the request, at /super-code. {}", fit("your request", "the lead")),
+        step::FIT_JOB => format!(
+            "Fitting an orchestrator's job, at packets ready. {}",
+            fit("its job.md", "the orchestrator, as fitted.md,")
+        ),
+        step::FIT_PROMPT => format!("Fitting a prompt given to super-code. {}", fit("the prompt", "its agent")),
+        step::COUNT_ORCHESTRATORS => "Sizing the work, after the brief: reads the brief and names one orchestrator per feature; packets new makes a packet for each.".to_owned(),
+        step::CHOOSE_PATTERN => "Choosing the pattern, at packets ready: answers yes/no questions about one orchestrator's job; the table turns them into its pattern and models, shown on the screen.".to_owned(),
+        step::ASK => "An agent's own question, through super-code decision; super-code only held the answer to its schema.".to_owned(),
+        _ => return None,
+    };
+    Some(sentence)
+}
+
 /// `run 12  code-writing  skills 1/2 opened`.
 fn run_detail(run: &RunRecord) -> String {
     let mut detail = format!("run {}  {}", run.run, run.purpose);
@@ -241,6 +284,7 @@ impl WatchData {
                     kind: Kind::Job,
                     name: job.id.clone(),
                     pattern: None,
+                    word: None,
                     state: job.status.clone().unwrap_or_else(dash),
                     is_live: self.is_live(node),
                     model: dash(),
@@ -256,6 +300,7 @@ impl WatchData {
                 let spent = WatchData::own_spent(run);
                 Some(RowText {
                     kind: self.kind(node),
+                    word: step_word(run),
                     name: run.label.clone().unwrap_or_else(|| run.purpose.clone()),
                     pattern: self
                         .packet_of_run(*id)

@@ -15,6 +15,8 @@ use crate::vendors::{Effort, Vendor, VendorName};
 
 /// What one run is to do.
 pub(in crate::commands) struct Plan {
+    /// The step of the workflow a decision belongs to.
+    pub(in crate::commands) step: Option<String>,
     pub(in crate::commands) purpose: String,
     pub(in crate::commands) label: Option<String>,
     pub(in crate::commands) config: String,
@@ -93,6 +95,7 @@ fn from_config(cwd: &Path, options: &RunOptions) -> Result<Plan, Error> {
     };
     let (chosen, overridden) = with_overrides(given, options);
     Ok(Plan {
+        step: None,
         purpose: resolved.purpose,
         label: options.label.clone(),
         config: resolved.config,
@@ -143,6 +146,7 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
     };
     let (chosen, overridden) = with_overrides(given, options);
     Ok(Plan {
+        step: None,
         purpose: recorded.purpose,
         label: options.label.clone().or(recorded.label),
         config: recorded.config,
