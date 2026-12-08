@@ -68,3 +68,16 @@ CREATE TABLE IF NOT EXISTS raw_line (
     line   TEXT    NOT NULL,
     PRIMARY KEY (run_id, seq)
 ) WITHOUT ROWID;
+
+-- A fault of the workflow itself. While one is open (cleared_at IS NULL),
+-- every command that starts work refuses, and every running run is stopped.
+-- Only a person at a terminal clears it.
+CREATE TABLE IF NOT EXISTS halt (
+    id            INTEGER NOT NULL PRIMARY KEY,
+    code          TEXT    NOT NULL,
+    message       TEXT    NOT NULL,
+    -- The run whose agent or command raised it, when one did.
+    raised_by_run INTEGER,
+    raised_at     TEXT    NOT NULL,
+    cleared_at    TEXT
+);

@@ -90,6 +90,15 @@ Once the brief is confirmed, the `system-1` model reads it and says how many orc
 
 For now, the orchestrator shows you the list and waits.
 
+### 8. Fail fast and fail loud
+
+A fault of the work and a fault of the workflow are treated differently. A failed test is a fault of the work: the agent fixes it or reports it. A skill that does not exist, or a step that cannot run, is a fault of the workflow: no agent should work on after it.
+
+- On a fault of the workflow, `super-code` raises a **halt**. It prints one fixed line on stderr, `super-code HALT: <code>: <message>`, and exits with status 3.
+- The halt is recorded in the store. While it is open, every command that starts work refuses with the same line, and every running run is stopped within about a second.
+- An agent can raise a halt itself with `super-code halt raise`.
+- Only a person clears it, at a terminal, by typing the halt's code back: `super-code halt clear`. An agent's shell has no terminal, so an agent cannot clear it.
+
 ### Skills
 
 A skill is a folder of Markdown rules, such as `code-tdd`. Skills come from [super-skills](https://github.com/coderaidershaun/super-skills). A config lists the skills for each purpose by name. When a run starts, `super-code` fetches those skills and tells the agent where to read them. This works the same way for every vendor.
@@ -98,7 +107,7 @@ A skill is a folder of Markdown rules, such as `code-tdd`. Skills come from [sup
 
 1. The caller passes a purpose and a prompt, and may name a config.
 2. `super-code` reads the config and finds the vendor, model, effort level and skills for that purpose.
-3. It checks them. A vendor it does not know, an effort the vendor cannot run, or a skill that does not exist stops the run before anything starts.
+3. It checks them. A vendor it does not know or an effort the vendor cannot run stops the run before anything starts. A skill that does not exist raises a halt (rule 8).
 4. It fetches the skills and adds a short note to the top of the prompt that says where they are.
 5. It starts the vendor's CLI and streams the events.
 6. It saves the run and its events to the store as they arrive.
@@ -125,6 +134,7 @@ super-code follow [RUN]                      # one run's events, live until it e
 super-code config init | list | check
 super-code config show --purpose <purpose> [--config NAME]   # the vendor command, not run
 super-code vendors [VENDOR]                  # installed, version, models, efforts
+super-code halt show [--all] | raise <CODE> "<message>" | clear [CODE]
 ```
 
 **Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default, and `none` for the purpose `freehand`. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run; `--raw` adds the vendor's own lines to the stream. `--allow-inexact` runs a model and effort that would be refused, and records why.
@@ -197,7 +207,7 @@ ask-copilot: { vendor: copilot, model: claude-haiku-5.5,  effort: low }
 
 `usage` holds `input_tokens` (cached tokens left out), `output_tokens`, `cache_read_tokens`, `cache_write_tokens` and `reasoning_tokens` (part of `output_tokens`); `null` means the vendor did not say.
 
-**Exit status:** 0 when the run completed or the decision was given; 1 when it failed, was killed or was refused; 2 for a wrong command line. Errors and warnings are on stderr, one line each.
+**Exit status:** 0 when the run completed or the decision was given; 1 when it failed, was killed or was refused; 2 for a wrong command line; 3 for a halt. Errors and warnings are on stderr, one line each.
 
 **The store** is `.super-code/runs.db`; the folder's own `.gitignore` keeps everything but the configs out of Git. `--store DIR` or `SUPER_CODE_STORE` moves the store.
 

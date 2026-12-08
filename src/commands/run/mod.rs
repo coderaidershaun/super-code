@@ -16,7 +16,8 @@ use super::store_options::StoreOptions;
 use crate::config::is_purpose_name;
 use crate::config::prompt::Receiver;
 use crate::error::Error;
-use crate::skills;
+use crate::halt;
+use crate::skills::{self, SkillsError};
 use crate::store::{NewRun, Store};
 use crate::vendors::event::{Event, Status};
 use crate::vendors::probe::find_on_path;
@@ -144,6 +145,8 @@ fn purpose_name(text: &str) -> Result<String, String> {
 pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
     let prompt = prompt::read_prompt(options.prompt.as_deref(), options.prompt_file.as_deref())?;
     let store = options.store.open(cwd)?;
+    // The fitting below never fails, so a halt must be met here, not in it.
+    crate::halt::refuse_if_open(&store)?;
     let plan = plan::plan(cwd, &options, &store)?;
     let fit_mode = options
         .fit_prompt
@@ -241,6 +244,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         prompt,
         ..
     } = execution;
+    halt::refuse_if_open(store)?;
     let request = Request {
         model: Some(&plan.model),
         effort: Some(plan.effort),
@@ -271,7 +275,9 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
     // A resumed session has read its skills; only a new one is handed them.
     let ingested = match plan.session {
         Some(_) => None,
-        None => skills::ingest(&plan.cwd, &plan.skills)?,
+        None => {
+            skills::ingest(&plan.cwd, &plan.skills).map_err(|error| skills_halt(store, &error))?
+        }
     };
     let prompt = match &ingested {
         Some(ingested) => ingested.preface() + &prompt,
@@ -344,5 +350,22 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         env_remove: invocation.env_remove,
         timeout_seconds: execution.timeout_seconds,
     };
-    pump::run_to_end(&launch, plan.vendor.normaliser(), &recorder)
+    let finished = pump::run_to_end(&launch, plan.vendor.normaliser(), &recorder)?;
+    match finished.halted {
+        Some(halt) => Err(Error::Halted {
+            code: halt.code,
+            message: halt.message,
+        }),
+        None => Ok(finished),
+    }
+}
+
+/// A skill that cannot be had is a fault of the workflow, not of the work: the
+/// config names something the library does not give.
+fn skills_halt(store: &Store, error: &SkillsError) -> Error {
+    let code = match error {
+        SkillsError::UnknownSkill { .. } | SkillsError::NotInstalled { .. } => halt::SKILL_MISSING,
+        _ => halt::SKILLS_FAILED,
+    };
+    halt::raise(store, code, &error.to_string())
 }

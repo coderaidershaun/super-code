@@ -8,6 +8,9 @@ use crate::config::ConfigError;
 use crate::skills::SkillsError;
 use crate::vendors::Refusal;
 
+/// The exit status of a command that raised or met a halt.
+pub const HALT_EXIT: u8 = 3;
+
 /// Failure of a command or of a helper that commands share, such as printing
 /// to stdout.
 ///
@@ -16,6 +19,11 @@ use crate::vendors::Refusal;
 /// its own, and leaves the underlying error to `#[source]`.
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
+    /// A fault of the workflow: `main` prints it as `super-code HALT: <code>:
+    /// <message>` and exits with [`HALT_EXIT`].
+    #[error("{code}: {message}")]
+    Halted { code: String, message: String },
+
     #[error("io error at {}", path.display())]
     Io {
         path: PathBuf,
@@ -48,6 +56,9 @@ pub enum Error {
 
     #[error("{} was made by another version of super-code; move or delete it", path.display())]
     StoreOutdated { path: PathBuf },
+
+    #[error("the halt was not cleared: {reason}")]
+    HaltClear { reason: String },
 
     #[error(transparent)]
     Refused(#[from] Refusal),

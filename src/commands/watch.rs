@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::fields::optional_field;
+use super::halt::halt_line;
 use super::runs::identity_fields;
 use super::stdout::print_to_stdout;
 use super::store_options::StoreOptions;
@@ -62,7 +63,14 @@ fn view(store: &Store, watched: &mut BTreeSet<i64>) -> Result<String, Error> {
     runs.retain(|run| run.status == "running" || watched.contains(&run.run));
     runs.reverse();
     watched.extend(runs.iter().map(|run| run.run));
-    Ok(runs.iter().map(|run| watch_line(run) + "\n").collect())
+    // An open halt is the first thing a person must see: no work goes on.
+    let halts = store.halts(false)?;
+    let halts = halts
+        .iter()
+        .map(|halt| format!("HALT {}\n", halt_line(halt)));
+    Ok(halts
+        .chain(runs.iter().map(|run| watch_line(run) + "\n"))
+        .collect())
 }
 
 fn watch_line(run: &RunRecord) -> String {

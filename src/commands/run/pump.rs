@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::child::{Next, VendorProcess};
 use super::recorder::Recorder;
 use crate::error::Error;
+use crate::store::OpenHalt;
 use crate::vendors::event::{Event, Normaliser, Outcome, Status, Stream};
 
 pub(super) struct Launch<'a> {
@@ -27,6 +28,7 @@ pub(super) struct Launch<'a> {
 enum Stopped {
     Interrupted,
     TimedOut(u64),
+    Halted(OpenHalt),
 }
 
 /// What the loop gathers while the vendor writes.
@@ -42,6 +44,8 @@ struct Progress {
 
 const STDERR_TAIL_LINES: usize = 5;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// How often a live run looks for an open halt in the store.
+const HALT_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Starts the vendor, records its stream to the end, and closes the run.
 ///
@@ -104,9 +108,14 @@ pub(super) fn run_to_end(
         source,
     })?;
 
+    let halted = match &stopped {
+        Some(Stopped::Halted(halt)) => Some(halt.clone()),
+        _ => None,
+    };
     let status = finish(launch.binary, stopped, exit, &mut progress, recorder)?;
     close(recorder, &progress, status, exit.code(), started)?;
     Ok(Finished {
+        halted,
         run: recorder.run,
         status,
         session_id: progress.outcome.session_id,
@@ -123,6 +132,8 @@ pub(in crate::commands) struct Finished {
     pub(in crate::commands) final_message: Option<String>,
     /// The message of the last error event, when there was one.
     pub(in crate::commands) last_error: Option<String>,
+    /// The halt that stopped the run, when one did.
+    pub(in crate::commands) halted: Option<OpenHalt>,
 }
 
 /// The flag that an interrupt or terminate signal sets. A process may install
@@ -148,9 +159,16 @@ fn pump(
     interrupted: &AtomicBool,
     deadline: Option<(u64, Instant)>,
 ) -> Result<Option<Stopped>, Error> {
+    let mut halt_checked = Instant::now();
     loop {
         if interrupted.load(Ordering::SeqCst) {
             return Ok(Some(Stopped::Interrupted));
+        }
+        if halt_checked.elapsed() >= HALT_INTERVAL {
+            halt_checked = Instant::now();
+            if let Some(halt) = recorder.store.open_halt()? {
+                return Ok(Some(Stopped::Halted(halt)));
+            }
         }
         if let Some((seconds, at)) = deadline
             && Instant::now() >= at
@@ -230,6 +248,13 @@ fn finish(
         Some(Stopped::Interrupted) => (
             Status::Killed,
             Some("super-code was interrupted and stopped the vendor".to_owned()),
+        ),
+        Some(Stopped::Halted(halt)) => (
+            Status::Killed,
+            Some(format!(
+                "stopped by the halt {}: {}",
+                halt.code, halt.message
+            )),
         ),
         Some(Stopped::TimedOut(seconds)) => (
             Status::Killed,

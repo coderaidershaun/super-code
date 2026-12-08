@@ -1,6 +1,7 @@
 //! Provides the SQLite record of every run, to support watching and resuming
 //! sub-agents so that a run leaves its row and events even when it is killed.
 
+mod halt;
 mod read;
 
 use std::path::{Path, PathBuf};
@@ -13,13 +14,19 @@ use crate::config::ensure_folder;
 use crate::error::Error;
 use crate::vendors::event::{Outcome, Status, Stream};
 
+pub use halt::OpenHalt;
 pub use read::{RawLine, RunRecord};
 
 const SCHEMA: &str = include_str!("schema.sql");
 
 const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
+/// The oldest store that can still be brought up to date.
+const OLDEST_UPGRADABLE: i64 = 2;
+/// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
+/// add: the new columns of old tables. New tables come from `schema.sql` itself.
+const UPGRADES: &[(i64, &str)] = &[];
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 /// What is known about a run when it starts.
@@ -135,13 +142,23 @@ impl Store {
             });
         match state.map_err(|source| self.failure(source))? {
             (SCHEMA_VERSION, _) => Ok(()),
-            (_, true) => Err(Error::StoreOutdated {
-                path: self.path.clone(),
-            }),
-            (_, false) => connection
-                .execute_batch(SCHEMA)
-                .and_then(|()| connection.pragma_update(None, "user_version", SCHEMA_VERSION))
-                .map_err(|source| self.failure(source)),
+            (version, true) if !(OLDEST_UPGRADABLE..SCHEMA_VERSION).contains(&version) => {
+                Err(Error::StoreOutdated {
+                    path: self.path.clone(),
+                })
+            }
+            (version, has_runs) => {
+                // A store with runs keeps them: its old tables gain their new
+                // columns, then every table it lacks is made.
+                let upgrades = UPGRADES
+                    .iter()
+                    .filter(|(from, _)| has_runs && *from >= version)
+                    .try_for_each(|(_, sql)| connection.execute_batch(sql));
+                upgrades
+                    .and_then(|()| connection.execute_batch(SCHEMA))
+                    .and_then(|()| connection.pragma_update(None, "user_version", SCHEMA_VERSION))
+                    .map_err(|source| self.failure(source))
+            }
         }
     }
 
@@ -279,5 +296,38 @@ impl Store {
             ],
         );
         finished.map(|_| ()).map_err(|source| self.failure(source))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::{SCHEMA, SCHEMA_VERSION, Store};
+
+    #[test]
+    fn a_store_of_the_last_version_keeps_its_runs_and_gains_the_new_tables() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let path = folder.path().join("runs.db");
+        let old = Connection::open(&path).expect("open");
+        old.execute_batch(SCHEMA).expect("tables");
+        old.execute_batch(
+            "DROP TABLE halt; PRAGMA user_version = 2; \
+             INSERT INTO run (purpose, config, config_file, skills, vendor, model, effort, \
+             prompt, cwd, command, recorder_pid, started_at, status) VALUES ('p', 'default', \
+             'f', '[]', 'claude', 'haiku', 'low', 'x', '/', '[]', 1, 'now', 'completed')",
+        )
+        .expect("an old store");
+        drop(old);
+
+        let store = Store::open(folder.path()).expect("the store opens");
+
+        assert_eq!(store.runs(None, None, 10).expect("runs").len(), 1);
+        assert!(store.halts(true).expect("the halt table").is_empty());
+        let version: i64 = store
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, SCHEMA_VERSION);
     }
 }

@@ -8,6 +8,7 @@ mod decide;
 mod discover;
 mod entry;
 mod fit;
+mod halt;
 mod purpose;
 mod record;
 mod refuse;

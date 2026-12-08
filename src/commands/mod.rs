@@ -6,6 +6,7 @@ pub mod decision;
 mod fields;
 mod fit;
 pub mod follow;
+pub mod halt;
 pub mod install;
 mod links;
 pub mod orchestrators;

@@ -77,6 +77,8 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
         source,
     })?;
     let store = options.store.open(cwd)?;
+    // The fitting below never fails, so a halt must be met here, not in it.
+    crate::halt::refuse_if_open(&store)?;
     let config = options.config.as_deref().unwrap_or(DEFAULT_NAME);
     let orchestration = configs_of(cwd)?.resolve(config, ORCHESTRATION);
     let receiver = receiver(&options, orchestration.as_ref().ok())?;
