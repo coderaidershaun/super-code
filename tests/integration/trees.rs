@@ -489,7 +489,8 @@ fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_en
         report.contains("   M1 pass  run by super-code on the merged tree\n")
             && report.contains("\nFix 1 on the merged tree: run ")
             && report.contains("\nCommitted: ")
-            && !report.contains("FAIL"),
-        "verify of a result an agent fixed:\n{report}"
+            && !report.contains("FAIL")
+            && git(&fake, &["show", "super-code/1/merged:out.txt"]) == "hello both\n",
+        "verify of a result an agent fixed, and the fix in the job's result:\n{report}"
     );
 }
