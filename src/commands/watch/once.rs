@@ -52,7 +52,7 @@ pub fn lines(store: &Store) -> Result<String, Error> {
     Ok(lines)
 }
 
-/// The job, packet, pattern, checks passed and round of a run that works
+/// The job, packet, pattern and its additions, checks passed and round of a run that works
 /// for a packet; the last three only for the packet's orchestrator. A run
 /// with a job and no packet, such as a decision or a lens, has its job.
 fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
@@ -75,6 +75,20 @@ fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
         .as_ref()
         .and_then(|decision| decision["choice"]["pattern"].as_str().map(str::to_owned));
     fields.push(format!("pattern={}", pattern.as_deref().unwrap_or("-")));
+    let adds: Vec<String> = packet
+        .decision
+        .as_ref()
+        .and_then(super::super::orchestration::choice_of)
+        .map(|choice| choice.adds.into_iter().map(|(add, _)| add).collect())
+        .unwrap_or_default();
+    fields.push(format!(
+        "adds={}",
+        if adds.is_empty() {
+            "-".to_owned()
+        } else {
+            adds.join(",")
+        }
+    ));
     let records = store.checks(&packet.job, &packet.id)?;
     let validation = read_validation(&Path::new(dir).join(VALIDATION_FILE)).ok();
     if let Some(validation) = validation {

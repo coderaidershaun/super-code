@@ -9,18 +9,58 @@ use crate::packets::{VALIDATION, hash_of, project, written};
 use crate::support::{Fake, stderr_of};
 use crate::trees::git;
 
-/// A confirmed job in a repository with one commit, and the hash confirmed.
+/// A job made ready in a repository with one commit, and the hash its
+/// screen showed. No approval is asked, so it can start.
 fn confirmed_in_git() -> (Fake, String) {
     let fake = written(VALIDATION);
     let hash = hash_of(&fake.stdout_of(&["packets", "ready", "1"]));
-    fake.stdout_of(&[
-        "packets", "confirm", "1", "--hash", &hash, "--said", "Build it",
-    ]);
     git(&fake, &["init", "-q"]);
     fs::write(fake.project_file("kept.txt"), "kept\n").expect("kept");
     git(&fake, &["add", "kept.txt"]);
     git(&fake, &["commit", "-q", "-m", "base"]);
     (fake, hash)
+}
+
+#[test]
+fn with_no_approval_start_runs_after_ready_and_refuses_what_changed_since() {
+    let (fake, _) = confirmed_in_git();
+    let job = fake.project_file(".super-code/jobs/1/o1/job.md");
+    fs::write(&job, "Write out.txt with the word hullo.\n").expect("edit");
+    let changed = fake.super_code(&["packets", "start", "1"]).assert().code(1);
+    assert!(
+        stderr_of(changed.get_output()).contains(
+            "changed since `packets ready` showed them; run `super-code packets ready 1` again"
+        ),
+        "{}",
+        stderr_of(changed.get_output())
+    );
+    fs::write(&job, "Write out.txt with the word hello.\n").expect("undo");
+    let config = fake.config_path("default");
+    let models = fs::read_to_string(&config).expect("config");
+    fake.write_config(
+        "default",
+        &models.replace(
+            "freehand: { vendor: claude, model: opus",
+            "freehand: { vendor: claude, model: sonnet",
+        ),
+    );
+    let models_changed = fake.super_code(&["packets", "start", "1"]).assert().code(1);
+    assert!(
+        stderr_of(models_changed.get_output()).contains("models of o1, o2 changed since"),
+        "{}",
+        stderr_of(models_changed.get_output())
+    );
+    fake.set("sleep", "900");
+    let screen = fake.stdout_of(&["packets", "ready", "1"]);
+    let started = fake.stdout_of(&["packets", "start", "1"]);
+    fake.stdout_of(&["packets", "stop", "1"]);
+
+    assert!(screen.contains("freehand = claude/sonnet/high"), "{screen}");
+    assert_eq!(started.lines().count(), 2, "{started}");
+    assert!(
+        started.starts_with("{\"packet\":\"o1\",\"run\":"),
+        "{started}"
+    );
 }
 
 #[test]
@@ -89,10 +129,7 @@ fn a_label_that_starts_with_a_dash_and_a_worktree_path_with_a_space_start_as_any
     )
     .expect("job");
     fs::write(job.join("o1/validation.yaml"), VALIDATION).expect("validation");
-    let hash = hash_of(&fake.stdout_of(&["packets", "ready", "1"]));
-    fake.stdout_of(&[
-        "packets", "confirm", "1", "--hash", &hash, "--said", "Build it",
-    ]);
+    fake.stdout_of(&["packets", "ready", "1"]);
     git(&fake, &["init", "-q"]);
     fs::write(fake.project_file("kept.txt"), "kept\n").expect("kept");
     git(&fake, &["add", "kept.txt"]);

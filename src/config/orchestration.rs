@@ -33,6 +33,23 @@ pub struct Table {
     pub clean: Option<Clean>,
     /// Left out by tables written before it existed, as `clean`.
     pub new_files: Option<NewFilesRule>,
+    /// Who approves the build; a table written before it existed asks no one.
+    #[serde(default)]
+    pub confirm: Confirm,
+}
+
+/// Who approves a job's build after `packets ready` shows its screen.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Confirm {
+    /// No one: the screen is shown as the build starts. The owner finds
+    /// approving what they have just described annoying, and stopping the
+    /// build is one command away.
+    #[default]
+    #[serde(rename = "none")]
+    Nobody,
+    /// The person picks "Build it" and the lead runs `packets confirm`.
+    #[serde(rename = "person")]
+    Person,
 }
 
 /// Which new files are never committed.
@@ -397,10 +414,21 @@ mod tests {
         let table = Table::built_in().expect("built in");
         assert_eq!(table.faults(&|_| true), Vec::<String>::new());
         assert_eq!(table.rounds.on_block, OnBlock::Request);
+        assert_eq!(table.confirm, Confirm::Nobody);
         assert!(table.never().contains(&"__pycache__/".to_owned()));
         let clean = table.clean().expect("clean");
         let lenses: Vec<&str> = clean.lenses.iter().map(|lens| lens.lens.as_str()).collect();
         assert_eq!(lenses, LENSES);
+    }
+
+    #[test]
+    fn a_table_without_confirm_asks_no_one_and_person_asks_the_person() {
+        let text = DEFAULT_TEXT.replace("confirm: none", "");
+        let table: Table = serde_yaml_ng::from_str(&text).expect("old table");
+        assert_eq!(table.confirm, Confirm::Nobody);
+        let text = DEFAULT_TEXT.replace("confirm: none", "confirm: person");
+        let table: Table = serde_yaml_ng::from_str(&text).expect("table");
+        assert_eq!(table.confirm, Confirm::Person);
     }
 
     #[test]

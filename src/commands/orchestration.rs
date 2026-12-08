@@ -81,14 +81,13 @@ pub(super) fn decide_packets(
     packets: &[PacketRecord],
 ) -> Result<(), Error> {
     let table = checked_table(&place.project, store)?;
-    let table_text =
-        fs::read_to_string(crate::config::orchestration::path(&place.project)).unwrap_or_default();
+    let table_text = table_text(&place.project);
     let configs = configs_of(&place.project)?;
     for packet in packets {
         let dir = Path::new(&packet.dir);
         let job = fs::read_to_string(dir.join(JOB_FILE)).unwrap_or_default();
         let validation = fs::read_to_string(dir.join(VALIDATION_FILE)).unwrap_or_default();
-        let input = sha256(format!("{job}\0{validation}\0{table_text}\0{config}").as_bytes());
+        let input = input_of(packet, &table_text, config);
         if let Some(decision) = &packet.decision
             && decision["input"].as_str() == Some(input.as_str())
         {
@@ -147,6 +146,50 @@ pub(super) fn decide_packets(
         )?;
     }
     Ok(())
+}
+
+fn table_text(project: &Path) -> String {
+    fs::read_to_string(crate::config::orchestration::path(project)).unwrap_or_default()
+}
+
+/// The hash of everything a packet's decision was made from.
+fn input_of(packet: &PacketRecord, table_text: &str, config: &str) -> String {
+    let dir = Path::new(&packet.dir);
+    let job = fs::read_to_string(dir.join(JOB_FILE)).unwrap_or_default();
+    let validation = fs::read_to_string(dir.join(VALIDATION_FILE)).unwrap_or_default();
+    sha256(format!("{job}\0{validation}\0{table_text}\0{config}").as_bytes())
+}
+
+/// The packets whose decision no longer matches the job, the checks, the
+/// table or the models of `config` now: `packets ready` must run again.
+///
+/// # Errors
+/// The errors of the configs.
+pub(super) fn stale(
+    project: &Path,
+    config: &str,
+    packets: &[PacketRecord],
+) -> Result<Vec<String>, Error> {
+    let table_text = table_text(project);
+    let configs = configs_of(project)?;
+    let mut stale = Vec::new();
+    for packet in packets {
+        let current = match (
+            &packet.decision,
+            packet.decision.as_ref().and_then(choice_of),
+        ) {
+            (Some(decision), Some(choice)) => {
+                decision["input"].as_str() == Some(input_of(packet, &table_text, config).as_str())
+                    && agents_of(&configs, config, &choice)
+                        .is_ok_and(|agents| decision["agents"] == agents)
+            }
+            _ => false,
+        };
+        if !current {
+            stale.push(packet.id.clone());
+        }
+    }
+    Ok(stale)
 }
 
 /// `vendor/model/effort` of every purpose of a choice, as the config gives it now.
@@ -215,19 +258,31 @@ fn agent_of(decision: &Value, purpose: &str) -> String {
     format!("{purpose} = {triple}")
 }
 
-/// The pattern and roles of a decision, as lines of the confirmation screen.
-pub(super) fn screen_lines(decision: &Value) -> Vec<String> {
-    let Some(choice) = choice_of(decision) else {
-        return Vec::new();
-    };
-    let mut pattern = format!(
-        "   pattern: {} ({})",
-        choice.pattern,
-        reasons(&choice.because)
-    );
+/// `fan-out+critic`: the pattern and each addition, short enough for a row.
+pub(super) fn pattern_tag(decision: &Value) -> Option<String> {
+    let choice = choice_of(decision)?;
+    let mut tag = choice.pattern;
+    for (add, _) in &choice.adds {
+        tag.push_str(&format!("+{add}"));
+    }
+    Some(tag)
+}
+
+/// `fan-out (decomposable, not sequential) + critic (hard_to_judge)`: the
+/// pattern and each addition with the conditions that chose it.
+pub(super) fn pattern_reasons(decision: &Value) -> Option<String> {
+    let choice = choice_of(decision)?;
+    let mut pattern = format!("{} ({})", choice.pattern, reasons(&choice.because));
     for (add, because) in &choice.adds {
         pattern.push_str(&format!(" + {add} ({})", because.join(", ")));
     }
+    Some(pattern)
+}
+
+/// `worker: freehand = claude/opus/high; step-up freehand-hard = ...`: each
+/// role with the vendor, model and effort its purposes had at `ready`.
+pub(super) fn roles_text(decision: &Value) -> Option<String> {
+    let choice = choice_of(decision)?;
     let roles: Vec<String> = choice
         .roles
         .iter()
@@ -239,12 +294,27 @@ pub(super) fn screen_lines(decision: &Value) -> Vec<String> {
             line
         })
         .collect();
-    let mut lines = vec![pattern, format!("   {}", roles.join("; "))];
-    if !choice.stepped_up_by.is_empty() {
-        lines.push(format!(
-            "   stepped up from the start: {}",
-            choice.stepped_up_by.join(", ")
-        ));
+    Some(roles.join("; "))
+}
+
+/// The facts that started every role on its step-up purpose, if any did.
+pub(super) fn stepped_up_by(decision: &Value) -> Option<String> {
+    let choice = choice_of(decision)?;
+    (!choice.stepped_up_by.is_empty()).then(|| choice.stepped_up_by.join(", "))
+}
+
+/// The pattern and roles of a decision, as lines of the screen of `ready`.
+pub(super) fn screen_lines(decision: &Value) -> Vec<String> {
+    let (Some(choice), Some(pattern), Some(roles)) = (
+        choice_of(decision),
+        pattern_reasons(decision),
+        roles_text(decision),
+    ) else {
+        return Vec::new();
+    };
+    let mut lines = vec![format!("   pattern: {pattern}"), format!("   {roles}")];
+    if let Some(facts) = stepped_up_by(decision) {
+        lines.push(format!("   stepped up from the start: {facts}"));
     }
     if choice.roles.len() > 1 {
         lines.push(format!(

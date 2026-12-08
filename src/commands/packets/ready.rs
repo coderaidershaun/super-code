@@ -1,16 +1,18 @@
 //! Provides `super-code packets ready` and `confirm`: the check of every packet, the
-//! fitting of its prompt, and the person's confirmation, to support starting nothing
-//! that the person has not seen so that a changed file always needs a new yes.
+//! fitting of its prompt, and the record of what may start, to support starting only
+//! what the screen showed so that a file changed since needs a new screen.
 
 use std::fs;
 use std::path::Path;
 
 use super::super::config::configs_of;
 use super::super::fit::{self, Calls};
+use super::super::orchestration::checked_table;
 use super::super::stdout::print_to_stdout;
 use super::choice;
 use super::screen::{SHORT_HASH, job_hash, screen};
 use super::{JobPlace, job_error, packets_of};
+use crate::config::orchestration::Confirm;
 use crate::config::prompt::Receiver;
 use crate::config::{Configs, DEFAULT_NAME};
 use crate::error::Error;
@@ -113,12 +115,39 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         fit_packet(store, &calls, &receiver, packet)?;
     }
     super::super::orchestration::decide_packets(place, store, config, &packets)?;
+    let asked = checked_table(&place.project, store)?.confirm == Confirm::Person;
 
     let packets = packets_of(place, store)?;
     let hash = job_hash(&packets);
-    let mut end = choice::config_lines(place, config, !had_default);
-    end.extend(choice::choice_lines(&place.job, &hash[..SHORT_HASH]));
+    let mut end = choice::config_lines(place, config, !had_default, asked);
+    match asked {
+        true => end.extend(choice::choice_lines(&place.job, &hash[..SHORT_HASH])),
+        false => {
+            // No one approves: what this screen shows is what may start.
+            record_ready(place, store, &packets, &hash, NO_APPROVAL)?;
+            end.extend(choice::start_lines(&place.job, &hash[..SHORT_HASH]));
+        }
+    }
     print_to_stdout(&screen(place, &packets, false, end))
+}
+
+/// What the job records as said when the table asks no one to approve.
+const NO_APPROVAL: &str = "no approval asked (confirm: none)";
+
+/// Records `hash` as what may start, and each validation file as it is now.
+fn record_ready(
+    place: &JobPlace,
+    store: &Store,
+    packets: &[PacketRecord],
+    hash: &str,
+    said: &str,
+) -> Result<(), Error> {
+    store.confirm_job(&place.job, hash, said)?;
+    for packet in packets {
+        let validation = file_hash(&Path::new(&packet.dir).join(VALIDATION_FILE));
+        store.confirm_packet(&packet.job, &packet.id, &validation)?;
+    }
+    Ok(())
 }
 
 /// Fits a packet's job.md into fitted.md, unless it was fitted as it is now.
@@ -177,11 +206,7 @@ pub(super) fn confirm(
             "a packet was never made ready; run `super-code packets ready` first",
         ));
     }
-    store.confirm_job(&place.job, &now, said.trim())?;
-    for packet in &packets {
-        let validation = file_hash(&Path::new(&packet.dir).join(VALIDATION_FILE));
-        store.confirm_packet(&packet.job, &packet.id, &validation)?;
-    }
+    record_ready(place, store, &packets, &now, said.trim())?;
     print_to_stdout(&format!(
         "confirmed job={} hash={} packets={}\n",
         place.job,
