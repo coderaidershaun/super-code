@@ -29,6 +29,7 @@ use crate::packets::scope::{self, JobChange};
 use crate::store::{JobField, NewCleanStep, Store};
 use gate::Gate;
 pub(in crate::commands) use orchestrate::CLEAN_ORCHESTRATION;
+pub(super) use report::minutes;
 
 /// Clean up a verified job: one clean-up orchestrator on the job's branch, then push it.
 #[derive(clap::Args)]

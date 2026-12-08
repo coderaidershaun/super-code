@@ -6,7 +6,8 @@ use super::Cleanup;
 use crate::error::Error;
 use crate::store::RunRecord;
 
-fn minutes(ms: i64) -> String {
+/// `4m32s`.
+pub(in crate::commands::packets) fn minutes(ms: i64) -> String {
     let seconds = ms / 1000;
     format!("{}m{:02}s", seconds / 60, seconds % 60)
 }

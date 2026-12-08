@@ -49,7 +49,7 @@ fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
             )
         })
         .collect();
-    let minutes = runs.iter().map(|run| run.elapsed_ms).max().unwrap_or(0) / 60_000;
+    let time = super::clean::minutes(runs.iter().map(|run| run.elapsed_ms).max().unwrap_or(0));
     // A sum of no values is -0.0, which would print as $-0.00.
     let cost = runs
         .iter()
@@ -64,7 +64,7 @@ fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
     } else {
         workers.join(", ")
     };
-    format!("Pattern {pattern}; workers: {workers}. {minutes}m, ${cost:.2}.")
+    format!("Pattern {pattern}; workers: {workers}. {time}, ${cost:.2}.")
 }
 
 /// Each orchestrator run's use of its vendor's own sub-agent tool, and the
