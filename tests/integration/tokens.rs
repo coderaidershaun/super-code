@@ -23,25 +23,25 @@ const TWO_RESULTS: &str = r#"{"type":"result","subtype":"success","is_error":fal
 {"type":"result","subtype":"success","is_error":false,"result":"second","session_id":"00000000-0000-4000-8000-000000000301","total_cost_usd":0.005,"usage":{"input_tokens":1,"cache_creation_input_tokens":100,"cache_read_input_tokens":4000,"output_tokens":10},"modelUsage":{"claude-haiku-5-5":{"inputTokens":7,"outputTokens":60,"cacheReadInputTokens":9000,"cacheCreationInputTokens":3100,"thinkingTokens":20}}}
 "#;
 
-/// The record of run 1 of `fake` once `ready` holds of it, while its vendor
-/// holds; the vendor is then released and the run reaped.
-fn record_while_held(fake: &Fake, purpose: &str, ready: &dyn Fn(&Value) -> bool) -> Value {
+/// The last line a held vendor writes: plain words, so no event and no count.
+const ALL_WRITTEN: &str = "that is all the vendor wrote";
+
+/// The record of run 1 of `fake` once the run has read every line of `stream`,
+/// while its vendor holds; the vendor is then released and the run reaped. A
+/// run reads its vendor's lines in order, so the last line is kept only after
+/// every count before it is recorded: the test waits for that line, never for
+/// the first count, which a loaded machine shows well before the last.
+fn record_while_held(fake: &Fake, purpose: &str, stream: &str) -> Value {
+    fake.set("stdout", &format!("{}\n{ALL_WRITTEN}\n", stream.trim_end()));
     fake.set("hold", "");
     let mut live = fake.spawn_super_code(&["run", "--purpose", purpose, "x"]);
-    let mut seen = Value::Null;
-    wait_until("the live record shows what the test waits for", || {
-        let shown = fake.super_code(&["show", "1", "--json"]).output();
-        match shown
-            .ok()
-            .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
-        {
-            Some(record) if ready(&record) => {
-                seen = record;
-                true
-            }
-            _ => false,
-        }
+    wait_until("the run has read all its vendor wrote", || {
+        fake.super_code(&["show", "1", "--raw"])
+            .output()
+            .is_ok_and(|shown| String::from_utf8_lossy(&shown.stdout).contains(ALL_WRITTEN))
     });
+    let mut seen: Value =
+        serde_json::from_str(&fake.stdout_of(&["show", "1", "--json"])).expect("the record");
     let watched = fake.stdout_of(&["watch", "--once"]);
     fake.release();
     live.wait().expect("reap super-code");
@@ -53,10 +53,7 @@ fn record_while_held(fake: &Fake, purpose: &str, ready: &dyn Fn(&Value) -> bool)
 fn a_runs_tokens_are_counted_while_it_goes_and_the_vendors_total_ends_it() {
     // Claude: the last count of each model call, summed, before the run ends.
     let fake = Fake::replaying("claude", "claude_tool.jsonl");
-    fake.set("stdout", CLAUDE_STREAM);
-    let counting = record_while_held(&fake, "ask-claude", &|record| {
-        record["tokens_from"] == "turns"
-    });
+    let counting = record_while_held(&fake, "ask-claude", CLAUDE_STREAM);
     // 2 + 5, 40 + 7, 1000 + 4000, 3000 + 100.
     assert_eq!(
         (
@@ -149,8 +146,8 @@ fn a_runs_tokens_are_counted_while_it_goes_and_the_vendors_total_ends_it() {
     let lines: Vec<&str> = stream.lines().collect();
     let (result, steps) = lines.split_last().expect("lines");
     let repeated = steps.last().expect("a step");
-    fake.set("stdout", &format!("{}\n{repeated}\n", steps.join("\n")));
-    let counting = record_while_held(&fake, "ask-agy", &|record| record["tokens_from"] == "turns");
+    let stream = format!("{}\n{repeated}\n", steps.join("\n"));
+    let counting = record_while_held(&fake, "ask-agy", &stream);
     let total: Value = serde_json::from_str(result).expect("result line");
     let total = &total["result"]["usage"];
     assert_eq!(
@@ -174,10 +171,7 @@ fn a_runs_tokens_are_counted_while_it_goes_and_the_vendors_total_ends_it() {
         .lines()
         .filter(|line| !line.contains("turn.completed"))
         .collect();
-    fake.set("stdout", &(without_end.join("\n") + "\n"));
-    let running = record_while_held(&fake, "ask-codex", &|record| {
-        record["session_id"].is_string()
-    });
+    let running = record_while_held(&fake, "ask-codex", &without_end.join("\n"));
     assert_eq!(
         (
             &running["status"],
