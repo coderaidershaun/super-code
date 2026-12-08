@@ -49,7 +49,7 @@ once they are the vendor's total), tokens_input, tokens_output, cost_usd. `-` st
 not yet known. An open halt comes first as a HALT line; a stopped request keeps a line
 with what was blocked and why.
 
-On a terminal, a database that cannot be read shows as a STORE line above the rows, with
+On a terminal, a store that cannot be read shows as a STORE line above the rows, with
 what was read last below it, and the view keeps trying; elsewhere it is the halt
 store-unreachable.")]
 pub struct WatchOptions {

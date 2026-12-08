@@ -3,6 +3,7 @@
 //! vendor and no network so that a test sees exactly what `super-code` passed to
 //! the vendor and what it made of the vendor's output.
 
+pub mod database;
 pub mod job;
 pub mod streams;
 
@@ -90,13 +91,17 @@ case "$2" in
 esac
 "#;
 
-/// What a vendor's session sets in the environment of the commands it runs.
-const HARNESS_VARIABLES: [&str; 5] = [
+/// What a vendor's session, or a `super-code run` around it, sets in the
+/// environment of the commands it runs: a test must not record into the
+/// database of the run it is part of.
+const HARNESS_VARIABLES: [&str; 7] = [
     "CLAUDECODE",
     "CLAUDE_EFFORT",
     "CLAUDE_CODE_SESSION_ATTENDED",
     "CODEX_THREAD_ID",
     "ANTIGRAVITY_AGENT",
+    "SUPER_CODE_DATABASE_URL",
+    "SUPER_CODE_PROJECT",
 ];
 
 pub struct Fake {
@@ -136,6 +141,11 @@ impl Fake {
             fs::create_dir(dir.path().join(folder)).expect("create folder");
         }
         let fake = Fake { dir };
+        let identity = fake.dir.path().file_name().expect("a name");
+        if let Some(settings) = database::settings_for_new_fake(&identity.to_string_lossy()) {
+            fs::write(fake.project_file(".super-code/database.yaml"), settings)
+                .expect("the project's database");
+        }
         fake.write_config("default", TEST_CONFIG);
         fake.write_config("prompt", NO_PROMPT_NOTES);
         fake
