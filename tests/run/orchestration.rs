@@ -91,7 +91,13 @@ fn no_answer_from_system_1_halts() {
 
 #[test]
 fn rounds_count_only_changed_work_step_up_at_two_and_block_at_four() {
-    let fake = in_git(VALIDATION);
+    // The check leaves a new line in a file each time it runs: what a check
+    // writes is not the work, so it must not make a round look new.
+    let leaves_a_trace = VALIDATION.replace(
+        "run: grep -q hello out.txt",
+        "run: date +%s%N >> check.log; grep -q hello out.txt",
+    );
+    let fake = in_git(&leaves_a_trace);
     let out = fake.project_file("out.txt");
 
     let mut said = Vec::new();

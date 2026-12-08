@@ -228,7 +228,7 @@ When the packets are ready, `system-1` reads each job and its checks and answers
 
 Each orchestrator works in a loop: start a worker, run the checks, give the failures back, until `super-code check done` accepts the job. `super-code` counts the loop; the agent does not.
 
-- A **round** is a `check run` or `check done` with a failure, on work that changed since the last round. Asking again on unchanged work does not count.
+- A **round** is a `check run` or `check done` with a failure, on work that changed since the last round. Asking again on unchanged work does not count, and what the check commands themselves write (a log, a cache) is not a change of the work.
 - After a must fails 2 rounds in a row, `super-code` says to step up to the role's stronger purpose. After 4, it blocks the must itself. After 8 rounds with any failed must, it blocks the must that failed most.
 - **A blocked must stops the whole request**: every other orchestrator of the job is stopped within about a second, and the blocking one a minute later, so it can end with the reason. `packets wait` prints why, and the lead tells you. (`loop.on_block: packet` in the table stops only the blocking orchestrator instead.)
 - Orchestrators are told to start other agents only with `super-code run`. Only Claude Code can be made to hold to it: its orchestrators run with `--disallowedTools Agent,Task`, and a real run showed the tool gone. Codex and Antigravity have no switch that works: Codex keeps its collaboration tools with `features.multi_agent` and `multi_agent_v2` off, and Antigravity has no option for it. On those vendors it rests on the instruction.

@@ -91,8 +91,9 @@ pub(super) fn report(ran: &[Ran]) -> String {
 pub(super) fn run_checks(place: &PacketPlace, ids: &[String]) -> Result<(), Error> {
     halt::refuse_if_open(&place.store)?;
     place.refuse_unless_working()?;
+    let before = rounds::tree_hash(&place.tree);
     let ran = run_all(place, ids, "work")?;
-    let said = rounds::count(place, &ran)?;
+    let said = rounds::count(place, &ran, before)?;
     print_to_stdout(&with_meter(place, report(&ran), &said)?)
 }
 
@@ -127,8 +128,9 @@ pub(super) fn done(place: &PacketPlace) -> Result<(), Error> {
     halt::refuse_if_open(&place.store)?;
     place.refuse_unless_working()?;
     place.refuse_unless_orchestrator()?;
+    let before = rounds::tree_hash(&place.tree);
     let ran = run_all(place, &[], "done")?;
-    let said = rounds::count(place, &ran)?;
+    let said = rounds::count(place, &ran, before)?;
     if said.iter().any(|line| line.contains("is blocked")) {
         return print_to_stdout(&with_meter(place, report(&ran), &said)?);
     }
