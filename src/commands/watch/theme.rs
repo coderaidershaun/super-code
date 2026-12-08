@@ -138,6 +138,11 @@ pub fn live(is_live: bool) -> (&'static str, Style) {
     }
 }
 
+/// An orchestrator's pattern after its name.
+pub fn pattern() -> Style {
+    fg(LAVENDER)
+}
+
 /// One colour for each kind, from the job down to a helper.
 pub fn kind(kind: Kind) -> Style {
     match kind {

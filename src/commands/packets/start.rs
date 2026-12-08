@@ -1,6 +1,6 @@
 //! Provides `super-code packets start`, which starts one orchestrator for each
-//! confirmed packet as a detached run, to support orchestrators that work in parallel
-//! so that each gets exactly its confirmed job, prompt and validation.
+//! packet made ready as a detached run, to support orchestrators that work in parallel
+//! so that each gets exactly the job, prompt and validation the screen showed.
 
 use std::fs::{self, File};
 use std::io::Read;
@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::super::orchestration::{checked_table, role_lines};
+use super::super::orchestration::{checked_table, role_lines, stale};
 use super::super::run::ORCHESTRATION;
 use super::super::stdout::print_to_stdout;
 use super::screen::job_hash;
 use super::{JobPlace, job_error, packets_of};
+use crate::config::orchestration::Confirm;
 use crate::error::Error;
 use crate::halt;
 use crate::packets::{BRIEF_FILE, FITTED_FILE, VALIDATION_FILE, file_hash, git};
@@ -86,21 +87,35 @@ When `super-code check done` accepts the job, end with a short report: the patte
     )
 }
 
-/// The checks before anything starts: no halt, a confirmed job whose files
-/// still match, every validation file as confirmed, and a git repository.
+/// The checks before anything starts: no halt, a job made ready (and
+/// confirmed, where the table asks the person) whose files, decisions and
+/// models still match, every validation file as recorded, and a git repository.
 fn refuse_unless_startable(
     place: &JobPlace,
     store: &Store,
     packets: &[PacketRecord],
+    config: &str,
 ) -> Result<(), Error> {
     halt::refuse_if_open(store)?;
+    let asked = checked_table(&place.project, store)?.confirm == Confirm::Person;
+    let again = match asked {
+        true => format!(
+            "run `super-code packets ready {}`, show the person the new screen and confirm again",
+            place.job
+        ),
+        false => format!("run `super-code packets ready {}` again", place.job),
+    };
     let job = store.job(&place.job)?;
     let confirmed = job.as_ref().and_then(|job| job.confirmed_hash.clone());
     let Some(confirmed) = confirmed else {
-        return Err(job_error(
-            &place.job,
-            "it is not confirmed; the person confirms it first",
-        ));
+        let problem = match asked {
+            true => "it is not confirmed; the person confirms it first".to_owned(),
+            false => format!(
+                "it is not ready; run `super-code packets ready {}` first",
+                place.job
+            ),
+        };
+        return Err(job_error(&place.job, &problem));
     };
     if job.is_some_and(|job| job.status != "confirmed") {
         return Err(job_error(&place.job, "it has started already"));
@@ -108,12 +123,12 @@ fn refuse_unless_startable(
     for packet in packets {
         let validation = Path::new(&packet.dir).join(VALIDATION_FILE);
         if !validation.is_file() || !Path::new(&packet.dir).join(FITTED_FILE).is_file() {
-            let message = format!("packet {} lacks a confirmed file", packet.dir);
+            let message = format!("packet {} lacks a file it was made ready with", packet.dir);
             return Err(halt::raise(store, "packet-missing", &message));
         }
         if packet.validation_hash.as_deref() != Some(file_hash(&validation).as_str()) {
             let message = format!(
-                "{} changed after the person confirmed it",
+                "{} changed after `packets ready` showed it",
                 validation.display()
             );
             return Err(halt::raise(store, "validation-changed", &message));
@@ -122,7 +137,18 @@ fn refuse_unless_startable(
     if job_hash(packets) != confirmed {
         return Err(job_error(
             &place.job,
-            "its files changed since the confirmation; run `super-code packets ready` and confirm again",
+            &format!("its files changed since `packets ready` showed them; {again}"),
+        ));
+    }
+    let stale = stale(&place.project, config, packets)?;
+    if !stale.is_empty() {
+        return Err(job_error(
+            &place.job,
+            &format!(
+                "the job, checks, table or models of {} changed since `packets ready` showed \
+                 them, or it named another config; {again}",
+                stale.join(", ")
+            ),
         ));
     }
     if !git::is_repository(&place.project) {
@@ -142,8 +168,7 @@ fn refuse_unless_startable(
 /// starting the runs.
 pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
     let packets = packets_of(place, store)?;
-    refuse_unless_startable(place, store, &packets)?;
-    checked_table(&place.project, store)?;
+    refuse_unless_startable(place, store, &packets, config)?;
     // Its .gitignore keeps the job folders and the store out of the base.
     let folder = place.project.join(crate::config::FOLDER);
     crate::config::ensure_folder(&folder).map_err(|source| Error::Io {

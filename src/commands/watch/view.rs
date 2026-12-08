@@ -17,6 +17,8 @@ pub struct RowText {
     pub kind: Kind,
     /// The job's number, or the run's label, else its purpose.
     pub name: String,
+    /// An orchestrator's pattern and additions, `fan-out+critic`, shown after its name.
+    pub pattern: Option<String>,
     pub state: String,
     /// The row, or a run below it, is at work.
     pub is_live: bool,
@@ -238,6 +240,7 @@ impl WatchData {
                 Some(RowText {
                     kind: Kind::Job,
                     name: job.id.clone(),
+                    pattern: None,
                     state: job.status.clone().unwrap_or_else(dash),
                     is_live: self.is_live(node),
                     model: dash(),
@@ -254,6 +257,10 @@ impl WatchData {
                 Some(RowText {
                     kind: self.kind(node),
                     name: run.label.clone().unwrap_or_else(|| run.purpose.clone()),
+                    pattern: self
+                        .packet_of_run(*id)
+                        .and_then(|packet| packet.decided.as_ref())
+                        .map(|decided| decided.tag.clone()),
                     state: run.status.clone(),
                     is_live: self.is_live(node),
                     model: short_model(model_of(run)),
@@ -378,6 +385,8 @@ pub fn ellipsis(text: &str, width: usize) -> String {
         kept.push(character);
         used += character_width;
     }
+    // `Billing…`, not `Billing …`.
+    kept.truncate(kept.trim_end().len());
     kept.push('…');
     kept
 }

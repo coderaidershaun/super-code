@@ -20,7 +20,7 @@ fn git(fake: &Fake, args: &[&str]) {
     assert!(status.status.success(), "git {args:?}: {status:?}");
 }
 
-/// A confirmed job in a git repository with one commit.
+/// A job made ready in a git repository with one commit.
 fn in_git(validation: &str) -> Fake {
     let fake = confirmed(validation);
     git(&fake, &["init", "-q"]);
@@ -133,16 +133,7 @@ fn a_blocked_must_stops_only_its_packet_when_the_table_says_packet() {
         table.replace("on_block: request", "on_block: packet"),
     )
     .expect("edit");
-    let screen = fake.stdout_of(&["packets", "ready", "1"]);
-    fake.stdout_of(&[
-        "packets",
-        "confirm",
-        "1",
-        "--hash",
-        &crate::packets::hash_of(&screen),
-        "--said",
-        "Build it",
-    ]);
+    fake.stdout_of(&["packets", "ready", "1"]);
 
     check(&fake, "o1", &["block", "M1", "--reason", "grep is gone"]);
 

@@ -81,7 +81,7 @@ fn config_statement(path: &Path, wrote: bool) -> String {
     format!(
         "\nConfig file: {}\n{origin}\nIt gives each kind of work a vendor, a model and an effort. \
          Check that you are happy with them before your first job; each job shows them again \
-         before it builds.\n",
+         as its build starts.\n",
         path.display()
     )
 }

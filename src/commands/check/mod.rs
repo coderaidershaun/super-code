@@ -105,14 +105,14 @@ impl PacketPlace {
         let Some(confirmed) = packet.validation_hash.clone() else {
             return Err(Error::CheckRefused {
                 reason: format!(
-                    "packet {} of job {} is not confirmed; the person confirms it first",
+                    "packet {} of job {} is not ready; the lead runs `super-code packets ready` first",
                     packet.id, packet.job
                 ),
             });
         };
         if file_hash(&validation_path) != confirmed {
             let message = format!(
-                "{} changed after the person confirmed it; the rules changed under the work",
+                "{} changed after `packets ready` showed it; the rules changed under the work",
                 validation_path.display()
             );
             return Err(halt::raise(&store, "validation-changed", &message));

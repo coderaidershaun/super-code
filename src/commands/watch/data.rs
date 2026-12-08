@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use super::super::orchestration;
 use super::nav::Node;
 use crate::error::Error;
 use crate::packets::{VALIDATION_FILE, read_validation};
@@ -84,6 +85,19 @@ pub fn is_tally(run: &RunRecord) -> bool {
     run.tokens_from.as_deref() == Some("turns")
 }
 
+/// The pattern `packets ready` decided for a packet, as the view words it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decided {
+    /// `fan-out+critic`, short enough for a row.
+    pub tag: String,
+    /// `fan-out (decomposable, not sequential) + critic (hard_to_judge)`.
+    pub reasons: String,
+    /// Each role with its vendor, model and effort.
+    pub roles: String,
+    /// The facts that started every role on its step-up, if any did.
+    pub stepped_up_by: Option<String>,
+}
+
 /// One orchestrator's packet of a job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PacketData {
@@ -91,6 +105,9 @@ pub struct PacketData {
     pub label: String,
     pub status: String,
     pub pattern: Option<String>,
+    pub decided: Option<Decided>,
+    /// The orchestrator's run, once the packet has started.
+    pub run: Option<i64>,
     /// The musts that pass now, and how many there are, when the validation reads.
     pub musts: Option<(usize, usize)>,
     /// Each check as `M1 must pass`, by its latest record; `none yet` when it has none.
@@ -218,6 +235,14 @@ impl WatchData {
         self.jobs.iter().find(|job| job.id == id)
     }
 
+    /// The packet whose orchestrator is the run `id`.
+    pub fn packet_of_run(&self, id: i64) -> Option<&PacketData> {
+        self.jobs
+            .iter()
+            .flat_map(|job| &job.packets)
+            .find(|packet| packet.run == Some(id))
+    }
+
     pub fn running_count(&self) -> usize {
         self.runs
             .iter()
@@ -276,7 +301,17 @@ fn packet_data(store: &Store, packet: crate::store::PacketRecord) -> Result<Pack
         .decision
         .as_ref()
         .and_then(|decision| decision["choice"]["pattern"].as_str().map(str::to_owned));
+    let decided = packet.decision.as_ref().and_then(|decision| {
+        Some(Decided {
+            tag: orchestration::pattern_tag(decision)?,
+            reasons: orchestration::pattern_reasons(decision)?,
+            roles: orchestration::roles_text(decision)?,
+            stepped_up_by: orchestration::stepped_up_by(decision),
+        })
+    });
     Ok(PacketData {
+        decided,
+        run: packet.run_id,
         round: records
             .iter()
             .map(|record| record.counted)
