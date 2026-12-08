@@ -5,13 +5,14 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::Widget;
 use ratatui::widgets::{Cell, HighlightSpacing, Paragraph, Row, Table, TableState, Wrap};
 
 use super::data::WatchData;
 use super::draw::panel;
 use super::nav::{Kind, Nav};
 use super::theme;
-use super::view::{NO_RUN, RowText, ellipsis, text_width, tree_guides};
+use super::view::{NO_RUN, OPENED, RowText, ellipsis, text_width, tree_guides};
 
 /// A column of the rows table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +195,65 @@ fn cell(
     }
 }
 
+/// The word in front of a run's skills, on the line under its row.
+const SKILLS_WORD: &str = "skills ";
+const SKILLS_GAP: &str = "  ";
+
+/// The guide of the line under a row: the row's own connector becomes the
+/// line that goes on to its next sibling, or nothing; then a line down to the
+/// row's first child, when it has one, so the tree stays joined.
+fn guide_below(guide: &str, has_child: bool) -> String {
+    let down = if has_child { "│ " } else { "  " };
+    guide.replace("├─ ", "│  ").replace("└─ ", "   ") + down
+}
+
+/// The lines under a row that name every skill its run was given, in full,
+/// `✓` before each it opened; wrapped to `width` only when they must be.
+/// None for a run with no skills.
+fn skills_lines(text: &RowText, guide: &str, has_child: bool, width: usize) -> Vec<Line<'static>> {
+    if text.skills.is_empty() {
+        return Vec::new();
+    }
+    // Under the kind, past the live mark and its space, the guide, and the
+    // line down to the first child.
+    let lead = format!("  {}", guide_below(guide, has_child));
+    let indent = text_width(&lead) + text_width(SKILLS_WORD);
+    let mut lines = Vec::new();
+    let mut spans = vec![
+        Span::styled(lead.clone(), theme::faint()),
+        Span::styled(SKILLS_WORD, theme::dim()),
+    ];
+    let mut used = indent;
+    let mut first_on_line = true;
+    for (name, opened) in &text.skills {
+        let shown = match opened {
+            true => format!("{OPENED}{name}"),
+            false => name.clone(),
+        };
+        let gap = if first_on_line { "" } else { SKILLS_GAP };
+        if !first_on_line && used + gap.len() + text_width(&shown) > width {
+            lines.push(Line::from(std::mem::take(&mut spans)));
+            spans.push(Span::styled(
+                format!("{lead}{}", " ".repeat(text_width(SKILLS_WORD))),
+                theme::faint(),
+            ));
+            used = indent;
+        } else if !first_on_line {
+            spans.push(Span::raw(gap));
+            used += gap.len();
+        }
+        let style = match opened {
+            true => theme::skill_opened(),
+            false => theme::dim(),
+        };
+        used += text_width(&shown);
+        spans.push(Span::styled(shown, style));
+        first_on_line = false;
+    }
+    lines.push(Line::from(spans));
+    lines
+}
+
 /// What a screen with no row says instead.
 fn empty_note(data: &WatchData, nav: &Nav) -> &'static str {
     match nav.current() {
@@ -230,6 +290,12 @@ pub fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &Nav) {
     // Two borders, two of padding and the selection mark.
     let columns = columns(area.width.saturating_sub(6));
     let depths: Vec<usize> = rows.iter().map(|row| row.indent).collect();
+    let inner = block.inner(area);
+    // The lines under a row start where its name cell does, past the mark of
+    // the selected row, and run to the panel's edge.
+    let mark = 2;
+    let below_width = usize::from(inner.width.saturating_sub(mark));
+    let mut below: Vec<Vec<Line<'static>>> = Vec::new();
     let table_rows: Vec<Row> = rows
         .iter()
         .zip(tree_guides(&depths))
@@ -240,8 +306,11 @@ pub fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &Nav) {
             let cells = columns
                 .iter()
                 .map(|(column, width)| cell(*column, *width, &text, &guide, is_selected));
-            let row = Row::new(cells.collect::<Vec<_>>());
-            Some(row)
+            let has_child = depths.get(index + 1).is_some_and(|next| *next > row.indent);
+            let lines = skills_lines(&text, &guide, has_child, below_width);
+            let height = 1 + u16::try_from(lines.len()).unwrap_or(u16::MAX);
+            below.push(lines);
+            Some(Row::new(cells.collect::<Vec<_>>()).height(height))
         })
         .collect();
     let widths: Vec<Constraint> = columns
@@ -258,4 +327,22 @@ pub fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &Nav) {
         .highlight_spacing(HighlightSpacing::Always);
     let mut table_state = TableState::default().with_selected(selected);
     frame.render_stateful_widget(table, area, &mut table_state);
+    // A table cell cannot span the row, so the skills lines are drawn over the
+    // blank lines each row keeps for them, from the first row in view.
+    let bottom = inner.y + inner.height;
+    let mut y = inner.y + 1;
+    for lines in below.iter().skip(table_state.offset()) {
+        y += 1;
+        for line in lines {
+            if y >= bottom {
+                return;
+            }
+            let at = Rect::new(inner.x + mark, y, inner.width.saturating_sub(mark), 1);
+            line.clone().render(at, frame.buffer_mut());
+            y += 1;
+        }
+        if y >= bottom {
+            return;
+        }
+    }
 }

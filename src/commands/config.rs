@@ -1,9 +1,9 @@
-//! Provides `super-code config`, the commands that write, list, resolve and check
-//! the purpose configs, to support their owner so that a wrong file is found before a run.
+//! Provides `super-code config`, the commands that list and check the purpose
+//! configs, to support their owner so that a wrong file is found before a run.
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::fields::{field, list_or_dash};
 use super::stdout::{print_line_to_stdout, print_to_stdout};
@@ -12,9 +12,8 @@ use crate::config::prompt::{self, PromptNotes};
 use crate::config::{Agent, Configs, DEFAULT_NAME, file_name};
 use crate::error::Error;
 use crate::skills;
-use crate::vendors::{PROMPT_SLOT, Request};
 
-/// Write, list, resolve or check the configs that say which agent does each purpose.
+/// List or check the configs that say which agent does each purpose.
 #[derive(clap::Args)]
 #[command(
     after_help = "A config is .super-code/config-<name>.yaml: a map of purpose to \
@@ -29,19 +28,8 @@ pub struct ConfigOptions {
 
 #[derive(clap::Subcommand)]
 enum Action {
-    /// Write the built-in config-default.yaml unless the file is there
-    Init,
     /// List every purpose of every config file, one line each
     List,
-    /// Show what one purpose resolves to and the vendor command it would run
-    Show {
-        /// The purpose to resolve
-        #[arg(long)]
-        purpose: String,
-        /// The config to read it from [default: default]
-        #[arg(long, value_name = "NAME")]
-        config: Option<String>,
-    },
     /// Check every config file: keys, purposes, vendors, efforts and skill names
     Check,
 }
@@ -116,23 +104,7 @@ pub(super) fn orchestration_of(cwd: &Path) -> Result<(Table, Vec<String>), Error
 /// [`Error::Config`], [`Error::ConfigsInvalid`] from `check`, and [`Error::Stdout`].
 pub fn run(cwd: &Path, options: &ConfigOptions) -> Result<(), Error> {
     match &options.action {
-        Action::Init => {
-            let configs = Configs::of(cwd);
-            let outcome = if configs.write_default()? {
-                "wrote"
-            } else {
-                "unchanged"
-            };
-            print_line_to_stdout(&format!(
-                "{outcome} {}",
-                configs.path(DEFAULT_NAME).display()
-            ))
-        }
         Action::List => list(&configs_of(cwd)?),
-        Action::Show { purpose, config } => {
-            let config = config.as_deref().unwrap_or(DEFAULT_NAME);
-            show(cwd, &configs_of(cwd)?, config, purpose)
-        }
         Action::Check => check(cwd, &configs_of(cwd)?),
     }
 }
@@ -169,41 +141,6 @@ fn list(configs: &Configs) -> Result<(), Error> {
         }
     }
     print_to_stdout(&lines)
-}
-
-fn show(cwd: &Path, configs: &Configs, config: &str, purpose: &str) -> Result<(), Error> {
-    let resolved = configs.resolve(config, purpose)?;
-    let agent = &resolved.agent;
-    let vendor = agent.vendor.vendor();
-    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| PathBuf::from(cwd));
-    let invocation = vendor.invocation(&Request {
-        model: Some(&agent.model),
-        effort: Some(agent.effort),
-        cwd: &cwd,
-        session: None,
-        answer_schema: None,
-        no_subagents: false,
-    });
-    let mut command = vec![vendor.facts().binary.to_owned()];
-    command.extend(invocation.args);
-    let lines = [
-        [
-            purpose_line(purpose, agent),
-            field("config", &resolved.config),
-            field("config_file", &resolved.file),
-        ]
-        .join(" "),
-        field("command", &command.join(" ")),
-        format!(
-            "prompt: {PROMPT_SLOT} is the caller's prompt{}",
-            if agent.skills.is_empty() {
-                ""
-            } else {
-                ", after a preface that names each skill's SKILL.md"
-            }
-        ),
-    ];
-    print_to_stdout(&(lines.join("\n") + "\n"))
 }
 
 /// Checks each file by itself, so one wrong file does not hide the next.

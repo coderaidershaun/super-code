@@ -120,6 +120,13 @@ const LICENCE_STARTS: &[&str] = &[
 /// The first sentence of the comment that opens a file, if it has one. `head`
 /// is the start of the file.
 pub(super) fn leading_sentence(head: &str, syntax: &Syntax) -> Option<String> {
+    opening(head, syntax).map(|(sentence, _)| sentence)
+}
+
+/// The first sentence of the comment that opens a file, and how many lines
+/// the paragraph that holds it takes: the comment lines from its first word
+/// to the first empty comment line or the end of the comment.
+pub(super) fn opening(head: &str, syntax: &Syntax) -> Option<(String, usize)> {
     // Some editors start a file with a byte order mark, which is not part of
     // its first line.
     let head = head.strip_prefix('\u{feff}').unwrap_or(head);
@@ -127,8 +134,10 @@ pub(super) fn leading_sentence(head: &str, syntax: &Syntax) -> Option<String> {
     let mut is_licence = false;
     let mut closer = None;
     let mut lines_before = 0;
+    let mut start = None;
 
-    for line in head.lines() {
+    for (index, line) in head.lines().enumerate() {
+        let closer_before = closer;
         let part = comment_part(line, syntax, &mut closer);
 
         if let Some((body, _)) = part {
@@ -144,8 +153,13 @@ pub(super) fn leading_sentence(head: &str, syntax: &Syntax) -> Option<String> {
                 }
             } else if is_licence || (!has_started && starts_with_any(words, LICENCE_STARTS)) {
                 is_licence = true;
-            } else if push_words(&mut sentence, words) {
-                break;
+            } else {
+                if sentence.is_empty() {
+                    start = Some((index, closer_before));
+                }
+                if push_words(&mut sentence, words) {
+                    break;
+                }
             }
         }
 
@@ -168,7 +182,21 @@ pub(super) fn leading_sentence(head: &str, syntax: &Syntax) -> Option<String> {
         }
     }
 
-    (!sentence.is_empty()).then_some(sentence)
+    let (index, mut closer) = start?;
+    let mut lines = 0;
+    for line in head.lines().skip(index) {
+        let Some((body, is_last_line)) = comment_part(line, syntax, &mut closer) else {
+            break;
+        };
+        if plain_words(body.trim()).is_empty() {
+            break;
+        }
+        lines += 1;
+        if is_last_line {
+            break;
+        }
+    }
+    Some((sentence, lines))
 }
 
 /// Adds `words` to the end of `sentence`, cut at its first full stop, and

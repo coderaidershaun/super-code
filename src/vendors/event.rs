@@ -60,11 +60,6 @@ pub enum Event {
     Error {
         message: String,
     },
-    /// A line exactly as the vendor wrote it. Printed only on request.
-    Raw {
-        stream: Stream,
-        line: String,
-    },
     Result {
         run: i64,
         status: Status,

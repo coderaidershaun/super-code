@@ -44,11 +44,6 @@ fn the_result_lands_on_the_persons_branch_and_the_message_names_first_what_is_no
         git(&fake, &["status", "--porcelain"]).contains("?? draft.txt\n"),
         "the person's draft stays theirs, uncommitted"
     );
-    let applied = fake.refused(&["packets", "apply", "1"], 1);
-    assert!(
-        applied.contains("its result is committed on your branch already"),
-        "apply after the result landed: {applied}"
-    );
 
     // The fixer decides each finding; the one it leaves is named first.
     let fake = acting(
@@ -131,7 +126,6 @@ esac
         "base\n",
         "the branch is untouched"
     );
-    fake.stdout_of(&["packets", "apply", "1"]);
 }
 
 #[test]

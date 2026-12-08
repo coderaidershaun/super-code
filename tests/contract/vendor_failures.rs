@@ -134,7 +134,7 @@ fn a_vendor_that_fails_ends_its_run_as_failed_in_its_own_words() {
         "a missing vendor: {error}"
     );
     assert_eq!(
-        none.stdout_of(&["runs"]),
+        crate::support::listed_runs(&none),
         "",
         "no run is recorded for a missing vendor"
     );
@@ -147,7 +147,7 @@ fn refusal(binary: &str, fixture: &str, args: &[&str]) -> String {
     let error = fake.refused(args, 1);
     assert_eq!(fake.args(), None, "the vendor must not start: {args:?}");
     assert_eq!(
-        fake.stdout_of(&["runs"]),
+        crate::support::listed_runs(&fake),
         "",
         "no run may be recorded: {args:?}"
     );

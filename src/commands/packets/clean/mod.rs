@@ -31,7 +31,7 @@ use crate::packets::git::{self, GitError};
 use crate::packets::scope::{self, JobChange};
 use crate::store::{JobField, NewCleanStep, Store};
 use gate::Gate;
-use lens::Lens;
+use lens::{Lens, Openings};
 use record::Done;
 
 /// Clean up a verified job: one lens agent after another on the job's branch, then push it.
@@ -234,6 +234,10 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
                     architecture: false,
                     tests,
                     keeps_tests: after_tests,
+                    openings: match lens.as_str() {
+                        "commenting" | "small" => Openings::Job,
+                        _ => Openings::None,
+                    },
                 };
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
@@ -248,6 +252,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
                     architecture: true,
                     tests: false,
                     keeps_tests: after_tests,
+                    openings: Openings::None,
                 };
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
@@ -266,6 +271,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
                     architecture: false,
                     tests: false,
                     keeps_tests: after_tests,
+                    openings: Openings::Changed,
                 };
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }

@@ -17,14 +17,16 @@ fn real(text: &str) -> String {
 }
 
 #[test]
-fn install_and_init_set_a_project_up_once_and_never_overwrite_a_persons_file() {
-    // `install` writes one file for Claude and one that Codex and Antigravity share.
+fn init_sets_a_project_up_once_and_never_overwrites_a_persons_file() {
+    // `init` writes one file for Claude and one that Codex and Antigravity share.
     let fake = Fake::without_vendor();
-    assert_eq!(
-        fake.stdout_of(&["install"]),
-        "wrote path=.claude/commands/super-code.md vendors=claude\n\
-         wrote path=.agents/skills/super-code/SKILL.md vendors=codex,agy\n",
-        "install writes both entry points"
+    let first = init_stdout(&fake, &[]);
+    assert!(
+        first.contains(
+            "wrote path=.claude/commands/super-code.md vendors=claude\n\
+             wrote path=.agents/skills/super-code/SKILL.md vendors=codex,agy\n"
+        ),
+        "init writes both entry points:\n{first}"
     );
     let claude = fs::read_to_string(fake.project_file(CLAUDE_ENTRY)).expect("claude file");
     let agents = fs::read_to_string(fake.project_file(AGENTS_ENTRY)).expect("skill file");
@@ -54,24 +56,24 @@ fn install_and_init_set_a_project_up_once_and_never_overwrite_a_persons_file() {
             assert!(!text.contains(unsaid), "the {name} entry says `{unsaid}`");
         }
     }
-    assert_eq!(
-        fake.stdout_of(&["install", "--vendor", "agy"]),
-        "unchanged path=.agents/skills/super-code/SKILL.md vendors=agy\n",
-        "a second install changes nothing"
+    assert!(
+        init_stdout(&fake, &["--vendor", "agy"])
+            .contains("unchanged path=.agents/skills/super-code/SKILL.md vendors=agy\n"),
+        "a second init changes nothing"
     );
 
     // A changed file is left unless forced; a vendor with no entry point is refused.
     let path = fake.project_file(CLAUDE_ENTRY);
     fs::write(&path, "my own command\n").expect("edit");
     fs::remove_file(fake.project_file(AGENTS_ENTRY)).expect("remove");
-    let output = fake.super_code(&["install"]).output().expect("install");
+    let output = fake.super_code(&["init"]).output().expect("init");
     assert!(
         !output.status.success()
             && String::from_utf8_lossy(&output.stdout)
-                == "wrote path=.agents/skills/super-code/SKILL.md vendors=codex,agy\n"
+                .contains("wrote path=.agents/skills/super-code/SKILL.md vendors=codex,agy\n")
             && stderr_of(&output)
                 .contains("may hold your changes: .claude/commands/super-code.md; pass --force"),
-        "install leaves a changed file: {}",
+        "init leaves a changed file: {}",
         stderr_of(&output)
     );
     assert_eq!(
@@ -79,10 +81,10 @@ fn install_and_init_set_a_project_up_once_and_never_overwrite_a_persons_file() {
         "my own command\n",
         "the person's file is kept"
     );
-    assert_eq!(
-        fake.stdout_of(&["install", "--vendor", "claude", "--force"]),
-        "replaced path=.claude/commands/super-code.md vendors=claude\n",
-        "install --force replaces it"
+    assert!(
+        init_stdout(&fake, &["--vendor", "claude", "--force"])
+            .contains("replaced path=.claude/commands/super-code.md vendors=claude\n"),
+        "init --force replaces it"
     );
     assert!(
         fs::read_to_string(&path)
@@ -90,10 +92,10 @@ fn install_and_init_set_a_project_up_once_and_never_overwrite_a_persons_file() {
             .contains("super-code start"),
         "the replaced file"
     );
-    let cursor = fake.refused(&["install", "--vendor", "cursor"], 1);
+    let cursor = fake.refused(&["init", "--vendor", "cursor"], 1);
     assert!(
         cursor.contains("no /super-code entry point for cursor"),
-        "install for cursor: {cursor}"
+        "init for cursor: {cursor}"
     );
 
     // `init` writes what is missing, then checks, and is safe to run again.
@@ -124,30 +126,43 @@ fn install_and_init_set_a_project_up_once_and_never_overwrite_a_persons_file() {
         "init writes only the missing notes:\n{first}"
     );
     assert_eq!(
-        lines[3..7],
+        lines[3..5],
         [
             format!("wrote path={CLAUDE_ENTRY} vendors=claude").as_str(),
             &format!("wrote path={AGENTS_ENTRY} vendors=codex,agy"),
-            "ok config-orchestration.yaml",
-            "ok config-default.yaml purposes=1",
         ],
-        "init installs the entry points and checks the configs"
+        "init installs the entry points"
+    );
+    assert!(
+        lines[5].starts_with("wrote ")
+            && lines[5].ends_with("AGENTS.md")
+            && lines[6].starts_with("wrote ")
+            && lines[6].ends_with("CLAUDE.md"),
+        "init writes the codebase map and has CLAUDE.md import it:\n{first}"
+    );
+    assert_eq!(
+        lines[7..9],
+        [
+            "ok config-orchestration.yaml",
+            "ok config-default.yaml purposes=1"
+        ],
+        "init checks the configs"
     );
     let config = fake.config_path("default").display().to_string();
-    assert_eq!(lines[7], "", "a blank line before the statement");
+    assert_eq!(lines[9], "", "a blank line before the statement");
     assert_eq!(
-        real(lines[8]),
+        real(lines[10]),
         format!("Config file: {}", real(&config)),
         "the statement names the config"
     );
     assert_eq!(
-        lines[9], "It was there already, and differs from super-code's defaults.",
+        lines[11], "It was there already, and differs from super-code's defaults.",
         "the statement says the config is the person's"
     );
     assert!(
-        lines[10].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"),
+        lines[12].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"),
         "the statement says to check the models: {}",
-        lines[10]
+        lines[12]
     );
     let second = fake.stdout_of(&["init"]);
     assert!(
@@ -188,6 +203,62 @@ fn install_and_init_set_a_project_up_once_and_never_overwrite_a_persons_file() {
     assert!(
         second.contains("It was there already, and still holds super-code's default models.\n"),
         "init says the config still holds the defaults:\n{second}"
+    );
+
+    // The codebase map stays on top of AGENTS.md, CLAUDE.md imports it, and a
+    // stale map is replaced while the person's own text is kept.
+    let fake = Fake::without_vendor();
+    fs::write(fake.project_file("AGENTS.md"), "# Our rules\n\nBe kind.\n").expect("agents");
+    fs::write(fake.project_file("CLAUDE.md"), "Use tabs.").expect("claude");
+    let first = init_stdout(&fake, &[]);
+    let agents = fs::read_to_string(fake.project_file("AGENTS.md")).expect("agents");
+    fs::write(
+        fake.project_file("AGENTS.md"),
+        agents.replace("Start here.", "Old words."),
+    )
+    .expect("stale");
+    let second = init_stdout(&fake, &[]);
+    let third = init_stdout(&fake, &[]);
+    assert!(
+        first.contains("wrote ") && first.contains("AGENTS.md\n"),
+        "the map is written:\n{first}"
+    );
+    assert!(
+        agents.starts_with("<!-- super-code:codebase -->\n## Codebase map\n")
+            && agents.ends_with("<!-- /super-code:codebase -->\n\n# Our rules\n\nBe kind.\n"),
+        "the map is on top of the person's text:\n{agents}"
+    );
+    for line in [
+        "- `super-code codebase --only code --with-context`: the source files and what each is \
+         for. Start here.",
+        "- `super-code codebase --with-context`: add the first sentence of each source file's \
+         opening comment to its line.",
+        "`--for-human`: write the tree to CODEBASE.md instead of printing it",
+        "- `super-code smells`: list every flag comment",
+        "zig, perl).",
+    ] {
+        assert!(agents.contains(line), "no `{line}` in:\n{agents}");
+    }
+    assert_eq!(
+        fs::read_to_string(fake.project_file("CLAUDE.md")).expect("claude"),
+        "Use tabs.\n\n@AGENTS.md\n",
+        "CLAUDE.md imports AGENTS.md"
+    );
+    assert!(
+        second.contains("replaced ") && second.contains("unchanged "),
+        "a stale map is replaced:\n{second}"
+    );
+    assert_eq!(
+        fs::read_to_string(fake.project_file("AGENTS.md")).expect("agents"),
+        agents,
+        "the replaced map is the current one"
+    );
+    assert!(
+        third
+            .lines()
+            .filter(|line| line.ends_with("AGENTS.md") || line.ends_with("CLAUDE.md"))
+            .all(|line| line.starts_with("unchanged ")),
+        "a third init changes neither:\n{third}"
     );
 
     // A repository named by the environment does not replace the folder given.
@@ -265,4 +336,13 @@ fn every_command_finds_the_project_from_a_subfolder_and_a_nested_project_keeps_i
         inner.join(".super-code/config-default.yaml").is_file(),
         "the nested project's own folder wins over the outer repository's top"
     );
+}
+
+/// The stdout of `init` with `args`, whether or not its config check passes.
+fn init_stdout(fake: &Fake, args: &[&str]) -> String {
+    let output = fake
+        .super_code(&[&["init"], args].concat())
+        .output()
+        .expect("run super-code");
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }

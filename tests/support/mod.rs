@@ -400,3 +400,53 @@ pub fn only<'a>(events: &'a [Value], kind: &str) -> &'a Value {
 pub fn stderr_of(output: &std::process::Output) -> String {
     String::from_utf8(output.stderr.clone()).expect("utf8 stderr")
 }
+
+/// The recorded runs, newest first, one line each: the first line of `show`
+/// for every run; empty when the store holds none.
+pub fn listed_runs(fake: &Fake) -> String {
+    let newest = fake
+        .super_code(&["show"])
+        .output()
+        .expect("super-code runs");
+    let first = String::from_utf8_lossy(&newest.stdout);
+    let Some(count) = first
+        .split_whitespace()
+        .find_map(|field| field.strip_prefix("run="))
+        .and_then(|run| run.parse::<i64>().ok())
+    else {
+        return String::new();
+    };
+    (1..=count)
+        .rev()
+        .filter_map(|run| {
+            let shown = fake.super_code(&["show", &run.to_string()]).output().ok()?;
+            let text = String::from_utf8_lossy(&shown.stdout).into_owned();
+            text.lines().next().map(|line| format!("{line}\n"))
+        })
+        .collect()
+}
+
+/// `run --purpose <purpose> --fit-prompt improve <prompt>`: the prompt the
+/// run was given, None when it was refused before it started, and stderr.
+pub fn fitted_run(fake: &Fake, purpose: &str, prompt: &str) -> (Option<String>, String) {
+    let output = fake
+        .super_code(&[
+            "run",
+            "--purpose",
+            purpose,
+            "--fit-prompt",
+            "improve",
+            prompt,
+        ])
+        .output()
+        .expect("run super-code");
+    let stream = String::from_utf8_lossy(&output.stdout).into_owned();
+    let given = events(&stream)
+        .iter()
+        .find(|event| event["type"] == "started")
+        .map(|started| {
+            let record = fake.record(&started["run"].to_string());
+            record["prompt"].as_str().expect("prompt").to_owned()
+        });
+    (given, stderr_of(&output))
+}

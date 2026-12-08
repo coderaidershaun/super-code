@@ -11,9 +11,11 @@ mod clean;
 mod codebase;
 mod entry;
 mod languages;
+mod openings;
 mod packets;
 mod runs;
 mod setup;
+mod smells;
 #[allow(dead_code)]
 #[path = "../support/mod.rs"]
 mod support;

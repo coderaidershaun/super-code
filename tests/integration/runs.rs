@@ -1,5 +1,5 @@
 //! Provides the tests of a run's life as a process — stopped by its timeout, a
-//! signal, a kill or a halt, followed while it goes, its tokens counted as they come
+//! signal, a kill or a halt, its tokens counted as they come
 //! — to support runs that a person can stop and watch so that no vendor or tool is
 //! left working unwatched and no run loses its record.
 
@@ -91,7 +91,7 @@ fn a_run_that_passes_its_timeout_is_stopped_with_the_tools_its_vendor_started() 
         "the result keeps what the vendor said"
     );
     assert!(
-        fake.stdout_of(&["runs"])
+        crate::support::listed_runs(&fake)
             .starts_with("purpose=ask-codex label=- run=1 status=killed vendor=codex "),
         "the run is listed as killed"
     );
@@ -103,13 +103,13 @@ fn held(fake: &Fake) -> std::process::Child {
     fake.set("hold", "");
     let child = fake.spawn_super_code(&["run", "--purpose", "ask-codex", "x"]);
     wait_until("the run is recorded as running", || {
-        fake.stdout_of(&["runs"]).contains("status=running")
+        crate::support::listed_runs(fake).contains("status=running")
     });
     child
 }
 
 #[test]
-fn a_run_stopped_by_a_signal_a_kill_or_a_halt_keeps_its_record_and_one_that_ends_is_followed() {
+fn a_run_stopped_by_a_signal_a_kill_or_a_halt_keeps_its_record_and_ends_with_its_vendor() {
     // A terminate signal stops the vendor and closes the run as killed.
     let fake = Fake::replaying("codex", "codex_tool.jsonl");
     let mut recorder = held(&fake);
@@ -176,11 +176,6 @@ fn a_run_stopped_by_a_signal_a_kill_or_a_halt_keeps_its_record_and_one_that_ends
         ],
         "a killed recorder's events are kept"
     );
-    assert_eq!(
-        fake.stdout_of(&["follow", "1"]).lines().count(),
-        6,
-        "follow of a killed run ends"
-    );
 
     // A halt stops a live run within seconds.
     let fake = Fake::replaying("codex", "codex_tool.jsonl");
@@ -229,34 +224,6 @@ fn a_run_stopped_by_a_signal_a_kill_or_a_halt_keeps_its_record_and_one_that_ends
         (&json!("failed"), &json!("`codex` was ended by a signal")),
         "a vendor ended by a signal"
     );
-
-    // `follow` prints a live run to its end.
-    let fake = Fake::replaying("codex", "codex_tool.jsonl");
-    let mut recorder = held(&fake);
-    wait_until("the whole stream reaches the store", || {
-        fake.stdout_of(&["show", "1", "--events"])
-            .contains("\"done\"")
-    });
-    let follower = std::thread::scope(|scope| {
-        let follower = scope.spawn(|| fake.stdout_of(&["follow"]));
-        // Two polls of `follow` while the run is live and has nothing new.
-        std::thread::sleep(Duration::from_millis(500));
-        fake.release();
-        follower.join().expect("follow ends")
-    });
-    recorder.wait().expect("reap super-code");
-    let followed = events(&follower);
-    assert_eq!(
-        types(&followed).first(),
-        Some(&"started"),
-        "follow starts at the start"
-    );
-    assert_eq!(
-        only(&followed, "result")["status"],
-        "completed",
-        "follow ends with the result"
-    );
-    assert_eq!(followed.len(), 7, "follow prints every event once");
 
     // A run ends with its vendor, though a tool still holds its output open,
     // and the vendor is not told the repository of a hook super-code runs under.
@@ -329,7 +296,7 @@ fn a_halt_refuses_every_command_that_starts_work_until_a_person_clears_it() {
         "watch --once shows the halt first"
     );
 
-    let commands: [&[&str]; 5] = [
+    let commands: [&[&str]; 4] = [
         &["run", "--purpose", "ask-claude", "x"],
         &[
             "decision",
@@ -338,7 +305,6 @@ fn a_halt_refuses_every_command_that_starts_work_until_a_person_clears_it() {
             "--format",
             r#"{"type":"object"}"#,
         ],
-        &["prompt", "--vendor", "claude", "x"],
         &["start", "--vendor", "claude", "x"],
         &["orchestrators", "a brief"],
     ];
@@ -350,7 +316,11 @@ fn a_halt_refuses_every_command_that_starts_work_until_a_person_clears_it() {
         );
     }
     assert_eq!(fake.calls(), 0, "no vendor may start");
-    assert_eq!(fake.stdout_of(&["runs"]), "", "no run may be recorded");
+    assert_eq!(
+        crate::support::listed_runs(&fake),
+        "",
+        "no run may be recorded"
+    );
 
     assert_eq!(
         fake.refused(&["halt", "clear"], 1),

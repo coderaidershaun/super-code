@@ -36,14 +36,13 @@ clean: { small_below: 50, small: code-lens, lenses: [], lens_timeout_s: 60 }
 
 #[test]
 fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
-    // `config init` writes the default once and never overwrites it.
+    // The default is written once, by the first command that needs it, and an
+    // edit is never overwritten.
     let fake = bare_project();
     let path = fake.work().join(".super-code/config-default.yaml");
-    assert_eq!(
-        fake.stdout_of(&["config", "init"]),
-        "wrote ./.super-code/config-default.yaml\n",
-        "the first init"
-    );
+    fake.super_code(&["config", "list"])
+        .output()
+        .expect("config list");
     let written = fs::read_to_string(&path).expect("the default config");
     assert!(
         written.starts_with("# Which agent does each kind of work")
@@ -55,10 +54,13 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
         "code-lens: { vendor: claude, model: haiku, effort: low }\n",
     )
     .expect("edit");
-    assert_eq!(
-        fake.stdout_of(&["config", "init"]),
-        "unchanged ./.super-code/config-default.yaml\n",
-        "the second init"
+    let again = fake
+        .super_code(&["config", "list"])
+        .output()
+        .expect("config list");
+    assert!(
+        !stderr_of(&again).contains("wrote"),
+        "an edited config is not written again"
     );
     assert_eq!(
         fs::read_to_string(&path).expect("the edited config"),
@@ -213,54 +215,6 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     );
     assert_eq!(fake.args(), None, "no refused run starts the vendor");
 
-    // `config show` resolves a purpose to the vendor's command without running it.
-    let fake = Fake::without_vendor();
-    fake.install("codex");
-    fake.write_config(
-        "default",
-        "code-clean-audit: { vendor: codex, model: gpt-5.6-terra, effort: high }\n",
-    );
-    fake.write_config(
-        "cheap",
-        "code-lens: { vendor: claude, model: haiku, effort: low, skills: [code-tdd] }\n",
-    );
-    assert_eq!(
-        fake.stdout_of(&[
-            "config",
-            "show",
-            "--purpose",
-            "code-lens",
-            "--config",
-            "cheap"
-        ]),
-        "purpose=code-lens vendor=claude model=haiku effort=low skills=code-tdd config=cheap \
-         config_file=config-cheap.yaml\n\
-         command=\"claude -p --output-format stream-json --verbose \
-         --dangerously-skip-permissions --model haiku --effort low\"\n\
-         prompt: <prompt> is the caller's prompt, after a preface that names each skill's SKILL.md\n",
-        "config show of the named config's purpose"
-    );
-    assert_eq!(
-        fake.stdout_of(&[
-            "config",
-            "show",
-            "--purpose",
-            "code-clean-audit",
-            "--config",
-            "cheap"
-        ]),
-        format!(
-            "purpose=code-clean-audit vendor=codex model=gpt-5.6-terra effort=high skills=- \
-             config=cheap config_file=config-default.yaml\n\
-             command=\"codex exec --json --dangerously-bypass-approvals-and-sandbox \
-             --skip-git-repo-check -m gpt-5.6-terra -c model_reasoning_effort=\\\"high\\\" -C {} -\"\n\
-             prompt: <prompt> is the caller's prompt\n",
-            fake.work().display()
-        ),
-        "config show of a purpose from the default"
-    );
-    assert_eq!(fake.args(), None, "config show runs nothing");
-
     // `config check` reports each file and fails when one is invalid.
     let fake = Fake::without_vendor();
     fake.install_super_skills();
@@ -400,7 +354,7 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
         "a skill super-skills does not hold"
     );
     assert_eq!(
-        with.stdout_of(&["runs"]),
+        crate::support::listed_runs(&with),
         "",
         "no run is recorded for a missing skill"
     );

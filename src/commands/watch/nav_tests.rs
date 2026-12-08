@@ -77,11 +77,16 @@ fn counted(mut run: RunRecord, output: i64, from: &str, status: &str) -> RunReco
 /// started a helper, and a lens. Run 7 started on its own, outside any job.
 pub(super) fn sample() -> WatchData {
     let mut worker = run(4, "freehand", Some(3), Some("1"));
-    worker.skills = vec!["code-tdd".to_owned(), "code-essentials".to_owned()];
+    worker.skills = ["code-essentials", "code-tdd", "code-philosophy"]
+        .map(str::to_owned)
+        .to_vec();
     worker.skills_read = vec!["code-tdd/SKILL.md".to_owned()];
+    let mut lens = run(6, "code-clean-prune", None, Some("1"));
+    lens.skills = vec!["code-smells".to_owned()];
+    lens.skills_read = vec!["code-smells/SKILL.md".to_owned()];
     let runs = vec![
         run(7, "freehand", None, None),
-        run(6, "code-clean-prune", None, Some("1")),
+        lens,
         counted(
             run(5, "freehand", Some(4), Some("1")),
             500,
@@ -195,9 +200,16 @@ fn the_tree_hangs_names_and_counts_each_run_and_the_keys_move_through_it() {
     );
     assert!(row.is_live, "a run below the job is at work");
     assert_eq!(worker.tokens, "1.2k", "the worker's own count");
+    assert_eq!(worker.detail, "run 4  freehand", "the worker's detail");
+    let opened = |name: &str, opened| (name.to_owned(), opened);
     assert_eq!(
-        worker.detail, "run 4  freehand  skills 1/2 opened",
-        "the worker's detail"
+        worker.skills,
+        [
+            opened("code-essentials", false),
+            opened("code-tdd", true),
+            opened("code-philosophy", false)
+        ],
+        "the worker's skills, the opened one marked"
     );
     assert_eq!(
         worker.model, "haiku-5-5",

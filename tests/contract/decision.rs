@@ -66,7 +66,7 @@ fn a_decision_prints_one_fitting_value_or_nothing_whichever_vendor_answers() {
         directory.display()
     );
     assert!(
-        fake.stdout_of(&["runs"])
+        crate::support::listed_runs(&fake)
             .starts_with("purpose=system-1 label=- run=1 status=completed"),
         "the decision is a recorded run"
     );
@@ -114,7 +114,7 @@ fn a_decision_prints_one_fitting_value_or_nothing_whichever_vendor_answers() {
     }
     assert_eq!(refusing.args(), None, "a refused format starts no vendor");
     assert_eq!(
-        refusing.stdout_of(&["runs"]),
+        crate::support::listed_runs(&refusing),
         "",
         "a refused format records no run"
     );
@@ -191,7 +191,7 @@ fn a_decision_prints_one_fitting_value_or_nothing_whichever_vendor_answers() {
          \"yes\" or \"no\". Answer again with one JSON value that fits it, and nothing else.",
         "the retry says what does not fit"
     );
-    let runs = fake.stdout_of(&["runs"]);
+    let runs = crate::support::listed_runs(&fake);
     let lines: Vec<&str> = runs.lines().collect();
     assert!(
         lines[0].starts_with("purpose=system-1 label=\"is seventeen a prime number, b…, retry 1\" run=2 status=completed")

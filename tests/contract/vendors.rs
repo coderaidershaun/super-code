@@ -256,7 +256,6 @@ fn claude_and_codex_are_started_headless_and_their_streams_become_the_same_event
         "ask-codex",
         "--cwd",
         elsewhere.to_str().expect("utf8 path"),
-        "--raw",
         PROMPT,
     ]));
     assert!(
@@ -292,14 +291,11 @@ fn claude_and_codex_are_started_headless_and_their_streams_become_the_same_event
             .starts_with("hi\n"),
         "its output"
     );
-    let raw: Vec<&Value> = shell
-        .iter()
-        .filter(|event| event["type"] == "raw")
-        .collect();
+    let raw = events(&fake.stdout_of(&["show", "1", "--raw"]));
     assert_eq!(
         raw.len(),
         7,
-        "--raw adds six stdout lines and one stderr line"
+        "the raw lines are six of stdout and one of stderr"
     );
     assert!(
         raw.iter().any(|line| line["stream"] == "stderr")

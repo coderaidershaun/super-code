@@ -70,15 +70,11 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
 
     // A job: its facts and the tree of its agents.
     let data = sample();
-    let lines = screen(
-        &data,
-        &opened(
-            std::slice::from_ref(&job_one),
-            &[job_one.clone(), Node::Run(2)],
-        ),
-        140,
-        30,
+    let nav = opened(
+        std::slice::from_ref(&job_one),
+        &[job_one.clone(), Node::Run(2)],
     );
+    let lines = screen(&data, &nav, 140, 30);
     let text = lines.join("\n");
     assert!(
         lines[0].contains("◆ super-code watch   home › job 1"),
@@ -108,6 +104,33 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
     assert!(
         helper.contains("● ") && helper.contains("▶ running") && helper.contains("≈1.5k"),
         "the helper row: {helper}"
+    );
+    // Under a run with skills, one line names each in full, the opened ones
+    // marked, inside the tree and joined to its child; it wraps only when the
+    // width forces it.
+    let at = |needle: &str| lines.iter().position(|line| line.contains(needle));
+    let worker_at = at("└─ worker freehand 4").expect("a worker row");
+    assert!(
+        lines[worker_at + 1].contains("   │ skills code-essentials  ✓code-tdd  code-philosophy "),
+        "the worker's skills line:\n{text}"
+    );
+    let lens_at = at("code-clean-prune").expect("a lens row");
+    assert!(
+        lines[lens_at + 1].contains("  skills ✓code-smells "),
+        "the lens's skills line:\n{text}"
+    );
+    let narrow = screen(&data, &nav, 50, 30);
+    let worker_at = narrow
+        .iter()
+        .position(|line| line.contains("worker"))
+        .expect("a narrow worker row");
+    assert!(
+        narrow[worker_at + 1].contains("skills code-essentials  ✓code-tdd")
+            && narrow[worker_at + 2]
+                .trim_end_matches([' ', '│'])
+                .ends_with("code-philosophy"),
+        "the skills wrap only when the width forces it:\n{}",
+        narrow.join("\n")
     );
     assert!(
         lines[29].contains("store /project/.super-code/runs.db"),

@@ -1,4 +1,4 @@
-//! Provides the tests of the way into a job — `prompt` and `run` fit a prompt to the
+//! Provides the tests of the way into a job — `run` fits a prompt to the
 //! model that receives it, and `start` fits the request to the lead and makes a job
 //! folder — to support a first request a person makes with one command so that each
 //! step says what it did and changes nothing it should not.
@@ -8,7 +8,7 @@ use std::fs;
 use serde_json::json;
 
 use crate::support::streams::claude_stream;
-use crate::support::{Fake, events, only, stderr_of};
+use crate::support::{Fake, events, fitted_run, only, stderr_of};
 
 /// system-1 and prompt-improve on the fake `claude`, the lead with one skill,
 /// and one purpose to run.
@@ -64,21 +64,18 @@ fn answers(fake: &Fake, reasons: &[&str], improve: bool, prompt: &str) {
     fake.set("stdout", &claude_stream(r#"{"done":true}"#));
 }
 
-/// What `super-code prompt --vendor claude <args> VAGUE` printed, and its note.
-fn prompted(fake: &Fake, args: &[&str]) -> (String, String) {
-    let output = fake
-        .super_code(&[&["prompt", "--vendor"], args, &[VAGUE]].concat())
-        .output()
-        .expect("prompt");
-    assert!(
-        output.status.success(),
-        "prompt {args:?}: {}",
-        stderr_of(&output)
+/// The prompt `run --fit-prompt improve` gave a purpose of `vendor` and `model`
+/// for VAGUE, with a newline, and its note.
+fn prompted(fake: &Fake, vendor: &str, model: &str) -> (String, String) {
+    fake.write_config(
+        "default",
+        &format!("{CONFIG}ask: {{ vendor: {vendor}, model: {model}, effort: medium }}\n"),
     );
-    (
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr_of(&output),
-    )
+    if vendor == "cursor" {
+        fake.install("cursor-agent");
+    }
+    let (given, stderr) = fitted_run(fake, "ask", VAGUE);
+    (format!("{}\n", given.unwrap_or_default()), stderr)
 }
 
 #[test]
@@ -86,11 +83,11 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
     // A major finding: the prompt is improved, and both texts are recorded.
     let fake = fitting();
     answers(&fake, &["no_done", "tier"], true, IMPROVED);
-    let (stdout, stderr) = prompted(&fake, &["claude", "--model", "opus"]);
+    let (stdout, stderr) = prompted(&fake, "claude", "opus");
     assert_eq!(stdout, format!("{IMPROVED}\n"), "the improved prompt");
     assert!(
         stderr.starts_with(
-            "note: improve=yes for claude/claude-opus-5-5/- (no_done, tier): prompt improved (runs 1 and 2)\n"
+            "note: improve=yes for claude/claude-opus-5-5/medium (no_done, tier): prompt improved (runs 1 and 2)\n"
         ) && stderr.contains("advice: tier: Is the model too small for this?"),
         "the note and the advice: {stderr}"
     );
@@ -132,15 +129,19 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
     // No major finding: unchanged after one call, the model's own yes overruled.
     let fake = fitting();
     answers(&fake, &["tier"], true, IMPROVED);
-    let (stdout, stderr) = prompted(&fake, &["claude"]);
+    let (stdout, stderr) = prompted(&fake, "claude", "sonnet");
     assert_eq!(stdout, format!("{VAGUE}\n"), "an unchanged prompt");
     assert!(
         stderr.starts_with(
-            "note: improve=no for claude/(default)/- (tier): the prompt goes through unchanged (run 1)\n"
+            "note: improve=no for claude/(default)/medium (tier): the prompt goes through unchanged (run 1)\n"
         ),
         "no major finding: {stderr}"
     );
-    assert_eq!(fake.calls(), 1, "no rewrite is asked");
+    assert_eq!(
+        fake.calls(),
+        2,
+        "the check and the run: no rewrite is asked"
+    );
 
     // A rewrite that drops a path, or that has the same words, is not kept.
     for (rewrite, said) in [
@@ -155,7 +156,7 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
     ] {
         let fake = fitting();
         answers(&fake, &["no_done"], true, rewrite);
-        let (stdout, stderr) = prompted(&fake, &["claude"]);
+        let (stdout, stderr) = prompted(&fake, "claude", "sonnet");
         assert!(
             stdout == format!("{VAGUE}\n") && stderr.contains(said),
             "{rewrite}: {stderr}"
@@ -166,7 +167,7 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
     let fake = fitting();
     fake.set("stdout", "");
     fake.set("exit", "1");
-    let (stdout, stderr) = prompted(&fake, &["claude"]);
+    let (stdout, stderr) = prompted(&fake, "claude", "sonnet");
     assert!(
         stdout == format!("{VAGUE}\n") && stderr.starts_with("note: the prompt check failed"),
         "a failed check: {stderr}"
@@ -175,7 +176,7 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
     // A vendor with no notes is checked with the default layers, and gets nothing appended.
     let fake = fitting();
     answers(&fake, &[], false, "");
-    let (stdout, stderr) = prompted(&fake, &["cursor"]);
+    let (stdout, stderr) = prompted(&fake, "cursor", "gpt-5.4-medium");
     assert_eq!(
         (stdout.as_str(), stderr.as_str()),
         (
@@ -293,7 +294,7 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
     let notes = fake.config_path("prompt");
     fs::remove_file(&notes).expect("remove notes");
     answers(&fake, &[], false, "");
-    let (_, stderr) = prompted(&fake, &["cursor"]);
+    let (_, stderr) = prompted(&fake, "cursor", "gpt-5.4-medium");
     assert!(
         stderr.starts_with("note: wrote "),
         "the notes are written: {stderr}"
@@ -305,7 +306,7 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
         "the built-in notes"
     );
     fs::write(&notes, NOTES).expect("edit notes");
-    let (_, stderr) = prompted(&fake, &["cursor"]);
+    let (_, stderr) = prompted(&fake, "cursor", "gpt-5.4-medium");
     assert!(
         !stderr.contains("wrote"),
         "edited notes are not written again: {stderr}"

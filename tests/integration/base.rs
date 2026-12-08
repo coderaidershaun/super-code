@@ -75,11 +75,6 @@ fn the_validated_commit_holds_the_persons_tree_and_the_hooks_say_and_nothing_a_c
             && refused.contains("lint: out.txt is not allowed"),
         "verify under a refusing hook: {refused}"
     );
-    assert!(
-        fake.refused(&["packets", "apply", "1"], 1)
-            .contains("verify 1` first"),
-        "apply after a refusal"
-    );
     fs::remove_file(&refusing).expect("fix");
     assert!(
         fake.stdout_of(&["packets", "verify", "1"])

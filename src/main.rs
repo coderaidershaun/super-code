@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use super_code::commands::{
-    check, codebase, config, decision, follow, halt, init, install, orchestrators, packets, prompt,
-    run, runs, show, start, tree, vendors, watch,
+    check, codebase, config, decision, halt, init, orchestrators, packets, run, show, start, tree,
+    vendors, watch,
 };
 use super_code::error::{Error, HALT_EXIT};
 
@@ -30,19 +30,16 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Codebase(codebase::CodebaseOptions),
+    Smells(codebase::SmellsOptions),
     Run(Box<run::RunOptions>),
-    Runs(runs::RunsOptions),
     Show(show::ShowOptions),
-    Follow(follow::FollowOptions),
     Vendors(vendors::VendorsOptions),
     Watch(watch::WatchOptions),
     Config(config::ConfigOptions),
     Decision(decision::DecisionOptions),
     Start(start::StartOptions),
-    Prompt(prompt::PromptOptions),
     Orchestrators(orchestrators::OrchestratorsOptions),
     Init(init::InitOptions),
-    Install(install::InstallOptions),
     Halt(halt::HaltOptions),
     Packets(packets::PacketsOptions),
     Check(check::CheckOptions),
@@ -63,19 +60,16 @@ fn main() -> ExitCode {
 
     match cli.command {
         Command::Codebase(options) => finish(codebase::run(&here, options)),
+        Command::Smells(options) => finish(codebase::smells(&here, options)),
         Command::Run(options) => finish(run::run(&cwd, *options)),
-        Command::Runs(options) => finish(runs::run(&cwd, &options)),
         Command::Show(options) => finish(show::run(&cwd, &options)),
-        Command::Follow(options) => finish(follow::run(&cwd, &options)),
         Command::Vendors(options) => finish(vendors::run(&cwd, &options)),
         Command::Watch(options) => finish(watch::run(&cwd, &options)),
         Command::Config(options) => finish(config::run(&cwd, &options)),
         Command::Decision(options) => finish(decision::run(&cwd, options)),
         Command::Start(options) => finish(start::run(&cwd, options)),
-        Command::Prompt(options) => finish(prompt::run(&cwd, options)),
         Command::Orchestrators(options) => finish(orchestrators::run(&cwd, &options)),
         Command::Init(options) => finish(init::run(&cwd, &options)),
-        Command::Install(options) => finish(install::run(&cwd, &options)),
         Command::Halt(options) => finish(halt::run(&cwd, &options)),
         Command::Packets(options) => finish(packets::run(&cwd, &options)),
         Command::Check(options) => finish(check::run(&cwd, &options)),

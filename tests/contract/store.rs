@@ -8,7 +8,7 @@ use std::fs;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use crate::support::{Fake, events, fixture_path, only};
+use crate::support::{Fake, events, fixture_path, listed_runs, only};
 
 const TWO_PURPOSES: &str = "\
 code-lens: { vendor: claude, model: opus, effort: high }
@@ -101,11 +101,6 @@ fn a_run_is_recorded_once_and_every_command_reads_it_the_same_way() {
         printed,
         "show --events"
     );
-    assert_eq!(
-        fake.stdout_of(&["follow", "1"]),
-        printed,
-        "follow of an ended run"
-    );
     let raw = events(&fake.stdout_of(&["show", "1", "--raw"]));
     let fixture = fs::read_to_string(fixture_path("claude_tool.jsonl")).expect("fixture");
     let stdout_lines: Vec<&str> = raw
@@ -124,29 +119,19 @@ fn a_run_is_recorded_once_and_every_command_reads_it_the_same_way() {
         "show --raw: stderr"
     );
 
-    // `runs`: newest first, filtered by vendor and status.
+    // the runs, newest first.
     fake.install("codex");
     fake.set("exit", "3");
     fake.super_code(&["run", "--purpose", "ask-codex", "x"])
         .assert()
         .failure();
-    let all = fake.stdout_of(&["runs"]);
+    let all = listed_runs(&fake);
     let all: Vec<&str> = all.lines().collect();
     assert_eq!(all.len(), 2, "runs: {all:?}");
     assert!(
         all[0].starts_with("purpose=ask-codex label=- run=2 status=failed vendor=codex model=gpt-5.6-luna effort=low ")
             && all[1].starts_with("purpose=ask-claude label=- run=1 status=completed vendor=claude "),
         "runs, newest first: {all:?}"
-    );
-    let failed = fake.stdout_of(&["runs", "--status", "failed"]);
-    assert!(
-        failed.lines().count() == 1 && failed.contains(" run=2 "),
-        "runs --status: {failed}"
-    );
-    let claude = fake.stdout_of(&["runs", "--vendor", "claude", "--limit", "5"]);
-    assert!(
-        claude.contains(" run=1 ") && !claude.contains(" run=2 "),
-        "runs --vendor: {claude}"
     );
 
     // A run tells its agent its own id and the store, and records its parent, job and packet.
@@ -197,17 +182,18 @@ fn a_run_is_recorded_once_and_every_command_reads_it_the_same_way() {
         "the store's folder keeps its configs in git and nothing else"
     );
 
-    // `show` and `follow` name a run that is not recorded.
+    // `show` names a run that is not recorded.
     let none = Fake::without_vendor();
     let empty = none.refused(&["show"], 1);
     assert!(
         empty.starts_with("error: no run is recorded in "),
         "show of an empty store: {empty}"
     );
-    let missing = none.refused(&["follow", "7"], 1);
+    fake.stdout_of(&["show"]);
+    let missing = fake.refused(&["show", "7"], 1);
     assert!(
         missing.starts_with("error: run 7 is not in "),
-        "follow of no run: {missing}"
+        "show of no run: {missing}"
     );
 }
 
@@ -327,10 +313,7 @@ fn the_purpose_label_and_overrides_of_a_run_are_recorded_beside_what_chose_them(
         "the override is recorded"
     );
     let start = "purpose=code-lens label=\"auth module\" run=4 status=completed vendor=claude ";
-    assert!(
-        fake.stdout_of(&["runs"]).starts_with(start),
-        "the label in runs"
-    );
+    assert!(listed_runs(&fake).starts_with(start), "the label in runs");
     let shown = fake.stdout_of(&["show"]);
     assert!(
         shown.starts_with(start) && shown.contains(" overridden=model:opus "),
@@ -400,7 +383,7 @@ fn a_store_of_an_older_version_keeps_its_runs_and_one_of_another_version_is_refu
     fs::create_dir_all(&store).expect("store folder");
     store_of_version_2(&store);
 
-    let runs = fake.stdout_of(&["runs"]);
+    let runs = listed_runs(&fake);
     assert!(
         runs.starts_with("purpose=p label=- run=1 status=completed vendor=claude model=haiku "),
         "the old run is listed: {runs}"
@@ -433,7 +416,7 @@ fn a_store_of_an_older_version_keeps_its_runs_and_one_of_another_version_is_refu
             ))
             .expect("a store of another version");
         drop(connection);
-        let refused = other.refused(&["runs"], 1);
+        let refused = other.refused(&["show"], 1);
         assert!(
             refused.contains("was made by another version of super-code; move or delete it"),
             "a store of version {version}: {refused}"

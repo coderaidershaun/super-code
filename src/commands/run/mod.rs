@@ -95,10 +95,6 @@ pub struct RunOptions {
     #[arg(long)]
     allow_inexact: bool,
 
-    /// Also print each line the vendor writes, as `raw` events
-    #[arg(long)]
-    raw: bool,
-
     /// Stop the run when it takes longer than this
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<u64>,
@@ -164,7 +160,6 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
         prompt,
         allow_inexact: options.allow_inexact,
         prints_events: true,
-        prints_raw: options.raw,
         timeout_seconds: options.timeout,
         resumed_from: options.resume,
         answer_schema: None,
@@ -228,7 +223,6 @@ pub(in crate::commands) struct Execution<'a> {
     pub(in crate::commands) prompt: String,
     pub(in crate::commands) allow_inexact: bool,
     pub(in crate::commands) prints_events: bool,
-    pub(in crate::commands) prints_raw: bool,
     pub(in crate::commands) timeout_seconds: Option<u64>,
     pub(in crate::commands) resumed_from: Option<i64>,
     pub(in crate::commands) answer_schema: Option<AnswerSchema<'a>>,
@@ -326,7 +320,6 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         store,
         run,
         prints_events: execution.prints_events,
-        prints_raw: execution.prints_raw,
     };
     recorder.emit(&Event::Started {
         run,

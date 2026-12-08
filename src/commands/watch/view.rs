@@ -32,8 +32,10 @@ pub struct RowText {
     pub tokens: String,
     pub spend: String,
     pub hit: String,
-    /// The run's number, purpose and skills, or the job's request.
+    /// The run's number and purpose, or the job's request.
     pub detail: String,
+    /// Each skill the run was given, and whether it opened a file of it.
+    pub skills: Vec<(String, bool)>,
 }
 
 /// What a node and every run below it spent, as far as the store knows.
@@ -172,16 +174,22 @@ pub fn counted(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// How many given skills a tool call of the run named a file of.
-pub fn skills_opened(run: &RunRecord) -> usize {
+/// The mark in front of a skill the run opened, for a screen without colour
+/// and for `watch --once`.
+pub const OPENED: &str = "✓";
+
+/// Each given skill, and whether a tool call of the run named a file of it.
+pub fn skills_of(run: &RunRecord) -> Vec<(String, bool)> {
     run.skills
         .iter()
-        .filter(|skill| {
-            run.skills_read
+        .map(|skill| {
+            let opened = run
+                .skills_read
                 .iter()
-                .any(|file| file.split('/').next() == Some(skill.as_str()))
+                .any(|file| file.split('/').next() == Some(skill.as_str()));
+            (skill.clone(), opened)
         })
-        .count()
+        .collect()
 }
 
 /// The word for the step of the workflow a decision belongs to, in place of
@@ -225,17 +233,9 @@ pub fn step_sentence(run: &RunRecord) -> Option<String> {
     Some(sentence)
 }
 
-/// `run 12  freehand  skills 1/2 opened`.
+/// `run 12  freehand`.
 fn run_detail(run: &RunRecord) -> String {
-    let mut detail = format!("run {}  {}", run.run, run.purpose);
-    if !run.skills.is_empty() {
-        detail.push_str(&format!(
-            "  skills {}/{} opened",
-            skills_opened(run),
-            run.skills.len()
-        ));
-    }
-    detail
+    format!("run {}  {}", run.run, run.purpose)
 }
 
 impl WatchData {
@@ -293,6 +293,7 @@ impl WatchData {
                     spend: spend_text(&spent),
                     hit: hit_text(spent.tokens),
                     detail: job.request.clone().unwrap_or_else(dash),
+                    skills: Vec::new(),
                 })
             }
             Node::Run(id) => {
@@ -314,6 +315,7 @@ impl WatchData {
                     spend: spend_text(&spent),
                     hit: hit_text(spent.tokens),
                     detail: run_detail(run),
+                    skills: skills_of(run),
                 })
             }
         }

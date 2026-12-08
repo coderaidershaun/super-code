@@ -1,6 +1,6 @@
 //! Provides the tests of a job's worktrees — each orchestrator started detached in
 //! its own copy of the person's tree, writers in worktrees of their own, the merge,
-//! `verify` and `apply`, and the edges of each — to support jobs in real repositories
+//! `verify`, and the edges of each — to support jobs in real repositories
 //! so that no step loses the person's work or takes a file that is not the job's.
 
 use std::fs;
@@ -234,7 +234,7 @@ fn a_writer_gets_its_own_worktree_and_a_run_that_outlives_done_holds_the_merge()
 }
 
 #[test]
-fn merge_verify_and_apply_bring_only_the_jobs_files_to_the_person_and_only_at_the_end() {
+fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_end() {
     // Merge, verify with `apply: none`, then apply and remove by hand.
     let (fake, packets) = started(VALIDATION, &[]);
     fs::create_dir_all(packets[0].1.join("__pycache__")).expect("cache folder");
@@ -302,7 +302,7 @@ fn merge_verify_and_apply_bring_only_the_jobs_files_to_the_person_and_only_at_th
     );
     assert!(
         !fake.project_file("out.txt").exists(),
-        "nothing reaches the person's tree before apply"
+        "nothing reaches the person's tree"
     );
     let again = fake.refused(&["packets", "merge", "1"], 1);
     assert!(
@@ -319,16 +319,6 @@ fn merge_verify_and_apply_bring_only_the_jobs_files_to_the_person_and_only_at_th
         ),
         "remove of the only copy: {only_copy}"
     );
-    assert_eq!(
-        fake.stdout_of(&["packets", "apply", "1"]),
-        "applied job=1 files=3\n",
-        "apply"
-    );
-    assert_eq!(
-        fs::read_to_string(fake.project_file("out.txt")).expect("out"),
-        "hello\n",
-        "the applied file"
-    );
     let folder = packets[0]
         .1
         .parent()
@@ -336,7 +326,7 @@ fn merge_verify_and_apply_bring_only_the_jobs_files_to_the_person_and_only_at_th
         .to_path_buf();
     fs::write(folder.join(".DS_Store"), "x").expect("a stray file");
     assert_eq!(
-        fake.stdout_of(&["packets", "remove", "1"]),
+        fake.stdout_of(&["packets", "remove", "1", "--force"]),
         "removed job=1 worktrees=3 branches=3\n",
         "remove"
     );
@@ -416,10 +406,5 @@ fn merge_verify_and_apply_bring_only_the_jobs_files_to_the_person_and_only_at_th
             && report
                 .contains("M1 FAIL on the merged tree (passed in o1's tree): exit 1 (expected 0)"),
         "verify of a broken result:\n{report}"
-    );
-    let apply = fake.refused(&["packets", "apply", "1"], 1);
-    assert!(
-        apply.contains("run `super-code packets verify 1` first"),
-        "apply before verify: {apply}"
     );
 }
