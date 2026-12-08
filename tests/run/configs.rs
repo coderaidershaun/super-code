@@ -303,3 +303,49 @@ fn config_check_reports_each_file_and_fails_when_one_is_invalid() {
         "{errors}"
     );
 }
+
+#[test]
+fn every_command_finds_the_project_from_a_subfolder_and_a_nested_project_keeps_its_own() {
+    let fake = Fake::without_vendor();
+    let made = crate::support::test_git()
+        .args(["init", "-q"])
+        .current_dir(fake.work())
+        .status()
+        .expect("git");
+    assert!(made.success());
+    let deep = fake.work().join("src/deep");
+    fs::create_dir_all(&deep).expect("a subfolder");
+    let in_folder = |folder: &std::path::Path, args: &[&str]| {
+        let output = fake
+            .super_code(args)
+            .current_dir(folder)
+            .env_remove("SUPER_CODE_STORE")
+            .assert()
+            .success();
+        String::from_utf8(output.get_output().stdout.clone()).expect("utf8")
+    };
+
+    fake.super_code(&["halt", "raise", "test-halt", "raised at the top"])
+        .env_remove("SUPER_CODE_STORE")
+        .assert()
+        .code(3);
+    let seen = in_folder(&deep, &["halt", "show"]);
+    let listed = in_folder(&deep, &["config", "list"]);
+
+    assert!(seen.contains("test-halt"), "the store of the top: {seen}");
+    assert!(listed.contains("purpose="), "{listed}");
+    assert!(
+        !deep.join(".super-code").exists(),
+        "nothing new in the subfolder"
+    );
+    assert!(!fake.work().join("src/.super-code").exists());
+
+    let inner = fake.work().join("inner");
+    fs::create_dir_all(inner.join(".super-code")).expect("a nested project");
+    fs::create_dir_all(inner.join("x")).expect("its subfolder");
+    in_folder(&inner.join("x"), &["config", "list"]);
+    assert!(
+        inner.join(".super-code/config-default.yaml").is_file(),
+        "the nested project's own folder wins over the outer repository's top"
+    );
+}

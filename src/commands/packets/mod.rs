@@ -120,7 +120,7 @@ enum Action {
     },
 }
 
-/// The job a command works on, in the project at the current directory.
+/// The job a command works on, in the project the command was started in.
 pub(super) struct JobPlace {
     pub(super) project: PathBuf,
     pub(super) job: String,
