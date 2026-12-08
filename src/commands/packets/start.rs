@@ -165,7 +165,10 @@ pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         let branch = format!("super-code/{}/{}", place.job, packet.id);
         git::add_worktree(&top, &worktree, &branch, &base).map_err(worktree_failed)?;
         store.set_packet(&packet.job, &packet.id, PacketField::Branch, &branch)?;
-        let tree = worktree.join(&inside);
+        let tree = match inside.as_os_str().is_empty() {
+            true => worktree,
+            false => worktree.join(&inside),
+        };
         let run = start_one(place, store, packet, &tree, config, &base)?;
         let tree_text = tree.display().to_string();
         store.set_packet(&packet.job, &packet.id, PacketField::Tree, &tree_text)?;
@@ -210,6 +213,17 @@ fn start_one(
         .parent()
         .unwrap_or(Path::new("."))
         .to_path_buf();
+    // The orchestrator and its workers call `super-code` by name, so this very
+    // binary comes first on their PATH, installed or not.
+    let mut path: Vec<PathBuf> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    if let Some(folder) = binary.parent() {
+        path.insert(0, folder.to_path_buf());
+    }
+    let path = std::env::join_paths(path).map_err(|error| Error::Io {
+        path: binary.clone(),
+        source: std::io::Error::other(error),
+    })?;
     let mut child = Command::new(&binary)
         .arg("run")
         .args(["--purpose", ORCHESTRATION, "--config", config])
@@ -224,6 +238,7 @@ fn start_one(
         .env("SUPER_CODE_PACKET", &packet.dir)
         .env("SUPER_CODE_STORE", &store_folder)
         .env("SUPER_CODE_BASE", base)
+        .env("PATH", path)
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(errors)

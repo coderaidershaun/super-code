@@ -5,6 +5,7 @@ mod halt;
 mod packets;
 mod read;
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -89,6 +90,12 @@ impl Store {
     pub fn open(folder: &Path) -> Result<Store, Error> {
         // The store holds prompts and transcripts, so Git must never pick it up.
         ensure_folder(folder).map_err(|source| Error::Io {
+            path: folder.to_path_buf(),
+            source,
+        })?;
+        // A real path, so that the store named to a child in another folder
+        // is this same store.
+        let folder = fs::canonicalize(folder).map_err(|source| Error::Io {
             path: folder.to_path_buf(),
             source,
         })?;

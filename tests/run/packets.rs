@@ -249,3 +249,23 @@ fn a_run_tells_its_agent_its_own_id_and_records_its_parent_job_and_packet() {
     assert_eq!(record["job"], "3");
     assert_eq!(record["packet"], "/jobs/3/o2");
 }
+
+#[test]
+fn a_store_named_by_a_relative_path_reaches_the_agent_as_a_real_path() {
+    let fake = Fake::replaying("claude", "claude_tool.jsonl");
+
+    fake.super_code(&["run", "--purpose", "ask-claude", "x"])
+        .env("SUPER_CODE_STORE", "relative-store")
+        .assert()
+        .success();
+
+    let environment = fake.environment();
+    let store = environment
+        .lines()
+        .find_map(|line| line.strip_prefix("SUPER_CODE_STORE="))
+        .expect("the store is named");
+    assert!(
+        store.starts_with('/') && store.ends_with("/work/relative-store"),
+        "{store}"
+    );
+}

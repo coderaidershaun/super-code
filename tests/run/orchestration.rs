@@ -198,6 +198,17 @@ fn start_runs_each_orchestrator_detached_with_its_packet_and_no_sub_agent_tool()
         seen_text |= stdin.contains("Write out.txt with the word hello.\n\n## How this job runs\n");
     }
     assert!(seen_switch && seen_text);
+    let binary_folder = assert_cmd::cargo::cargo_bin("super-code");
+    let binary_folder = binary_folder
+        .parent()
+        .expect("a folder")
+        .display()
+        .to_string();
+    assert!(
+        fake.environment()
+            .contains(&format!("PATH={binary_folder}:")),
+        "super-code is first on the orchestrator's PATH"
+    );
     let prompt =
         fs::read_to_string(fake.project_file(".super-code/jobs/1/o1/prompt.md")).expect("prompt");
     assert!(prompt.contains("- Worker: `super-code run --purpose freehand --cwd "));
