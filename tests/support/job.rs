@@ -49,7 +49,7 @@ pub fn project() -> Fake {
     fs::create_dir_all(&job).expect("job folder");
     fs::write(
         job.join("brief.md"),
-        "# Brief: the greeting\n\n## Goal\nWrite out.txt.\n",
+        "# Brief: the greeting\n\n## Goal\nWrite out.txt. It holds the word hello, and nothing else of the project changes.\n",
     )
     .expect("brief");
     fs::write(

@@ -64,6 +64,12 @@ fn subject(place: &JobPlace) -> String {
     if first.chars().count() <= SUBJECT_LIMIT {
         return first;
     }
+    // A long goal whose first sentence fits is cut at that sentence.
+    if let Some((sentence, _)) = first.split_once(". ")
+        && sentence.chars().count() < SUBJECT_LIMIT
+    {
+        return format!("{sentence}.");
+    }
     let mut cut = String::new();
     for word in first.split_whitespace() {
         if cut.chars().count() + word.chars().count() + 1 > SUBJECT_LIMIT - 3 {
