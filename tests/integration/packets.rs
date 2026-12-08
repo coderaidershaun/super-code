@@ -160,8 +160,25 @@ fn a_job_is_made_ready_only_when_every_packet_keeps_the_rules_and_its_screen_is_
         "ready names a check of the validation file:\n{faults}"
     );
 
-    // A job that keeps the rules: the screen, the setup and a hash that holds.
+    // A tier whose skills cannot be had: refused before anything starts, with no halt.
     let fake = written(VALIDATION);
+    let strong = "tier-strong: { vendor: claude, model: opus, effort: high";
+    fake.write_config(
+        "default",
+        &CONFIG.replace(strong, &format!("{strong}, skills: [code-tdd]")),
+    );
+    let refused = fake.refused(&["packets", "ready", "1"], 1);
+    assert!(
+        refused.contains(
+            "job 1: nothing was started: the skills code-tdd need `super-skills`, which is not \
+             on PATH"
+        ) && refused.contains("then run `super-code packets ready 1` again")
+            && fake.stdout_of(&["halt", "show"]).is_empty(),
+        "ready without a tier's skills: {refused}"
+    );
+    fake.write_config("default", CONFIG);
+
+    // A job that keeps the rules: the screen, the setup and a hash that holds.
     let screen = fake.stdout_of(&["packets", "ready", "1"]);
     assert!(
         screen.starts_with(

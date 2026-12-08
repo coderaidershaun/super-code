@@ -193,6 +193,7 @@ A fault of the work and a fault of the workflow are treated differently. A faile
 - On a fault of the workflow, `super-code` raises a **halt**. It prints one fixed line on stderr, `super-code HALT: <code>: <message>`, and exits with status 3.
 - The halt is recorded in the store. While it is open, every command that starts work refuses with the same line, and every running run is stopped within about a second.
 - A Postgres database that cannot be reached is a halt too, `store-unreachable`, but one that nothing records and nothing needs to clear: every command refuses with the reason until the database answers. A run that loses it tries again for ten seconds, then stops its agent; it leaves a note in `.super-code/`, and the first command that reaches the database again records why the run ended and raises the halt `store-lost` for a person to clear.
+- A fault found before any agent of a job works is a refusal, not a halt: there is nothing to stop, so there should be nothing to clear. `super-code start` refuses a lead whose skills cannot be had, `packets ready` refuses a job whose orchestrators or tiers name one, and a run outside a job refuses too. Each says what to install or fix. The same fault met by a run of a job is a halt.
 - An agent can raise a halt itself with `super-code halt raise`.
 - Only a person clears it, at a terminal, by typing the halt's code back: `super-code halt clear`. An agent's shell has no terminal, so an agent cannot clear it.
 - These guards, like the rule that only an orchestrator records its checks, stop mistakes, not a determined agent: one that fakes a terminal or edits the store can pass them. That is accepted; hardening super-code against its own agents would be the over-control it avoids.
@@ -293,7 +294,7 @@ A skill is a folder of Markdown rules, such as `code-tdd`. Skills come from [sup
 
 1. The caller passes a purpose and a prompt, and may name a config.
 2. `super-code` reads the config and finds the vendor, model, effort level and skills for that purpose.
-3. It checks them. A vendor it does not know or an effort the vendor cannot run stops the run before anything starts. A skill in a config that does not exist raises a halt (rule 8); one given with `--skills` refuses the run.
+3. It checks them. A vendor it does not know or an effort the vendor cannot run stops the run before anything starts. A skill that does not exist refuses the run, whether a config names it or `--skills` does; when a config names it and the run is part of a job, that is a halt (rule 8).
 4. It fetches the skills and adds a short note to the top of the prompt that says where they are.
 5. It starts the vendor's CLI and streams the events.
 6. It saves the run and its events to the store as they arrive, and the tokens of each model call where the vendor reports them as it goes.

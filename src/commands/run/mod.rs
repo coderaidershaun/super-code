@@ -306,9 +306,8 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
     // A resumed session has read its skills; only a new one is handed them.
     let ingested = match plan.session {
         Some(_) => None,
-        None => {
-            skills::ingest(&plan.cwd, &plan.skills).map_err(|error| skills_halt(store, &error))?
-        }
+        None => skills::ingest(&plan.cwd, &plan.skills)
+            .map_err(|error| no_skills(store, &plan, error))?,
     };
     let prompt = match &ingested {
         Some(ingested) => ingested.preface() + &prompt,
@@ -466,8 +465,13 @@ fn environment(store: &Store, run: i64, plan: &Plan) -> Vec<(String, String)> {
 }
 
 /// A skill that cannot be had is a fault of the workflow, not of the work: the
-/// config names something the library does not give.
-fn skills_halt(store: &Store, error: &SkillsError) -> Error {
+/// config names something the library does not give. In a job that is a halt,
+/// so every agent of the job stops; a run of no job only refuses, and leaves
+/// nothing to clear.
+fn no_skills(store: &Store, plan: &Plan, error: SkillsError) -> Error {
+    if plan.job.is_none() {
+        return error.into();
+    }
     let code = match error {
         SkillsError::UnknownSkill { .. } | SkillsError::NotInstalled { .. } => halt::SKILL_MISSING,
         _ => halt::SKILLS_FAILED,

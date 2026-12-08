@@ -10,16 +10,18 @@ use super::super::fit::{self, Calls};
 use super::super::orchestration::checked_table;
 use super::super::stdout::print_to_stdout;
 use super::choice;
+use super::clean::CLEAN_ORCHESTRATION;
 use super::screen::{SETUP_FILE, SHORT_HASH, job_hash, screen, setup_lines};
 use super::{JobPlace, job_error, packets_of};
 use crate::config::orchestration::Confirm;
 use crate::config::prompt::Receiver;
-use crate::config::{Configs, DEFAULT_NAME};
+use crate::config::{Configs, DEFAULT_NAME, TIERS, tier_purpose};
 use crate::error::Error;
 use crate::halt;
 use crate::packets::{
     FITTED_FILE, JOB_FILE, MAX_JOB_WORDS, VALIDATION_FILE, file_hash, read_validation, sha256,
 };
+use crate::skills;
 use crate::store::{PacketRecord, Store};
 
 /// The purpose of each orchestrator of a job.
@@ -79,6 +81,31 @@ fn refuse_if_started(place: &JobPlace, store: &Store) -> Result<(), Error> {
     ))
 }
 
+/// Refuses a job whose orchestrators or agents would be started with a skill
+/// that cannot be had. Found here it is a refusal with nothing to clear; found
+/// by a run of the job it is a halt, with every orchestrator at work.
+fn refuse_without_skills(place: &JobPlace, config: &str) -> Result<(), Error> {
+    let configs = configs_of(&place.project)?;
+    let mut named = Vec::new();
+    let tiers = TIERS.map(tier_purpose);
+    for purpose in [ORCHESTRATION, CLEAN_ORCHESTRATION]
+        .into_iter()
+        .chain(tiers.iter().map(String::as_str))
+    {
+        named.extend(configs.resolve(config, purpose)?.agent.skills);
+    }
+    named.sort();
+    named.dedup();
+    skills::check_names(&named).map_err(|error| {
+        let problem = format!(
+            "nothing was started: {error}. Install or update `super-skills`, or change the \
+             skills in the config, then run `super-code packets ready {}` again",
+            place.job
+        );
+        job_error(&place.job, &problem)
+    })
+}
+
 /// # Errors
 /// [`Error::PacketsInvalid`] when a file breaks a rule, the halts of a faulty
 /// table or policy and `prompt-fit-failed`, and the errors of the store, the
@@ -97,6 +124,7 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         });
     }
 
+    refuse_without_skills(place, config)?;
     let had_default = Configs::of(&place.project).path(DEFAULT_NAME).exists();
     let agent = configs_of(&place.project)?
         .resolve(config, ORCHESTRATION)?
