@@ -7,9 +7,9 @@ use super::data::{Tokens, WatchData, is_tally, tokens_of};
 use super::nav::{Kind, Nav, Node};
 use crate::store::RunRecord;
 
-/// What the home screen says when the store holds no run.
-pub const NO_RUN: &str = "This store holds no run. Runs are recorded in the project's .super-code \
-     folder: the nearest one above where super-code was started, else the top of its git tree.";
+/// What the home screen says when the store holds no run of the project.
+pub const NO_RUN: &str = "This store holds no run. Runs are recorded for the project: the nearest \
+     folder above where super-code was started that holds .super-code, else the top of its git tree.";
 
 /// One row of a screen.
 #[derive(Debug, Clone, PartialEq, Eq)]

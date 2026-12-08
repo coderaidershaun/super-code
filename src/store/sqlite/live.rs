@@ -3,11 +3,12 @@
 
 use rusqlite::params;
 
-use super::{Store, stored_count};
+use super::Sqlite;
 use crate::error::Error;
+use crate::store::records::stored_count;
 use crate::vendors::event::Usage;
 
-impl Store {
+impl Sqlite {
     /// Notes the tokens summed so far from the vendor's report of each model
     /// call. A run that has ended keeps the counts it ended with.
     ///
@@ -42,5 +43,20 @@ impl Store {
             params![run, files],
         );
         noted.map(|_| ()).map_err(|source| self.failure(source))
+    }
+
+    /// Marks a run that stopped at `seconds` since 1970 as killed, if it is
+    /// still running.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn kill_lost_run(&self, run: i64, seconds: f64) -> Result<(), Error> {
+        let killed = self.connection.execute(
+            "UPDATE run SET status = 'killed', \
+             ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?2, 'unixepoch') \
+             WHERE id = ?1 AND status = 'running'",
+            params![run, seconds],
+        );
+        killed.map(|_| ()).map_err(|source| self.failure(source))
     }
 }

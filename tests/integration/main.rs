@@ -9,6 +9,7 @@ mod base;
 mod check;
 mod clean;
 mod codebase;
+mod database;
 mod entry;
 mod languages;
 mod openings;

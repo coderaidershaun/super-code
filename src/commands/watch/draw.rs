@@ -127,10 +127,14 @@ fn top_bar(data: &WatchData, nav: &Nav, width: u16) -> Line<'static> {
     Line::from(spans)
 }
 
-/// An open halt above all, since no work goes on; else on the home screen the
+/// A store that cannot be read above all, since what shows may be old; then
+/// an open halt, since no work goes on; else on the home screen the
 /// counts of jobs and runs, and below it how deep the node in view is, then
 /// the kinds from the top of its tree with the current one marked.
 fn rail_bar(data: &WatchData, nav: &Nav) -> Line<'static> {
+    if let Some(problem) = &data.unreadable {
+        return Line::styled(format!(" ■ STORE {problem}"), theme::halt());
+    }
     if let Some(halt) = data.halts.first() {
         let more = match data.halts.len() {
             1 => String::new(),

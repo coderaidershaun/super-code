@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::vendors::{Effort, Refusal, Request, VendorName};
 
-/// The folder of a project that holds its configs, and by default its run store.
+/// The folder of a project that holds its configs, its job folders and its database settings.
 pub const FOLDER: &str = ".super-code";
 pub const DEFAULT_NAME: &str = "default";
 /// The tiers an orchestrator starts agents on, smallest first; each is the
@@ -300,8 +300,8 @@ pub fn built_in_purposes() -> BTreeMap<String, Agent> {
 }
 
 /// The folder ignores everything in Git but itself, the configs and the
-/// policy, which are meant to be committed; the run store beside them holds
-/// prompts and transcripts.
+/// policy, which are meant to be committed; the run store and the database
+/// settings beside them hold prompts, transcripts and a password.
 const GITIGNORE: &str = "*\n!.gitignore\n!config-*.yaml\n!policy.md\n";
 /// The `.gitignore` of a folder made before the policy, which kept it out.
 const GITIGNORE_BEFORE_POLICY: &str = "*\n!.gitignore\n!config-*.yaml\n";

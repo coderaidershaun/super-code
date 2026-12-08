@@ -85,7 +85,12 @@ fn finish(result: Result<(), Error>) -> ExitCode {
     let Err(error) = result else {
         return ExitCode::SUCCESS;
     };
-    if let Error::Halted { code, message } = &error {
+    let halt = match &error {
+        Error::Halted { code, message } => Some((code.as_str(), message.clone())),
+        Error::StoreUnreachable { .. } => Some(("store-unreachable", error.to_string())),
+        _ => None,
+    };
+    if let Some((code, message)) = halt {
         let line = format!("super-code HALT: {code}: {message}").replace(['\r', '\n'], " ");
         let _ = writeln!(std::io::stderr(), "{line}");
         return ExitCode::from(HALT_EXIT);

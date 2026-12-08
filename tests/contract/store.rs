@@ -362,10 +362,10 @@ fn the_purpose_label_and_overrides_of_a_run_are_recorded_beside_what_chose_them(
 /// A store of version 2 that holds one run, as super-code wrote it then.
 fn store_of_version_2(folder: &std::path::Path) {
     let old = Connection::open(folder.join("runs.db")).expect("open");
-    old.execute_batch(include_str!("../../src/store/schema.sql"))
+    old.execute_batch(include_str!("../../src/store/sqlite/schema.sql"))
         .expect("tables");
     old.execute_batch(
-        "DROP TABLE halt; DROP TABLE validated_commit; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; \
+        "DROP TABLE halt; DROP TABLE validated_commit; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; DROP TABLE project; \
          ALTER TABLE run DROP COLUMN parent; ALTER TABLE run DROP COLUMN job; \
          ALTER TABLE run DROP COLUMN packet; ALTER TABLE run DROP COLUMN tokens_from; \
          ALTER TABLE run DROP COLUMN skills_read; ALTER TABLE run DROP COLUMN step; PRAGMA user_version = 2; \
@@ -403,7 +403,7 @@ fn a_store_of_an_older_version_keeps_its_runs_and_one_of_another_version_is_refu
         .expect("open")
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 8, "the store is of the current version");
+    assert_eq!(version, 9, "the store is of the current version");
 
     for version in [1, 99] {
         let other = Fake::without_vendor();

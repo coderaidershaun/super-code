@@ -70,14 +70,13 @@ pub(super) fn run_agent_in(
         .args(["--label", &label])
         .arg("--cwd")
         .arg(&project);
-    let store_folder = cleanup.store.path().parent().unwrap_or(Path::new("."));
     let status = command
         .args(["--timeout", &seconds.to_string()])
         .arg("--prompt-file")
         .arg(&prompt_path)
         .current_dir(&project)
         .env("SUPER_CODE_JOB", &cleanup.place.job)
-        .env("SUPER_CODE_STORE", store_folder)
+        .envs(cleanup.store.child_environment())
         .env("SUPER_CODE_BASE", &cleanup.base)
         .env("PATH", path)
         // The clean-up is no build orchestrator's worker.

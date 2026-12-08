@@ -181,3 +181,12 @@ CREATE TABLE IF NOT EXISTS clean_step (
     at       TEXT    NOT NULL,
     PRIMARY KEY (job, step)
 ) WITHOUT ROWID;
+
+-- The project this file records: its identity, and the repository and host it
+-- was last opened in. One row; the Postgres store keeps one row per project.
+CREATE TABLE IF NOT EXISTS project (
+    id         TEXT NOT NULL PRIMARY KEY,
+    repo       TEXT NOT NULL,
+    host       TEXT NOT NULL,
+    first_seen TEXT NOT NULL
+);

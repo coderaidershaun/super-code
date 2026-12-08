@@ -2,21 +2,10 @@
 //! a fault of the workflow so that every command sees the same open halt.
 
 use rusqlite::{Row, params};
-use serde::Serialize;
 
-use super::{NOW, Store};
+use super::{NOW, Sqlite};
 use crate::error::Error;
-
-/// A halt as the store holds it.
-#[derive(Serialize, Debug, Clone)]
-pub struct OpenHalt {
-    pub id: i64,
-    pub code: String,
-    pub message: String,
-    pub raised_by_run: Option<i64>,
-    pub raised_at: String,
-    pub cleared_at: Option<String>,
-}
+use crate::store::records::OpenHalt;
 
 fn halt_of(row: &Row<'_>) -> rusqlite::Result<OpenHalt> {
     Ok(OpenHalt {
@@ -29,7 +18,7 @@ fn halt_of(row: &Row<'_>) -> rusqlite::Result<OpenHalt> {
     })
 }
 
-impl Store {
+impl Sqlite {
     /// Records a halt and returns its id.
     ///
     /// # Errors

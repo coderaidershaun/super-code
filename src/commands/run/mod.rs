@@ -331,7 +331,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         label: plan.label.as_deref(),
         config: &plan.config,
         config_file: &plan.config_file,
-        overridden: plan.overridden.as_ref().map(ToString::to_string),
+        overridden: plan.overridden.clone(),
         skills: &plan.skills,
         skills_version: skills_version.as_deref(),
         vendor: vendor_name,
@@ -390,7 +390,10 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         packet: plan.packet.as_deref(),
         skills: skill_files,
     };
-    let finished = pump::run_to_end(&launch, plan.vendor.normaliser(), &recorder)?;
+    // A run that lost the store has stopped its agent; the note makes the
+    // next command that reaches the store record why.
+    let finished = pump::run_to_end(&launch, plan.vendor.normaliser(), &recorder)
+        .inspect_err(|error| store.note_lost_run(run, error))?;
     match finished.halted {
         Some(halt) => Err(Error::Halted {
             code: halt.code,
@@ -446,12 +449,12 @@ fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), Error> {
 }
 
 /// What the agent and every tool it starts are told: its own run, so a run it
-/// starts names it as parent; the store, so they all record in one place; and
-/// the job and packet it works for.
+/// starts names it as parent; the database and project, so they all record in
+/// one place; and the job and packet it works for.
 fn environment(store: &Store, run: i64, plan: &Plan) -> Vec<(String, String)> {
     let mut set = vec![(halt::RUN_VARIABLE.to_owned(), run.to_string())];
-    if let Some(folder) = store.path().parent() {
-        set.push(("SUPER_CODE_STORE".to_owned(), folder.display().to_string()));
+    for (name, value) in store.child_environment() {
+        set.push((name.to_owned(), value));
     }
     if let Some(job) = &plan.job {
         set.push((plan::JOB_VARIABLE.to_owned(), job.clone()));

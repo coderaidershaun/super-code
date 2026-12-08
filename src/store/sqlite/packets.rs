@@ -4,83 +4,13 @@
 
 use rusqlite::types::ToSql;
 use rusqlite::{OptionalExtension, Row, params};
-use serde::Serialize;
 use serde_json::Value;
 
-use super::{NOW, Store};
+use super::{NOW, Sqlite};
 use crate::error::Error;
-
-/// One request of a person, from its job folder on.
-#[derive(Serialize, Debug, Clone)]
-pub struct JobRecord {
-    pub id: String,
-    pub dir: String,
-    pub status: String,
-    pub confirmed_hash: Option<String>,
-    pub confirmed_at: Option<String>,
-    pub said: Option<String>,
-    pub base: Option<String>,
-    pub merged_tree: Option<String>,
-    pub stop_reason: Option<String>,
-}
-
-/// One orchestrator's packet.
-#[derive(Serialize, Debug, Clone)]
-pub struct PacketRecord {
-    pub job: String,
-    pub id: String,
-    pub label: String,
-    pub dir: String,
-    pub status: String,
-    pub job_hash: Option<String>,
-    pub fit: Option<Value>,
-    pub decision: Option<Value>,
-    pub validation_hash: Option<String>,
-    pub run_id: Option<i64>,
-    pub tree: Option<String>,
-    pub branch: Option<String>,
-    pub step_up_told: bool,
-}
-
-/// One result of one check.
-#[derive(Serialize, Debug, Clone)]
-pub struct CheckRecord {
-    pub id: i64,
-    pub check_id: String,
-    pub result: String,
-    pub evidence: String,
-    pub source: String,
-    pub phase: String,
-    pub by_run: Option<i64>,
-    pub tree_hash: Option<String>,
-    /// The round of the loop this result counted in; 0 when it did not count.
-    pub counted: i64,
-    pub at: String,
-}
-
-/// A result to record.
-pub struct NewCheck<'a> {
-    pub job: &'a str,
-    pub packet: &'a str,
-    pub check_id: &'a str,
-    pub result: &'a str,
-    pub evidence: &'a str,
-    pub source: &'a str,
-    pub phase: &'a str,
-    pub by_run: Option<i64>,
-    pub tree_hash: Option<&'a str>,
-}
-
-/// A column of `packet` that a command sets on its own.
-#[derive(Clone, Copy)]
-pub enum PacketField {
-    Status,
-    Decision,
-    RunId,
-    Tree,
-    Branch,
-    StepUpTold,
-}
+use crate::store::records::{
+    CheckRecord, FieldValue, JobField, JobRecord, NewCheck, PacketField, PacketRecord,
+};
 
 impl PacketField {
     fn column(self) -> &'static str {
@@ -93,15 +23,6 @@ impl PacketField {
             PacketField::StepUpTold => "step_up_told",
         }
     }
-}
-
-/// A column of `job` that a command sets on its own.
-#[derive(Clone, Copy)]
-pub enum JobField {
-    Status,
-    Base,
-    MergedTree,
-    StopReason,
 }
 
 impl JobField {
@@ -167,7 +88,7 @@ fn check_of(row: &Row<'_>) -> rusqlite::Result<CheckRecord> {
     })
 }
 
-impl Store {
+impl Sqlite {
     fn change(&self, sql: &str, values: &[&dyn ToSql]) -> Result<usize, Error> {
         self.connection
             .execute(sql, values)
@@ -214,7 +135,7 @@ impl Store {
 
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn set_job(&self, id: &str, field: JobField, value: &dyn ToSql) -> Result<(), Error> {
+    pub fn set_job(&self, id: &str, field: JobField, value: &dyn FieldValue) -> Result<(), Error> {
         let sql = format!("UPDATE job SET {} = ?2 WHERE id = ?1", field.column());
         self.change(&sql, params![id, value]).map(|_| ())
     }
@@ -299,7 +220,7 @@ impl Store {
         job: &str,
         id: &str,
         field: PacketField,
-        value: &dyn ToSql,
+        value: &dyn FieldValue,
     ) -> Result<(), Error> {
         let sql = format!(
             "UPDATE packet SET {} = ?3 WHERE job = ?1 AND id = ?2",
