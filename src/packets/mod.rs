@@ -2,11 +2,13 @@
 //! as files in the job folder, to support starting orchestrators deterministically so
 //! that every orchestrator is held to what the person confirmed.
 
+pub mod coverage;
 mod flags;
 pub mod git;
 pub mod newfiles;
 pub mod runner;
 pub mod scope;
+pub mod testfiles;
 pub mod validation;
 
 use std::fs;
