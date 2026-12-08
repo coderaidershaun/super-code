@@ -258,19 +258,31 @@ fn agent_of(decision: &Value, purpose: &str) -> String {
     format!("{purpose} = {triple}")
 }
 
-/// The pattern and roles of a decision, as lines of the confirmation screen.
-pub(super) fn screen_lines(decision: &Value) -> Vec<String> {
-    let Some(choice) = choice_of(decision) else {
-        return Vec::new();
-    };
-    let mut pattern = format!(
-        "   pattern: {} ({})",
-        choice.pattern,
-        reasons(&choice.because)
-    );
+/// `fan-out+critic`: the pattern and each addition, short enough for a row.
+pub(super) fn pattern_tag(decision: &Value) -> Option<String> {
+    let choice = choice_of(decision)?;
+    let mut tag = choice.pattern;
+    for (add, _) in &choice.adds {
+        tag.push_str(&format!("+{add}"));
+    }
+    Some(tag)
+}
+
+/// `fan-out (decomposable, not sequential) + critic (hard_to_judge)`: the
+/// pattern and each addition with the conditions that chose it.
+pub(super) fn pattern_reasons(decision: &Value) -> Option<String> {
+    let choice = choice_of(decision)?;
+    let mut pattern = format!("{} ({})", choice.pattern, reasons(&choice.because));
     for (add, because) in &choice.adds {
         pattern.push_str(&format!(" + {add} ({})", because.join(", ")));
     }
+    Some(pattern)
+}
+
+/// `worker: freehand = claude/opus/high; step-up freehand-hard = ...`: each
+/// role with the vendor, model and effort its purposes had at `ready`.
+pub(super) fn roles_text(decision: &Value) -> Option<String> {
+    let choice = choice_of(decision)?;
     let roles: Vec<String> = choice
         .roles
         .iter()
@@ -282,12 +294,27 @@ pub(super) fn screen_lines(decision: &Value) -> Vec<String> {
             line
         })
         .collect();
-    let mut lines = vec![pattern, format!("   {}", roles.join("; "))];
-    if !choice.stepped_up_by.is_empty() {
-        lines.push(format!(
-            "   stepped up from the start: {}",
-            choice.stepped_up_by.join(", ")
-        ));
+    Some(roles.join("; "))
+}
+
+/// The facts that started every role on its step-up purpose, if any did.
+pub(super) fn stepped_up_by(decision: &Value) -> Option<String> {
+    let choice = choice_of(decision)?;
+    (!choice.stepped_up_by.is_empty()).then(|| choice.stepped_up_by.join(", "))
+}
+
+/// The pattern and roles of a decision, as lines of the screen of `ready`.
+pub(super) fn screen_lines(decision: &Value) -> Vec<String> {
+    let (Some(choice), Some(pattern), Some(roles)) = (
+        choice_of(decision),
+        pattern_reasons(decision),
+        roles_text(decision),
+    ) else {
+        return Vec::new();
+    };
+    let mut lines = vec![format!("   pattern: {pattern}"), format!("   {roles}")];
+    if let Some(facts) = stepped_up_by(decision) {
+        lines.push(format!("   stepped up from the start: {facts}"));
     }
     if choice.roles.len() > 1 {
         lines.push(format!(

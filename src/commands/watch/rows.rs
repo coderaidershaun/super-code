@@ -1,5 +1,5 @@
 //! Provides the rows panel of `super-code watch`, as many columns as the width holds,
-//! to support any terminal so that a narrow one still shows state and tokens.
+//! to support any terminal so that a narrow one still shows state, tokens and each pattern.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
@@ -111,17 +111,55 @@ fn plain(is_selected: bool) -> Style {
     }
 }
 
-/// The name cell: the live mark, the guide, the kind and the name, cut to `width`.
+/// The kind of an orchestrator whose pattern would not fit after its name.
+const SHORT_ORCHESTRATOR: &str = "orch";
+
+/// The fewest columns a label keeps when the pattern after it needs room.
+const LABEL_LEAST: usize = 8;
+
+/// The name and, for an orchestrator, its pattern after it, in `room`
+/// columns. The label gives way first, down to [`LABEL_LEAST`], then the pattern.
+fn name_and_pattern(name: &str, pattern: Option<&str>, room: usize) -> (String, String) {
+    let Some(pattern) = pattern else {
+        return (ellipsis(name, room), String::new());
+    };
+    let tag = format!(" {pattern}");
+    let label_room = room
+        .saturating_sub(text_width(&tag))
+        .max(LABEL_LEAST.min(text_width(name)))
+        .min(room);
+    let label = ellipsis(name, label_room);
+    let tag_room = room.saturating_sub(text_width(&label));
+    match tag_room > 2 {
+        true => (label, ellipsis(&tag, tag_room)),
+        false => (label, String::new()),
+    }
+}
+
+/// The name cell: the live mark, the guide, the kind, the name and an
+/// orchestrator's pattern, cut to `width`.
 fn name_cell(text: &RowText, guide: String, width: u16, is_selected: bool) -> Line<'static> {
     let (mark, mark_style) = theme::live(text.is_live);
-    let kind = text.kind.name();
-    let room = usize::from(width)
-        .saturating_sub(text_width(mark) + 1 + text_width(&guide) + kind.len() + 1);
+    let room_after = |kind: &str| {
+        usize::from(width)
+            .saturating_sub(text_width(mark) + 1 + text_width(&guide) + kind.len() + 1)
+    };
+    let mut kind = text.kind.name();
+    // A narrow name column keeps the pattern whole by shortening the kind.
+    if let Some(pattern) = &text.pattern {
+        let wants = 1 + text_width(pattern) + LABEL_LEAST.min(text_width(&text.name));
+        if room_after(kind) < wants {
+            kind = SHORT_ORCHESTRATOR;
+        }
+    }
+    let room = room_after(kind);
+    let (name, pattern) = name_and_pattern(&text.name, text.pattern.as_deref(), room);
     Line::from(vec![
         Span::styled(format!("{mark} "), mark_style),
         Span::styled(guide, theme::faint()),
         Span::styled(format!("{kind} "), theme::kind(text.kind)),
-        Span::styled(ellipsis(&text.name, room), plain(is_selected)),
+        Span::styled(name, plain(is_selected)),
+        Span::styled(pattern, theme::pattern()),
     ])
 }
 
@@ -220,6 +258,20 @@ mod tests {
             .into_iter()
             .map(|(column, _)| column)
             .collect()
+    }
+
+    #[test]
+    fn the_label_gives_way_to_the_pattern_down_to_a_few_columns() {
+        let fit = |room| name_and_pattern("Billing export", Some("fan-out+critic"), room);
+        assert_eq!(fit(40), ("Billing export".into(), " fan-out+critic".into()));
+        assert_eq!(fit(24), ("Billing…".into(), " fan-out+critic".into()));
+        assert_eq!(fit(14), ("Billing…".into(), " fan-…".into()));
+        assert_eq!(fit(10), ("Billing…".into(), String::new()));
+        assert_eq!(fit(5), ("Bill…".into(), String::new()));
+        assert_eq!(
+            name_and_pattern("Notes", None, 3),
+            ("No…".into(), String::new())
+        );
     }
 
     #[test]

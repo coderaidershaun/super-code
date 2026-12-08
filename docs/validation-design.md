@@ -621,7 +621,7 @@ A command check that passed in its own worktree but fails on the merged tree is 
 
 Packet statuses: `written`, `confirmed`, `running`, `done`, `done_with_shortfalls`, `blocked`, `stopped`, `unfinished`, `failed`. Job statuses: `written`, `confirmed`, `running`, `stopped`, `ended`, `merged`, `verified`, `applied`.
 
-**`watch`.** An orchestrator's line gains `job=4 packet=o2 pattern=freehand musts=3/5 negotiables=1/2 round=2`. A worker's line gains `job=4 packet=o2`. A job that is `stopped`, or has a packet that is `blocked`, `unfinished` or `failed`, keeps a line until `packets verify` or `packets remove` has run for it: `job=4 status=stopped blocked=o2/M3 reason="..."`.
+**`watch`.** An orchestrator's line gains `job=4 packet=o2 pattern=freehand adds=- musts=3/5 negotiables=1/2 round=2` (*as built*: `adds=` lists the additions, such as `critic`). A worker's line gains `job=4 packet=o2`. A job that is `stopped`, or has a packet that is `blocked`, `unfinished` or `failed`, keeps a line until `packets verify` or `packets remove` has run for it: `job=4 status=stopped blocked=o2/M3 reason="..."`.
 
 ## 11. Halts
 
