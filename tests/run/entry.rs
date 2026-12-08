@@ -295,3 +295,25 @@ fn init_reports_a_config_that_names_a_missing_skill_after_writing_the_files() {
     assert!(stderr_of(&output).contains("invalid config-default.yaml"));
     assert!(fake.project_file(CLAUDE_ENTRY).is_file());
 }
+
+#[test]
+fn a_repository_named_by_the_environment_does_not_replace_the_folder_given() {
+    // Git sets GIT_DIR for a hook. super-code must still look at its own folder.
+    let fake = Fake::without_vendor();
+    fake.install_super_skills();
+    let elsewhere = fake.path("elsewhere.git");
+    let made = crate::support::test_git()
+        .args(["init", "-q", "--bare"])
+        .arg(&elsewhere)
+        .status()
+        .expect("git");
+    assert!(made.success());
+
+    let output = fake
+        .super_code(&["init"])
+        .env("GIT_DIR", &elsewhere)
+        .output()
+        .expect("run init");
+
+    assert!(stderr_of(&output).contains("not in a git repository"));
+}

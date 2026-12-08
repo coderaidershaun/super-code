@@ -3,12 +3,13 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use super::stdout::print_line_to_stdout;
 use super::{config, install};
 use crate::config::{Configs, DEFAULT_NAME, orchestration, prompt};
 use crate::error::Error;
+use crate::packets::git::git_in;
 
 /// Make this project ready: write the configs and the `/super-code` command, then check them.
 #[derive(clap::Args)]
@@ -62,9 +63,8 @@ pub fn run(cwd: &Path, options: &InitOptions) -> Result<(), Error> {
 
 /// Whether `cwd` is inside a git working tree. A missing `git` counts as no.
 fn inside_git(cwd: &Path) -> bool {
-    Command::new("git")
+    git_in(cwd)
         .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(cwd)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()

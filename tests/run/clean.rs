@@ -4,7 +4,6 @@
 //! job; a small change gets one run; and the job's branch is pushed at the end.
 
 use std::fs;
-use std::process::Command;
 
 use crate::support::{Fake, stderr_of};
 use crate::trees::{finish, git, started_with};
@@ -90,7 +89,7 @@ const ONLY_ARCHITECTURE: [(&str, &str); 5] = [
 /// A bare repository beside the project, as its `origin`.
 fn with_remote(fake: &Fake) -> std::path::PathBuf {
     let remote = fake.path("remote.git");
-    let made = Command::new("git")
+    let made = crate::support::test_git()
         .args(["init", "-q", "--bare"])
         .arg(&remote)
         .status()
@@ -150,7 +149,7 @@ fn each_lens_resolves_or_labels_inside_its_limits_and_the_branch_is_pushed() {
     assert_eq!(out, "hello\n", "the broken fix is not kept");
     let kept = git(&fake, &["show", "super-code/1/merged:kept.txt"]);
     assert_eq!(kept, "kept\n", "a change outside the job is not kept");
-    let pushed = Command::new("git")
+    let pushed = crate::support::test_git()
         .args(["rev-parse", "super-code/1"])
         .current_dir(&remote)
         .output()
