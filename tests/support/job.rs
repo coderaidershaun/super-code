@@ -47,7 +47,11 @@ pub fn project() -> Fake {
     );
     let job = fake.project_file(".super-code/jobs/1");
     fs::create_dir_all(&job).expect("job folder");
-    fs::write(job.join("brief.md"), "Write out.txt.\n").expect("brief");
+    fs::write(
+        job.join("brief.md"),
+        "# Brief: the greeting\n\n## Goal\nWrite out.txt.\n",
+    )
+    .expect("brief");
     fs::write(
         job.join("orchestrators.txt"),
         "label=\"Hello file\"\nlabel=Notes\n",
