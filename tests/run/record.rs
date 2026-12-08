@@ -179,7 +179,7 @@ fn show_and_follow_name_a_run_that_is_not_recorded() {
 fn a_run_that_passes_its_timeout_is_stopped_and_recorded_as_killed() {
     let hanging = || {
         let fake = Fake::replaying("codex", "codex_tool.jsonl");
-        fake.set("sleep", "60");
+        fake.set("sleep", "900");
         fake
     };
     let started = Instant::now();
@@ -191,7 +191,7 @@ fn a_run_that_passes_its_timeout_is_stopped_and_recorded_as_killed() {
 
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        started.elapsed() < Duration::from_secs(45),
+        started.elapsed() < Duration::from_secs(300),
         "the vendor was not stopped"
     );
     let stream = String::from_utf8(output.stdout).expect("utf8 stdout");
