@@ -47,6 +47,9 @@ fn install_writes_one_file_for_claude_and_one_that_codex_and_agy_share() {
     assert!(agents.contains("outside the sandbox.\n\nYou are the orchestrator"));
     for text in [&claude, &agents] {
         assert!(text.contains("super-code orchestrators --brief-file <job folder>/brief.md"));
+        assert!(text.contains("give them a choice they answer with one keystroke"));
+        assert!(text.contains("Claude Code: AskUserQuestion; Codex: request_user_input"));
+        assert!(text.contains("Only \"Build it\" starts the build"));
     }
     assert_eq!(
         fake.stdout_of(&["install", "--vendor", "agy"]),
@@ -267,18 +270,76 @@ fn init_writes_what_is_missing_and_the_command_then_checks_and_is_safe_to_run_ag
         format!("wrote path={AGENTS_ENTRY} vendors=codex,agy")
     );
     assert_eq!(
-        lines[5..],
+        lines[5..7],
         [
             "ok config-orchestration.yaml",
             "ok config-default.yaml purposes=1"
         ]
     );
+    // After a blank line, the statement for the person; the lines above stay as they were.
+    let config = fake.config_path("default").display().to_string();
+    assert_eq!(lines[7], "");
+    assert_eq!(real(lines[8]), format!("Config file: {}", real(&config)));
+    assert_eq!(
+        lines[9],
+        "It was there already, and differs from the example super-code writes."
+    );
+    assert!(lines[10].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"));
     assert!(fake.config_path("prompt").is_file());
 
     let second = fake.stdout_of(&["init"]);
 
     assert!(!second.contains("wrote "));
     assert!(second.contains(&format!("unchanged path={CLAUDE_ENTRY} vendors=claude")));
+}
+
+/// `text` with macOS's `/private` prefix of temporary folders taken out, as
+/// the tests name a folder by the path they made and super-code by its real one.
+fn real(text: &str) -> String {
+    text.replace("/private/var/", "/var/")
+}
+
+#[test]
+fn init_says_where_the_config_it_created_is_and_to_check_its_models() {
+    let fake = Fake::without_vendor();
+    fs::remove_file(fake.config_path("default")).ok();
+
+    // The default config names skills and the fake has no `super-skills`, so
+    // the check fails; the statement is printed all the same.
+    let init = || {
+        let output = fake.super_code(&["init"]).output().expect("run init");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let first = real(&init());
+    let second = init();
+
+    let config = real(&fake.config_path("default").display().to_string());
+    assert!(first.contains(&format!("\nConfig file: {config}\nsuper-code init created it just now; its models are examples.\n")), "{first}");
+    assert!(second.contains("It was there already, and is still the example super-code writes: its models are examples.\n"), "{second}");
+}
+
+#[test]
+fn start_notes_in_the_job_folder_that_it_created_the_default_config() {
+    let fake = orchestrating();
+    answers(&fake, &[], false, "");
+    let default = fake.config_path("default");
+    fs::remove_file(&default).expect("remove the config");
+
+    fake.super_code(&["start", "--vendor", "claude", "first"])
+        .assert()
+        .success();
+    fake.super_code(&["start", "--vendor", "claude", "second"])
+        .assert()
+        .success();
+
+    assert!(default.is_file());
+    let created =
+        |job: &str| fake.project_file(&format!(".super-code/jobs/{job}/config-created.txt"));
+    assert!(created("1").is_file());
+    assert!(
+        !created("2").exists(),
+        "the second job found the file there"
+    );
 }
 
 #[test]

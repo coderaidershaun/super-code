@@ -8,9 +8,11 @@ use std::path::Path;
 use super::super::config::configs_of;
 use super::super::fit::{self, Calls};
 use super::super::stdout::print_to_stdout;
+use super::choice;
 use super::screen::{SHORT_HASH, job_hash, screen};
 use super::{JobPlace, job_error, packets_of};
 use crate::config::prompt::Receiver;
+use crate::config::{Configs, DEFAULT_NAME};
 use crate::error::Error;
 use crate::halt;
 use crate::packets::{
@@ -91,6 +93,7 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         });
     }
 
+    let had_default = Configs::of(&place.project).path(DEFAULT_NAME).exists();
     let agent = configs_of(&place.project)?
         .resolve(config, ORCHESTRATION)?
         .agent;
@@ -112,7 +115,9 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
 
     let packets = packets_of(place, store)?;
     let hash = job_hash(&packets);
-    print_to_stdout(&screen(place, &packets, false, Some(&hash)))
+    let mut end = choice::config_lines(place, config, !had_default);
+    end.extend(choice::choice_lines(&place.job, &hash[..SHORT_HASH]));
+    print_to_stdout(&screen(place, &packets, false, end))
 }
 
 /// Fits a packet's job.md into fitted.md, unless it was fitted as it is now.
@@ -161,6 +166,9 @@ pub(super) fn confirm(
             "the files or decisions changed since that screen, or the hash is wrong; run \
              `super-code packets ready` again and show the person the new screen",
         ));
+    }
+    if let Err(reason) = choice::check_said(said) {
+        return Err(job_error(&place.job, &reason));
     }
     if packets.iter().any(|packet| packet.fit.is_none()) {
         return Err(job_error(

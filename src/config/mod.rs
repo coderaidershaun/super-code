@@ -17,6 +17,12 @@ pub const FOLDER: &str = ".super-code";
 pub const DEFAULT_NAME: &str = "default";
 const DEFAULT_TEXT: &str = include_str!("default.yaml");
 
+/// Whether `text` is the default config exactly as `super-code` writes it.
+#[must_use]
+pub fn is_default_text(text: &str) -> bool {
+    text == DEFAULT_TEXT
+}
+
 /// What one purpose runs on.
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

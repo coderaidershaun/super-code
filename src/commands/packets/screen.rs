@@ -81,12 +81,12 @@ fn packet_lines(packet: &PacketRecord, validation: &Validation, all: bool) -> Ve
     lines
 }
 
-/// The whole screen, with the confirm line when `hash` is given.
+/// The whole screen, with `end` as its last lines.
 pub(super) fn screen(
     place: &JobPlace,
     packets: &[PacketRecord],
     all: bool,
-    hash: Option<&str>,
+    end: Vec<String>,
 ) -> String {
     let mut lines = vec![format!(
         "Job {}: {} orchestrator(s).",
@@ -104,13 +104,7 @@ pub(super) fn screen(
             .to_owned(),
     );
     lines.push("A must that cannot be met stops the whole request.".to_owned());
-    if let Some(hash) = hash {
-        lines.push(format!(
-            "To confirm: super-code packets confirm {} --hash {}",
-            place.job,
-            &hash[..SHORT_HASH]
-        ));
-    }
+    lines.extend(end);
     lines.join("\n") + "\n"
 }
 
@@ -143,7 +137,7 @@ fn record_lines(store: &Store, packet: &PacketRecord) -> Result<Vec<String>, Err
 /// The errors of the store and of stdout.
 pub(super) fn show(place: &JobPlace, store: &Store, all: bool) -> Result<(), Error> {
     let packets = packets_of(place, store)?;
-    let mut text = screen(place, &packets, all, None);
+    let mut text = screen(place, &packets, all, Vec::new());
     for packet in &packets {
         let records = record_lines(store, packet)?;
         if records.is_empty() && packet.status == "written" {
