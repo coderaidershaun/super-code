@@ -73,7 +73,7 @@ sequenceDiagram
         K->>C: clean keep
         Note over C: Every must, the scope, the flags and the tests are checked
         alt all hold
-            C->>G: a commit for the concern
+            C->>G: a commit named by what changed
         else
             Note over C: The change is discarded, and why is told
         end
@@ -82,6 +82,7 @@ sequenceDiagram
 
     C->>G: push the job's branch
     C->>G: the job's commits onto the branch you started on (rule 12)
+    C->>G: then the job's own worktrees and local branches are removed
     C-->>L: the report, everything not done first
     L->>P: the report, unchanged, and no question
 ```
@@ -246,7 +247,8 @@ No agent writes into your working tree.
   - *Your uncommitted changes touch files the job changed*: they are set aside in a stash, tried on the result in a scratch worktree, and, when they fit, put back on top, uncommitted. When they do not fit, they are put back at once and nothing is applied.
   - *No branch was checked out, or it is gone, or the agent cannot resolve a conflict*: nothing of yours changes. The job's branch stands, committed and pushed where there is a remote, and the final message says it was not applied, why, and that `super-code clean <N>` tries again.
   - `apply: none` in `config-orchestration.yaml` keeps the old behaviour: the result stays on the job's branch.
-- `packets remove` removes the job's worktrees and local branches; nothing is removed on its own. It refuses while the job's branch is the only copy of its result (not committed onto your branch, not copied into your tree, not pushed), and says so; `--force` removes it anyway.
+- **A job that ends on your branch cleans up after itself.** Once the result is committed onto your branch, the job's worktrees, its local branches and its base ref are removed, since nothing in them is the only copy of the work; the report says what went, and the new files the merge left out as cache or build output go with them. The branch pushed to the remote stays. When the result is not on your branch (`apply: none`, or an apply that could not be done), or a run of the job still works, everything stays and the report says where it is. The last report is kept in the job's folder as `clean-report.md`, and `super-code clean <N>` shows it again.
+- `packets remove` removes the job's worktrees and local branches when they stayed. It refuses while the job's branch is the only copy of its result (not committed onto your branch, not copied into your tree, not pushed), and says so; `--force` removes it anyway.
 
 ### 13. Validated work is cleaned up by one orchestrator, then pushed
 
@@ -255,7 +257,7 @@ When the validated commit exists, the orchestrators are finished, and `packets v
 - The clean-up looks only at the job's change: the diff from the base to the validated commit.
 - `super-code` starts one clean-up orchestrator (`code-clean-orchestration`) on the job's branch. It is given how to read the diff, the concerns, the limits and the policy. The concerns are `clean.concerns` in `config-orchestration.yaml`, each a title and a short goal: prune, ergonomics, architecture, tests, commenting, smells, and a last independent review. Add, drop or rewrite them there.
 - By the policy, the orchestrator decides which concerns apply, their order, the pattern, and each agent's tier, effort and skills, and records that plan (`clean plan`). `watch` shows the plan and each concern's outcome.
-- **Only `super-code clean keep` commits.** It stages the change and holds it to every must and negotiable that passed, the job's files (a file outside them needs `--outside <path>`, listed in the commit message), the flags (`SMELL:`, `SAFETY:`, `WARNING:`, `HAZARD:` go only with the code they flag), the never-commit list, an opening comment of at most two lines on every code file the change touches, and, when tests are removed, the tests a must names and line coverage measured before and after (`clean.tests.coverage`). It commits, or discards the change and says why.
+- **Only `super-code clean keep` commits.** It stages the change and holds it to every must and negotiable that passed, the job's files (a file outside them needs `--outside <path>`, listed in the commit message), the flags (`SMELL:`, `SAFETY:`, `WARNING:`, `HAZARD:` go only with the code they flag), the never-commit list, an opening comment of at most two lines on every code file the change touches, and, when tests are removed, the tests a must names and line coverage measured before and after (`clean.tests.coverage`). It commits, or discards the change and says why. Each commit is named by what changed, the first line of the message the orchestrator gave, so your `git log` reads as changes; the job and the concern are in the commit's body.
 - **Every concern ends with an outcome** (`clean outcome`): done, nothing to do, or not done with a reason. A concern with none is not done, "no outcome recorded".
 - The orchestrator has a time limit and a cap on the agents it starts (`clean.minutes`, `clean.max_runs`). The clean-up never undoes the validated commit, and never blocks the job.
 - At the end, the job's branch is pushed to `origin` (or the only remote) as `super-code/<N>-<base>`, where `<base>` is 7 hex digits of the job's base commit so that two clones of one remote do not push the same name, never by force, with your hooks. With no remote, or a refused push, the report says so and the branch stays local; `super-code clean <N>` tries the push again. No pull request is opened.
@@ -350,7 +352,7 @@ super-code halt show [--all] | raise <CODE> "<message>"
 | Codex | `.agents/skills/super-code/SKILL.md` | `$super-code <request>` | Nothing: the skill tells the agent to run `super-code start` first and work from its output. |
 | Antigravity | the same file as Codex | `/super-code <request>` | As for Codex. |
 
-**Start.** `super-code start` takes the request as an argument or on stdin. The lead's vendor is `--vendor`, else the vendor whose session runs the command. Its model and effort are `--model` and `--effort`, else what the session tells (Claude Code: the effort), else the `code-lead` entry of the config when that names the same vendor. It fits the request (rule 5), makes the job folder `.super-code/jobs/<N>/` with `prompt.md` (and `improved.md` when it was rewritten), fetches the skills of `code-lead`, and prints the skills note, the job folder and the task. Notes go to stderr; a check, improver or skill that fails is reported there and does not stop the job.
+**Start.** `super-code start` takes the request as an argument or on stdin. The lead's vendor is `--vendor`, else the vendor whose session runs the command. Its model and effort are `--model` and `--effort`, else what the session tells (Claude Code: the effort), else the `code-lead` entry of the config when that names the same vendor. It fits the request (rule 5), makes the job folder `.super-code/jobs/<N>/` with `prompt.md` (and `improved.md` when it was rewritten), fetches the skills of `code-lead`, and prints the skills note, the job folder and the task. Notes go to stderr; a check or improver that fails is reported there and does not stop the job. When the skills of `code-lead` cannot be fetched (`super-skills` is not installed, or does not hold one), no job is started and the error says what to install or fix: a lead without its skills would run the whole job worse with nobody told.
 
 **Orchestrators.** `super-code orchestrators` reads the brief from `--brief-file`, an argument or stdin, and prints one line for each orchestrator, `label=<label>`, and nothing else. A label is one line of at most 40 characters, and no two are the same.
 

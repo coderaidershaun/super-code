@@ -92,22 +92,25 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
         "{kept}"
     );
 
-    let subjects = git(&fake, &["log", "--format=%s", "super-code/1/merged"]);
-    assert!(subjects.starts_with("super-code clean-up of job 1: ergonomics\nsuper-code clean-up of job 1: prune\nWrite out.txt.\n"), "{subjects}");
-    let message = git(&fake, &["log", "-1", "--format=%B", "super-code/1/merged"]);
+    let subjects = git(&fake, &["log", "--format=%s", "HEAD"]);
     assert!(
-        message.contains("Files: kept.txt. Lines: +1 -1.\nOutside the job's diff: kept.txt.\n"),
+        subjects.starts_with("Say it plainly.\nRemove the unused function.\nWrite out.txt.\n"),
+        "each commit is named by what changed:\n{subjects}"
+    );
+    let message = git(&fake, &["log", "-1", "--format=%B", "HEAD"]);
+    assert!(
+        message.starts_with(
+            "Say it plainly.\n\nsuper-code clean-up of job 1, concern ergonomics.\nFiles: \
+             kept.txt. Lines: +1 -1.\nOutside the job's diff: kept.txt.\n"
+        ),
         "{message}"
     );
-    let lib = git(&fake, &["show", "super-code/1/merged:lib.sh"]);
+    let lib = git(&fake, &["show", "HEAD:lib.sh"]);
     assert!(
         lib.contains("# SMELL: reads a global") && !lib.contains("unused"),
         "{lib}"
     );
-    assert_eq!(
-        git(&fake, &["show", "super-code/1/merged:out.txt"]),
-        "hello\n"
-    );
+    assert_eq!(git(&fake, &["show", "HEAD:out.txt"]), "hello\n");
 
     // A job whose files all sit in app/: a change that adds a file elsewhere is
     // discarded whole, not committed without the file its must was checked with.
@@ -143,14 +146,11 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
         ) && kept.contains("\nkept "),
         "{kept}"
     );
-    let files = git(
-        &fake,
-        &["ls-tree", "-r", "--name-only", "super-code/1/merged"],
-    );
+    let files = git(&fake, &["ls-tree", "-r", "--name-only", "HEAD"]);
     assert!(files.contains("lib/word.sh\n"), "{files}");
     assert_eq!(
-        git(&fake, &["log", "--format=%s", "super-code/1/merged"])
-            .matches("clean-up")
+        git(&fake, &["log", "--format=%s", "HEAD"])
+            .matches("Move the word.")
             .count(),
         1,
         "only the change whose new file was named is committed"
@@ -240,7 +240,7 @@ fn a_change_that_removes_tests_is_kept_only_while_every_line_they_ran_is_still_r
         assert!(kept.contains(text), "no `{text}` in:\n{kept}");
     }
     assert!(report.contains("keep-3 (tests): committed "), "{report}");
-    let message = git(&fake, &["log", "-1", "--format=%B", "super-code/1/merged"]);
+    let message = git(&fake, &["log", "-1", "--format=%B", "HEAD"]);
     assert!(
         message.contains("Tests in the job's and the change's files: 3 -> 2. Removed: tests/calc.bats::adds_again. Coverage by `sh cover.sh`: no line lost."),
         "{message}"
@@ -273,6 +273,8 @@ fn the_plan_takes_the_tables_concerns_and_the_policy_and_runs_inside_its_limits(
         &fake,
         &[
             ("  max_runs: 12", "  max_runs: 1"),
+            // The job's branch stays, so a command that comes after its end is still judged.
+            ("apply: commit", "apply: none"),
             (
                 "  minutes: 60",
                 "    - title: docs\n      description: The README says how to greet.\n  minutes: 60",

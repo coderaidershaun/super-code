@@ -61,9 +61,10 @@ the pattern, and each agent's tier, effort and skills.
 the place of `check pattern`.
 3. FOR EACH concern in your order: start agents with `super-code run`. When one ends, read its \
 diff.
-4. Keep a change: `super-code clean keep --concern <title> --message \"<what and why>\"`. \
-super-code runs the musts and the limits below, then commits the change, or discards it and \
-says why.
+4. Keep a change: `super-code clean keep --concern <title> --message \"<what changed>\"`. \
+The first line of the message is the commit's subject in the person's `git log`: one plain \
+sentence that says what changed; the why goes on the lines after it. super-code runs the \
+musts and the limits below, then commits the change, or discards it and says why.
 5. End each concern: `super-code clean outcome <title> done|nothing|not-done --reason \
 \"<why>\"`. A concern with no outcome is reported as not done.
 Do this UNTIL every concern has an outcome, OR a limit below is reached.

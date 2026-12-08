@@ -46,13 +46,46 @@ fn the_result_lands_on_the_persons_branch_and_the_message_names_first_what_is_no
         git(&fake, &["status", "--porcelain"]).contains("?? draft.txt\n"),
         "the person's draft stays theirs, uncommitted"
     );
+    // The result is on the person's branch, so the job's own worktrees and branches go.
+    assert!(
+        report.contains(
+            "Removed: 3 worktree(s) and 3 local branch(es) of job 1, now that its result is on \
+             your branch.\n"
+        ),
+        "what was removed:\n{report}"
+    );
+    assert_eq!(
+        (
+            git(&fake, &["worktree", "list"]).lines().count(),
+            git(
+                &fake,
+                &["for-each-ref", "refs/heads/super-code", "refs/super-code"]
+            ),
+        ),
+        (1, String::new()),
+        "nothing of the job is left in git"
+    );
+    assert!(
+        !fake.path("work-super-code").exists(),
+        "the folder of the job's worktrees is gone with them"
+    );
+    let again = fake.stdout_of(&["clean", "1"]);
+    assert!(
+        again.contains(
+            "  - Not pushed: the repository has no remote. The work is on your branch.\n"
+        ) && report.ends_with(&again[again.find("\nClean-up of job 1").expect("the report")..])
+            && report.starts_with(&again[..again.find("\nClean-up of job 1").expect("the report")]),
+        "the report is shown again as it was:\n{again}"
+    );
 
-    // `apply: none` keeps the result on the job's branch.
+    // `apply: none` keeps the result on the job's branch, and so its worktrees.
     let fake = acting("");
     edit_table(&fake, &[("apply: commit", "apply: none")]);
     let report = verify(&fake);
     assert!(
-        report.contains("  - Not applied: config-orchestration.yaml says `apply: none`"),
+        report.contains("  - Not applied: config-orchestration.yaml says `apply: none`")
+            && report.contains("\nKept: the result is not on your branch, so the job's worktrees stay in ")
+            && report.contains("/1 and its branches under super-code/1/; `super-code packets remove 1` removes them.\n"),
         "apply: none:\n{report}"
     );
     assert_eq!(

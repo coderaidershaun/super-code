@@ -76,5 +76,5 @@ fn every_code_file_a_kept_change_touches_must_open_with_a_short_comment() {
         "{report}"
     );
     assert!(!report.contains("Opening comment missing"), "{report}");
-    assert!(git(&fake, &["show", "super-code/1/merged:lib.sh"]).starts_with("# Used for greeting"));
+    assert!(git(&fake, &["show", "HEAD:lib.sh"]).starts_with("# Used for greeting"));
 }

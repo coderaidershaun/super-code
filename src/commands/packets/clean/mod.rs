@@ -1,10 +1,12 @@
 //! Provides `super-code clean`, the clean-up of a job after its validated commit: one
 //! clean-up orchestrator on the job's branch, driven by the table's concerns and the
-//! policy, whose changes super-code gates and commits, then the push and the apply, to
+//! policy, whose changes super-code gates and commits, then the push, the apply and the
+//! removal of the job's own worktrees, to
 //! support validated work that is also pruned, readable and well commented so that an
 //! agent plans the clean-up and a program decides what is kept.
 
 mod apply;
+mod ends;
 mod gate;
 mod keep;
 mod orchestrate;
@@ -54,8 +56,9 @@ stays local. Then its commits are brought onto the branch the person had checked
 the job started (apply: in config-orchestration.yaml): replayed in a scratch worktree, a
 conflict resolved by one gated agent, then fast-forwarded where git can do it without
 touching an uncommitted change. When that cannot be done, nothing of the person's is
-changed, and running this command again tries once more. The message starts with
-everything not done."
+changed, and running this command again tries once more. Once the result is on that
+branch, the job's worktrees and local branches are removed, and this command shows the
+last report again. The message starts with everything not done."
 )]
 pub struct CleanOptions {
     /// The job number, the name of its folder under .super-code/jobs/
@@ -87,7 +90,7 @@ enum Action {
         /// The concern the change is for
         #[arg(long)]
         concern: String,
-        /// What changed and why, for the commit message
+        /// What changed, in one plain sentence: the commit's subject; then why, on more lines
         #[arg(long)]
         message: String,
         /// A file outside the job's change that this change may touch; repeat for several
@@ -172,6 +175,7 @@ pub(super) mod position {
     pub(in super::super) const CONCERN: i64 = 1000;
     pub(in super::super) const PUSH: i64 = 9000;
     pub(in super::super) const APPLY: i64 = 9001;
+    pub(in super::super) const REMOVE: i64 = 9002;
 }
 
 /// # Errors
@@ -231,6 +235,9 @@ impl<'a> Cleanup<'a> {
                 ),
             ));
         };
+        if removed(store, &place.job)? {
+            return Err(job_error(&place.job, FINISHED));
+        }
         let failed = |error: GitError| worktree_failed(store, &error);
         let tree = job
             .merged_tree
@@ -299,10 +306,18 @@ impl<'a> Cleanup<'a> {
 /// and the errors of the store.
 pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cleaned, Error> {
     halt::refuse_if_open(store)?;
+    let report_file = place.dir.join(REPORT_FILE);
+    if removed(store, &place.job)?
+        && let Ok(report) = fs::read_to_string(&report_file)
+    {
+        // The job's branch and worktree are gone, so its last report is shown as it was.
+        let undone = String::new();
+        return Ok(Cleaned { undone, report });
+    }
     let cleanup = Cleanup::open(place, store, config)?;
+    let recorded = store.clean_steps(&place.job)?;
     let apply = checked_table(&place.project, store)?.apply;
     store.set_job(&place.job, JobField::Status, &"cleaning")?;
-    let recorded = store.clean_steps(&place.job)?;
     let done = |name: &str| {
         recorded.iter().any(|step| {
             step.step == name && !["not_pushed", "not_applied"].contains(&step.status.as_str())
@@ -313,7 +328,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
         cleanup.record("orchestrate", position::ORCHESTRATE, None, &ran)?;
     }
     if !done("push") {
-        cleanup.record("push", position::PUSH, None, &push(&cleanup)?)?;
+        cleanup.record("push", position::PUSH, None, &ends::push(&cleanup)?)?;
     }
     if !done("apply") {
         cleanup.record(
@@ -323,12 +338,33 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
             &apply_step(&cleanup, apply)?,
         )?;
     }
+    // What the result shows as not done is read from the job's branch, so before it goes.
+    let in_the_result = undone::in_the_result(&cleanup);
+    cleanup.record("remove", position::REMOVE, None, &ends::remove(&cleanup)?)?;
     store.set_job(&place.job, JobField::Status, &"finished")?;
-    Ok(Cleaned {
-        undone: undone::section(&cleanup)?,
-        report: report::report(&cleanup)?,
-    })
+    let undone = undone::section(&cleanup, in_the_result)?;
+    let report = report::report(&cleanup)?;
+    let saved = format!("{undone}{report}");
+    fs::write(&report_file, saved).map_err(|source| Error::Io {
+        path: report_file,
+        source,
+    })?;
+    Ok(Cleaned { undone, report })
 }
+
+/// What a command is told once the job's worktrees are gone.
+const FINISHED: &str = "it is finished: its result is on your branch, and its worktrees and \
+                        branches were removed";
+
+/// Whether the job's worktrees and branches were removed at its end.
+fn removed(store: &Store, job: &str) -> Result<bool, Error> {
+    let steps = store.clean_steps(job)?;
+    Ok((steps.iter()).any(|step| step.step == "remove" && step.status == "removed"))
+}
+
+/// The last report of a job's clean-up, in the job's folder: what `clean`
+/// prints again once the job's branch and worktrees are gone.
+const REPORT_FILE: &str = "clean-report.md";
 
 /// What a clean-up prints: the things not done, which come first in the
 /// final message, and the report of each step.
@@ -350,41 +386,4 @@ fn apply_step(cleanup: &Cleanup<'_>, switch: Apply) -> Result<Done, Error> {
             Ok(Done::new("left_on_branch", &[], detail))
         }
     }
-}
-
-/// Pushes the job's branch to the remote, never by force. No remote and a
-/// refused push are reported, not halted: the work is safe on its local branch.
-fn push(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
-    let job = &cleanup.place.job;
-    let local = format!("super-code/{job}/merged");
-    // A piece of the base keeps two clones of one remote from pushing the
-    // same name for their own job N.
-    let base = &cleanup.base[..cleanup.base.len().min(7)];
-    let remote_branch = format!("super-code/{job}-{base}");
-    let hash = git::git(&cleanup.top, &["rev-parse", &local])
-        .map_err(|error| worktree_failed(cleanup.store, &error))?;
-    let short = &hash[..hash.len().min(10)];
-    let Some(remote) = git::push_remote(&cleanup.top) else {
-        let detail = format!(
-            "Not pushed: the repository has no remote. The work is on the local branch {local}, \
-             at {short}."
-        );
-        return Ok(Done::new("not_pushed", &[], detail));
-    };
-    let (status, detail) = match git::push(&cleanup.top, &remote, &local, &remote_branch) {
-        Ok(()) => (
-            "pushed",
-            format!("Pushed: {local} to {remote} as {remote_branch}, at {short}."),
-        ),
-        Err(said) => (
-            "not_pushed",
-            format!(
-                "Not pushed to {remote}: {said}. The work is on the local branch {local}, at \
-                 {short}; run `super-code clean {job}` to try the push again."
-            ),
-        ),
-    };
-    let mut done = Done::new(status, &[], detail);
-    done.commit = Some(hash);
-    Ok(done)
 }
