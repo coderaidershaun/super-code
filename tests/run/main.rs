@@ -15,6 +15,7 @@ mod fit;
 mod halt;
 mod live;
 mod nested;
+mod openings;
 mod orchestration;
 mod packets;
 mod process;
