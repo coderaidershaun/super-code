@@ -130,12 +130,21 @@ fn labels(cleanup: &Cleanup<'_>) -> Vec<String> {
     labels
 }
 
+/// What the job's own branch shows as not done: each opening comment missing
+/// and each label left. Read before the branch is removed at the job's end.
+pub(super) fn in_the_result(cleanup: &Cleanup<'_>) -> Vec<String> {
+    let mut items = openings(cleanup);
+    items.extend(labels(cleanup));
+    items
+}
+
 /// The section, ending in a blank line: a count and one line per thing not
-/// done, or one line that says nothing was left.
+/// done, or one line that says nothing was left. `in_the_result` is what
+/// [`in_the_result`] gave.
 ///
 /// # Errors
 /// The errors of the store.
-pub(super) fn section(cleanup: &Cleanup<'_>) -> Result<String, Error> {
+pub(super) fn section(cleanup: &Cleanup<'_>, in_the_result: Vec<String>) -> Result<String, Error> {
     let steps = cleanup.store.clean_steps(&cleanup.place.job)?;
     let mut items = negotiables(cleanup)?;
     for step in &steps {
@@ -152,8 +161,7 @@ pub(super) fn section(cleanup: &Cleanup<'_>) -> Result<String, Error> {
         }
     }
     items.extend(concerns(cleanup, &steps));
-    items.extend(openings(cleanup));
-    items.extend(labels(cleanup));
+    items.extend(in_the_result);
     if items.is_empty() {
         return Ok(
             "Not done: nothing. Every check is met, every concern is done, and every step finished.\n\n"

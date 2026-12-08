@@ -107,7 +107,7 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
                 line
             }
             "plan" => format!("plan: {}", step.detail.replace('\n', " ")),
-            "push" | "apply" => {
+            "push" | "apply" | "remove" => {
                 ends.push_str(&step.detail);
                 ends.push('\n');
                 continue;
