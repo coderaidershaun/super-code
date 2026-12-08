@@ -251,7 +251,7 @@ No agent writes into your working tree.
   - *Your uncommitted changes touch files the job changed*: they are set aside in a stash, tried on the result in a scratch worktree, and, when they fit, put back on top, uncommitted. When they do not fit, they are put back at once and nothing is applied.
   - *No branch was checked out, or it is gone, or the agent cannot resolve a conflict*: nothing of yours changes. The job's branch stands, committed and pushed where there is a remote, and the final message says it was not applied, why, and that `super-code clean <N>` tries again.
   - `apply: none` in `config-orchestration.yaml` keeps the old behaviour: the result stays on the job's branch.
-- `packets remove` removes the job's worktrees and local branches; nothing is removed on its own.
+- `packets remove` removes the job's worktrees and local branches; nothing is removed on its own. It refuses while the job's branch is the only copy of its result (not committed onto your branch, not copied into your tree, not pushed), and says so; `--force` removes it anyway.
 
 ### 13. Validated work is cleaned up, one lens at a time, then pushed
 
@@ -313,7 +313,7 @@ super-code halt show [--all] | raise <CODE> "<message>" | clear [CODE]
 super-code packets new <N> | ready <N> | show <N> [--all]   # the lead: packets of job N
 super-code packets confirm <N> --hash <h> --said "Build it"   # only with confirm: person
 super-code packets start <N> | wait <N> [--timeout S] | stop <N>
-super-code packets merge <N> [--continue] | verify <N> [--config NAME] | apply <N> | remove <N>   # apply: uncommitted, for a job left on its branch
+super-code packets merge <N> [--continue] | verify <N> [--config NAME] | apply <N> | remove <N> [--force]   # apply: uncommitted, for a job left on its branch
 super-code clean <N> [--config NAME]         # the clean-up and push, alone or resumed
 super-code check list | run [ID...] | done                  # the orchestrator: its packet's checks
 super-code check pass <ID> --evidence "<where, and what>"

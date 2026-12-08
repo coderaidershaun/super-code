@@ -249,12 +249,39 @@ pub(super) fn apply(place: &JobPlace, store: &Store) -> Result<(), Error> {
     ))
 }
 
+/// Where the job's result would be lost by removing its branches: `None`
+/// when there is no result, or it is on the person's branch, in their tree
+/// or pushed.
+fn only_copy(place: &JobPlace, store: &Store, job: &JobRecord, top: &Path) -> Option<String> {
+    let merged = format!("super-code/{}/merged", place.job);
+    let exists = git::git(top, &["rev-parse", "--verify", "-q", &merged]).is_ok();
+    let steps = store.clean_steps(&place.job).unwrap_or_default();
+    let kept = |step: &str, status: &str| {
+        steps
+            .iter()
+            .any(|done| done.step == step && done.status == status)
+    };
+    let elsewhere = kept("apply", "applied") || kept("push", "pushed") || job.status == "applied";
+    (exists && !elsewhere).then(|| {
+        format!(
+            "its result exists only on the branch {merged}: it was neither committed onto your \
+             branch nor pushed, so removing would lose it; `super-code packets remove {} \
+             --force` removes it anyway",
+            place.job
+        )
+    })
+}
+
 /// # Errors
-/// [`Error::Job`] while a packet works, and the errors of git, the store and stdout.
-pub(super) fn remove(place: &JobPlace, store: &Store) -> Result<(), Error> {
+/// [`Error::Job`] while a packet works, or when the result would be lost
+/// without `force`, and the errors of git, the store and stdout.
+pub(super) fn remove(place: &JobPlace, store: &Store, force: bool) -> Result<(), Error> {
     let packets = packets_of(place, store)?;
     refuse_while_working(place, store, &packets)?;
-    let (_, top) = started(place, store)?;
+    let (job, top) = started(place, store)?;
+    if let Some(lost) = only_copy(place, store, &job, &top).filter(|_| !force) {
+        return Err(job_error(&place.job, &lost));
+    }
     let failed = |error: GitError| worktree_failed(store, &error);
     let folder = git::trees_root(&top).join(&place.job);
     // Only what git knows as a worktree is removed: any other file in the

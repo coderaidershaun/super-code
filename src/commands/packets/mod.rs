@@ -109,8 +109,13 @@ enum Action {
     },
     /// Copy the job's result into the person's working tree, uncommitted, when it was not committed onto their branch
     Apply { job: String },
-    /// Remove the job's worktrees, local branches and base
-    Remove { job: String },
+    /// Remove the job's worktrees, local branches and base; refused while its result exists nowhere else
+    Remove {
+        job: String,
+        /// Remove them even when the result was neither applied to your branch nor pushed
+        #[arg(long)]
+        force: bool,
+    },
     /// Print the screen of `ready`, and each check's latest result
     Show {
         job: String,
@@ -189,7 +194,7 @@ pub fn run(cwd: &Path, options: &PacketsOptions) -> Result<(), Error> {
             config.as_deref().unwrap_or(crate::config::DEFAULT_NAME),
         ),
         Action::Apply { job } => merge::apply(&JobPlace::of(cwd, job)?, &store),
-        Action::Remove { job } => merge::remove(&JobPlace::of(cwd, job)?, &store),
+        Action::Remove { job, force } => merge::remove(&JobPlace::of(cwd, job)?, &store, *force),
         Action::Show { job, all } => screen::show(&JobPlace::of(cwd, job)?, &store, *all),
     }
 }

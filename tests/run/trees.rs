@@ -139,6 +139,16 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
     let parent = git(&fake, &["rev-parse", "super-code/1/merged^"]);
     let base = git(&fake, &["rev-parse", "refs/super-code/1/base"]);
     let person = git(&fake, &["log", "--format=%s"]);
+    // Neither on the person's branch nor pushed: the branch is the only copy.
+    let refused = fake
+        .super_code(&["packets", "remove", "1"])
+        .assert()
+        .code(1);
+    assert!(
+        crate::support::stderr_of(refused.get_output()).contains(
+            "its result exists only on the branch super-code/1/merged: it was neither committed onto your branch nor pushed, so removing would lose it; `super-code packets remove 1 --force` removes it anyway"
+        )
+    );
     let applied = fake.stdout_of(&["packets", "apply", "1"]);
     let removed = fake.stdout_of(&["packets", "remove", "1"]);
 
