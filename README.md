@@ -222,6 +222,7 @@ When the packets are ready, `system-1` reads each job and its checks and answers
 
 - The model never names a pattern or a model. A table, `.super-code/config-orchestration.yaml`, turns the answers into a pattern (freehand, harnessed or fan-out), any additions (a critic or a challenger), and a purpose for each role. The purposes then come from the config as for any run.
 - The screen of `packets ready` shows each orchestrator's pattern, why, and the vendor, model and effort of each role. `super-code watch` shows `pattern <pattern>` after each orchestrator's name, and, opened, a `pattern` fact with its additions and reasons, and a `roles` fact with its models.
+- The pattern and its additions are a recommendation: the orchestrator may judge a critic or a challenger needless and skip it, and nothing stops it. The final report says so instead: each orchestrator's line gives its pattern and additions, the runs it started with their purposes, and `not run: critic (purpose critic)` for an addition no run took.
 - `super-code` writes the table when it is missing and never overwrites it. `super-code config check` refuses a table that names an unknown question or purpose.
 
 ### 11. The loop is counted, and a must that cannot be met stops the request
