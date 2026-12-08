@@ -46,6 +46,10 @@ pub struct RunRecord {
     pub prompt: String,
     pub final_message: Option<String>,
     pub parent: Option<i64>,
+    /// The `super-code run` process that records the run, on the machine it
+    /// runs on: what a signal to stop the run is sent to.
+    #[serde(skip)]
+    pub recorder_pid: i64,
     pub job: Option<String>,
     pub packet: Option<String>,
     /// The skill files a tool call of the agent named, as `<skill>/<file>`.

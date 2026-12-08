@@ -6,6 +6,8 @@
 use std::fs::{self, File};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::super::JobPlace;
 use super::super::merge::project_in;
@@ -144,4 +146,44 @@ pub(in crate::commands::packets) fn run_in(
         completed: record.status == "completed",
         status: record.status,
     })
+}
+
+/// How long a run that was told to stop is waited for: it ends its vendor
+/// and the tools the vendor started first.
+const STOP_WAIT: Duration = Duration::from_secs(30);
+
+/// Stops every run still at work below `run`, the agents it started and
+/// theirs, and returns them. The run above them has ended, so nobody reads
+/// what they would still write. Each is told as a person's interrupt tells
+/// it, so it ends its vendor and keeps its record.
+///
+/// # Errors
+/// The errors of the store.
+pub(super) fn stop_below(cleanup: &Cleanup<'_>, run: i64) -> Result<Vec<i64>, Error> {
+    let store = cleanup.store;
+    store.close_abandoned_runs()?;
+    let live = |store: &Store| -> Result<Vec<(i64, i64)>, Error> {
+        Ok(super::report::below(store, run)?
+            .iter()
+            .filter(|below| below.status == "running")
+            .map(|below| (below.run, below.recorder_pid))
+            .collect())
+    };
+    let found = live(store)?;
+    for (_, pid) in &found {
+        let _ = Command::new("kill")
+            .args(["-s", "TERM", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let deadline = Instant::now() + STOP_WAIT;
+    while !found.is_empty() && Instant::now() < deadline {
+        store.close_abandoned_runs()?;
+        if live(store)?.is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    Ok(found.into_iter().map(|(run, _)| run).collect())
 }

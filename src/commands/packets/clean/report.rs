@@ -43,7 +43,7 @@ fn runs_text(runs: &[RunRecord]) -> String {
 }
 
 /// Every run below `run`, the runs its agent started and theirs.
-fn below(store: &crate::store::Store, run: i64) -> Result<Vec<RunRecord>, Error> {
+pub(super) fn below(store: &crate::store::Store, run: i64) -> Result<Vec<RunRecord>, Error> {
     let recent = store.runs(None, 500)?;
     let mut ids = vec![run];
     let mut at = 0;
@@ -107,6 +107,7 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
                 line
             }
             "plan" => format!("plan: {}", step.detail.replace('\n', " ")),
+            "stopped" => step.detail.clone(),
             "push" | "apply" | "remove" => {
                 ends.push_str(&step.detail);
                 ends.push('\n');

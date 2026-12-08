@@ -2,8 +2,8 @@
 //! the concerns, the limits and the policy — to support one agent that plans the clean-up
 //! so that which concerns apply, in what order and by whom is judged, not hard-coded.
 
-use super::runs::run_agent;
-use super::{Cleanup, Done};
+use super::runs::{run_agent, stop_below};
+use super::{Cleanup, Done, position};
 use crate::config::policy;
 use crate::error::Error;
 use crate::packets::git;
@@ -118,6 +118,18 @@ pub(super) fn orchestrate(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
         &prompt(cleanup),
         seconds,
     )?;
+    let left = stop_below(cleanup, ran.run)?;
+    if !left.is_empty() {
+        let ids: Vec<String> = left.iter().map(i64::to_string).collect();
+        let detail = format!(
+            "Stopped: {} agent run(s) were still at work when the clean-up orchestrator ended \
+             (run {}); what they had not handed over is not in the result.",
+            left.len(),
+            ids.join(", ")
+        );
+        let stopped = Done::new("stopped", &left, detail);
+        cleanup.record("stopped", position::STOPPED, None, &stopped)?;
+    }
     // What it left unkept is not the clean-up's result.
     git::discard(&cleanup.tree).map_err(failed)?;
     let status = match ran.completed {

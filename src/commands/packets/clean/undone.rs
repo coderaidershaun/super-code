@@ -153,6 +153,7 @@ pub(super) fn section(cleanup: &Cleanup<'_>, in_the_result: Vec<String>) -> Resu
                 "The clean-up orchestrator did not finish: {}",
                 first_line(&step.detail)
             )),
+            "stopped" => items.push(first_line(&step.detail).to_owned()),
             "push" if step.status == "not_pushed" => {
                 items.push(first_line(&step.detail).to_owned());
             }
