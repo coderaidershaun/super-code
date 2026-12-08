@@ -255,6 +255,33 @@ impl Fake {
     }
 }
 
+/// A run that passed its `--timeout` after its vendor had done what the test
+/// is about. How long a vendor takes to start depends on the machine, so no
+/// one timeout is both short and sure: the run is made in a fresh fake with
+/// 1 s, and again with 4 s and 16 s while `reached` says the vendor was
+/// stopped too early. The last attempt is returned as it is, for the test to
+/// judge.
+pub fn timed_out(
+    make: &dyn Fn() -> Fake,
+    purpose: &str,
+    reached: &dyn Fn(&Fake, &str) -> bool,
+) -> (Fake, std::process::Output) {
+    let mut attempt = None;
+    for seconds in ["1", "4", "16"] {
+        let fake = make();
+        let output = fake
+            .super_code(&["run", "--purpose", purpose, "--timeout", seconds, "x"])
+            .output()
+            .expect("super-code runs");
+        let early = !reached(&fake, &String::from_utf8_lossy(&output.stdout));
+        attempt = Some((fake, output));
+        if !early {
+            break;
+        }
+    }
+    attempt.expect("an attempt was made")
+}
+
 pub fn fixture_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/run/fixtures")

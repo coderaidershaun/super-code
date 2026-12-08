@@ -25,18 +25,22 @@ fn kill(pid: &str) {
 
 #[test]
 fn a_tool_that_ignores_the_request_to_end_is_killed_with_a_stopped_run() {
-    let fake = Fake::replaying("codex", "codex_tool.jsonl");
-    // The vendor ends at once when asked; the tool it started does not.
-    fake.set(
-        "act",
-        "(trap '' TERM; sleep 60) >/dev/null 2>&1 &\necho $! > \"$FAKE_STATE/tool\"\n",
-    );
-    fake.set("sleep", "30");
+    let with_a_tool = || {
+        let fake = Fake::replaying("codex", "codex_tool.jsonl");
+        // The vendor ends at once when asked; the tool it started does not.
+        fake.set(
+            "act",
+            "(trap '' TERM; sleep 120) >/dev/null 2>&1 &\necho $! > \"$FAKE_STATE/tool\"\n",
+        );
+        fake.set("sleep", "60");
+        fake
+    };
 
-    fake.super_code(&["run", "--purpose", "ask-codex", "--timeout", "3", "x"])
-        .assert()
-        .code(1);
+    let (fake, output) = crate::support::timed_out(&with_a_tool, "ask-codex", &|fake, _| {
+        fake.path("state/tool").is_file()
+    });
 
+    assert_eq!(output.status.code(), Some(1));
     let pid = std::fs::read_to_string(fake.path("state/tool")).expect("the tool's pid");
     let survived = is_alive(pid.trim());
     kill(pid.trim());
@@ -47,7 +51,7 @@ fn a_tool_that_ignores_the_request_to_end_is_killed_with_a_stopped_run() {
 fn a_run_ends_when_its_vendor_ends_though_a_tool_holds_its_output_open() {
     let fake = Fake::replaying("codex", "codex_tool.jsonl");
     // The tool inherits the vendor's stdout and stderr and never writes.
-    fake.set("act", "sleep 60 &\necho $! > \"$FAKE_STATE/tool\"\n");
+    fake.set("act", "sleep 600 &\necho $! > \"$FAKE_STATE/tool\"\n");
     let started = Instant::now();
 
     let stream = fake.stdout_of(&["run", "--purpose", "ask-codex", "x"]);
@@ -56,7 +60,7 @@ fn a_run_ends_when_its_vendor_ends_though_a_tool_holds_its_output_open() {
     let pid = std::fs::read_to_string(fake.path("state/tool")).expect("the tool's pid");
     kill(pid.trim());
     assert!(
-        waited < Duration::from_secs(20),
+        waited < Duration::from_secs(120),
         "the run waited {waited:?}"
     );
     assert_eq!(only(&events(&stream), "result")["status"], "completed");
