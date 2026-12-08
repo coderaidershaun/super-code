@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use crate::support::{Fake, stderr_of};
+use crate::support::Fake;
 use crate::trees::{finish, git, set_apply, started};
 
 /// A merged job whose agents do `act`, with `$prompt` their prompt and
@@ -235,11 +235,6 @@ fn the_switch_keeps_the_result_on_the_jobs_branch() {
         "{report}"
     );
     assert_eq!(git(&fake, &["log", "--format=%s"]), "base\n");
-    let refused = fake
-        .super_code(&["packets", "apply", "1"])
-        .output()
-        .expect("apply");
-    assert!(refused.status.success(), "{}", stderr_of(&refused));
 }
 
 #[test]

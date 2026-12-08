@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
+use super::super::fields::identity_fields;
 use super::super::fields::{field, list_or_dash, optional_field};
 use super::super::halt::halt_line;
-use super::super::runs::identity_fields;
 use crate::error::Error;
 use crate::packets::{VALIDATION_FILE, read_validation};
 use crate::store::{RunRecord, Store};

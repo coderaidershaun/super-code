@@ -11,7 +11,6 @@ use super::{JobPlace, job_error, packets_of};
 use crate::error::Error;
 use crate::halt;
 use crate::packets::git::{self, GitError, Merged};
-use crate::packets::scratch_path;
 use crate::store::{JobField, JobRecord, PacketRecord, Store};
 
 /// The new files the merge left out as cache or build output, one
@@ -95,8 +94,8 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
             &place.job,
             &format!(
                 "it is verified and committed already; run `super-code clean {}` to resume its \
-                 clean-up, or `super-code packets apply {}`",
-                place.job, place.job
+                 clean-up",
+                place.job
             ),
         ));
     }
@@ -189,70 +188,9 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
     ))
 }
 
-/// # Errors
-/// [`Error::Job`] before `verify` or when the change does not apply cleanly,
-/// and the errors of git, the store and stdout.
-pub(super) fn apply(place: &JobPlace, store: &Store) -> Result<(), Error> {
-    let (job, top) = started(place, store)?;
-    if job.status != "verified" && job.status != "finished" {
-        return Err(job_error(
-            &place.job,
-            &format!(
-                "it is {}; run `super-code packets verify {}` first",
-                job.status, place.job
-            ),
-        ));
-    }
-    let applied = store.clean_steps(&place.job)?;
-    if let Some(step) = applied
-        .iter()
-        .find(|step| step.step == "apply" && step.status == "applied")
-    {
-        return Err(job_error(
-            &place.job,
-            &format!(
-                "its result is committed on your branch already: {}",
-                step.detail
-            ),
-        ));
-    }
-    let failed = |error: GitError| worktree_failed(store, &error);
-    let base = job.base.unwrap_or_default();
-    let branch = format!("super-code/{}/merged", place.job);
-    let diff = git::git_raw(&top, &["diff", "--binary", &base, &branch]).map_err(failed)?;
-    let patch = scratch_path("patch");
-    fs::write(&patch, &diff).map_err(|source| Error::Io {
-        path: patch.clone(),
-        source,
-    })?;
-    let patch_text = patch.display().to_string();
-    let checked = git::git(&top, &["apply", "--check", &patch_text]);
-    let applied = checked.and_then(|_| git::git(&top, &["apply", &patch_text]));
-    // A file left in the system's temporary folder harms nothing.
-    let _ = fs::remove_file(&patch);
-    if let Err(error) = applied {
-        return Err(job_error(
-            &place.job,
-            &format!(
-                "the change does not apply cleanly to your working tree ({}); merge the branch \
-                 {branch} by hand",
-                error.reason
-            ),
-        ));
-    }
-    let files = git::git(&top, &["diff", "--name-only", &base, &branch]).map_err(failed)?;
-    store.set_job(&place.job, JobField::Status, &"applied")?;
-    print_to_stdout(&format!(
-        "applied job={} files={}\n",
-        place.job,
-        files.lines().count()
-    ))
-}
-
 /// Where the job's result would be lost by removing its branches: `None`
-/// when there is no result, or it is on the person's branch, in their tree
-/// or pushed.
-fn only_copy(place: &JobPlace, store: &Store, job: &JobRecord, top: &Path) -> Option<String> {
+/// when there is no result, or it is on the person's branch or pushed.
+fn only_copy(place: &JobPlace, store: &Store, top: &Path) -> Option<String> {
     let merged = format!("super-code/{}/merged", place.job);
     let exists = git::git(top, &["rev-parse", "--verify", "-q", &merged]).is_ok();
     let steps = store.clean_steps(&place.job).unwrap_or_default();
@@ -261,7 +199,7 @@ fn only_copy(place: &JobPlace, store: &Store, job: &JobRecord, top: &Path) -> Op
             .iter()
             .any(|done| done.step == step && done.status == status)
     };
-    let elsewhere = kept("apply", "applied") || kept("push", "pushed") || job.status == "applied";
+    let elsewhere = kept("apply", "applied") || kept("push", "pushed");
     (exists && !elsewhere).then(|| {
         format!(
             "its result exists only on the branch {merged}: it was neither committed onto your \
@@ -278,8 +216,8 @@ fn only_copy(place: &JobPlace, store: &Store, job: &JobRecord, top: &Path) -> Op
 pub(super) fn remove(place: &JobPlace, store: &Store, force: bool) -> Result<(), Error> {
     let packets = packets_of(place, store)?;
     refuse_while_working(place, store, &packets)?;
-    let (job, top) = started(place, store)?;
-    if let Some(lost) = only_copy(place, store, &job, &top).filter(|_| !force) {
+    let (_, top) = started(place, store)?;
+    if let Some(lost) = only_copy(place, store, &top).filter(|_| !force) {
         return Err(job_error(&place.job, &lost));
     }
     let failed = |error: GitError| worktree_failed(store, &error);

@@ -8,7 +8,11 @@ use crate::support::{Fake, events, only, stderr_of};
 fn refusal(fake: &Fake, args: &[&str]) -> String {
     let assert = fake.super_code(args).assert().failure().code(1);
     assert_eq!(fake.args(), None, "the vendor must not start");
-    assert_eq!(fake.stdout_of(&["runs"]), "", "no run may be recorded");
+    assert_eq!(
+        crate::support::listed_runs(fake),
+        "",
+        "no run may be recorded"
+    );
     stderr_of(assert.get_output())
 }
 

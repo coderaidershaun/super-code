@@ -13,36 +13,6 @@ fn bare_project() -> Fake {
 }
 
 #[test]
-fn config_init_writes_the_default_once_and_never_overwrites() {
-    let fake = bare_project();
-    let path = fake.work().join(".super-code/config-default.yaml");
-
-    let first = fake.stdout_of(&["config", "init"]);
-    let written = fs::read_to_string(&path).expect("the default config");
-    fs::write(
-        &path,
-        "code-writing: { vendor: claude, model: haiku, effort: low }\n",
-    )
-    .expect("edit");
-    let second = fake.stdout_of(&["config", "init"]);
-
-    assert_eq!(first, "wrote ./.super-code/config-default.yaml\n");
-    assert_eq!(second, "unchanged ./.super-code/config-default.yaml\n");
-    assert!(
-        written.starts_with("# Which agent does each kind of work"),
-        "{written}"
-    );
-    assert!(
-        written.contains("copy this file to `config-<name>.yaml`"),
-        "{written}"
-    );
-    assert_eq!(
-        fs::read_to_string(&path).expect("the edited config"),
-        "code-writing: { vendor: claude, model: haiku, effort: low }\n"
-    );
-}
-
-#[test]
 fn a_command_that_needs_the_default_writes_it_first_and_says_so() {
     let fake = bare_project();
 
@@ -174,56 +144,6 @@ fn a_config_whose_effort_the_vendor_cannot_run_exactly_is_refused_by_the_runners
         ),
         "{bad_name}"
     );
-}
-
-#[test]
-fn config_show_resolves_a_purpose_to_the_vendor_command_without_running_it() {
-    let fake = Fake::without_vendor();
-    fake.install("codex");
-    fake.write_config(
-        "default",
-        "code-clean-audit: { vendor: codex, model: gpt-5.6-terra, effort: high }\n",
-    );
-    fake.write_config(
-        "cheap",
-        "code-writing: { vendor: claude, model: haiku, effort: low, skills: [code-tdd] }\n",
-    );
-
-    let own = fake.stdout_of(&[
-        "config",
-        "show",
-        "--purpose",
-        "code-writing",
-        "--config",
-        "cheap",
-    ]);
-    let fallen_back = fake.stdout_of(&[
-        "config",
-        "show",
-        "--purpose",
-        "code-clean-audit",
-        "--config",
-        "cheap",
-    ]);
-
-    assert_eq!(
-        own,
-        "purpose=code-writing vendor=claude model=haiku effort=low skills=code-tdd config=cheap \
-         config_file=config-cheap.yaml\n\
-         command=\"claude -p --output-format stream-json --verbose \
-         --dangerously-skip-permissions --model haiku --effort low\"\n\
-         prompt: <prompt> is the caller's prompt, after a preface that names each skill's SKILL.md\n"
-    );
-    let expected = format!(
-        "purpose=code-clean-audit vendor=codex model=gpt-5.6-terra effort=high skills=- \
-         config=cheap config_file=config-default.yaml\n\
-         command=\"codex exec --json --dangerously-bypass-approvals-and-sandbox \
-         --skip-git-repo-check -m gpt-5.6-terra -c model_reasoning_effort=\\\"high\\\" -C {} -\"\n\
-         prompt: <prompt> is the caller's prompt\n",
-        fake.work().display()
-    );
-    assert_eq!(fallen_back, expected);
-    assert_eq!(fake.args(), None, "nothing may run");
 }
 
 /// An orchestration table whose every role is code-writing.

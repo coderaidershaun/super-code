@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
+use super::fields::summary_line;
 use super::fields::{field, list_or_dash, optional_field};
-use super::runs::summary_line;
 use super::stdout::{print_line_to_stdout, print_to_stdout};
 use super::store_options::StoreOptions;
 use serde_json::Value;
@@ -21,7 +21,7 @@ use crate::store::RunRecord;
                         as `killed`."
 )]
 pub struct ShowOptions {
-    /// The run's number, as `super-code runs` lists it [default: the newest run]
+    /// The run's number, as `super-code watch` shows it [default: the newest run]
     run: Option<i64>,
 
     /// Print the run's normalised events instead, one JSON object per line

@@ -175,7 +175,7 @@ fn the_label_is_in_the_started_event_and_in_every_listing() {
 
     assert_eq!(started(&stream)["label"], "auth module");
     let start = "purpose=code-writing label=\"auth module\" run=1 status=completed vendor=claude ";
-    assert!(fake.stdout_of(&["runs"]).starts_with(start));
+    assert!(crate::support::listed_runs(&fake).starts_with(start));
     assert!(fake.stdout_of(&["show"]).starts_with(start));
     let record: Value = serde_json::from_str(&fake.stdout_of(&["show", "--json"])).expect("json");
     assert_eq!(record["label"], "auth module");
@@ -382,5 +382,9 @@ fn an_unknown_skill_or_a_missing_super_skills_halts_before_the_run() {
         "super-code HALT: skill-missing: super-skills does not hold the skill `code-magic`; it \
          holds: code-essentials, code-tdd\n"
     );
-    assert_eq!(with.stdout_of(&["runs"]), "", "no run may be recorded");
+    assert_eq!(
+        crate::support::listed_runs(&with),
+        "",
+        "no run may be recorded"
+    );
 }

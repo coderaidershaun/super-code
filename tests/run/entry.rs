@@ -1,4 +1,4 @@
-//! Tests of the entry flow: `super-code install` writes each vendor's `/super-code`
+//! Tests of the entry flow: `super-code init` writes each vendor's `/super-code`
 //! command, `super-code start` fits the request to the orchestrator and makes a job
 //! folder, and `super-code orchestrators` prints only the list of labels.
 
@@ -29,15 +29,17 @@ fn orchestrating() -> Fake {
 }
 
 #[test]
-fn install_writes_one_file_for_claude_and_one_that_codex_and_agy_share() {
+fn init_writes_one_file_for_claude_and_one_that_codex_and_agy_share() {
     let fake = Fake::without_vendor();
 
-    let stdout = fake.stdout_of(&["install"]);
+    let stdout = init(&fake, &[]);
 
-    assert_eq!(
-        stdout,
-        "wrote path=.claude/commands/super-code.md vendors=claude\n\
-         wrote path=.agents/skills/super-code/SKILL.md vendors=codex,agy\n"
+    assert!(
+        stdout.contains(
+            "wrote path=.claude/commands/super-code.md vendors=claude\n\
+             wrote path=.agents/skills/super-code/SKILL.md vendors=codex,agy\n"
+        ),
+        "{stdout}"
     );
     let claude = fs::read_to_string(fake.project_file(CLAUDE_ENTRY)).expect("claude file");
     assert!(claude.contains("```!\nsuper-code start --vendor claude <<'SUPER_CODE_REQUEST'\n$ARGUMENTS\nSUPER_CODE_REQUEST\n```"));
@@ -64,25 +66,25 @@ fn install_writes_one_file_for_claude_and_one_that_codex_and_agy_share() {
         ));
         assert!(!text.contains("whether to apply"));
     }
-    assert_eq!(
-        fake.stdout_of(&["install", "--vendor", "agy"]),
-        "unchanged path=.agents/skills/super-code/SKILL.md vendors=agy\n"
+    assert!(
+        init(&fake, &["--vendor", "agy"])
+            .contains("unchanged path=.agents/skills/super-code/SKILL.md vendors=agy\n")
     );
 }
 
 #[test]
-fn install_leaves_a_changed_file_unless_forced() {
+fn init_leaves_a_changed_file_unless_forced() {
     let fake = Fake::without_vendor();
-    fake.stdout_of(&["install", "--vendor", "claude"]);
+    init(&fake, &["--vendor", "claude"]);
     let path = fake.project_file(CLAUDE_ENTRY);
     fs::write(&path, "my own command\n").expect("edit");
 
-    let assert = fake.super_code(&["install"]).assert().failure();
+    let assert = fake.super_code(&["init"]).assert().failure();
 
     let output = assert.get_output();
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "wrote path=.agents/skills/super-code/SKILL.md vendors=codex,agy\n"
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("wrote path=.agents/skills/super-code/SKILL.md vendors=codex,agy\n")
     );
     assert!(
         stderr_of(output)
@@ -90,10 +92,9 @@ fn install_leaves_a_changed_file_unless_forced() {
     );
     assert_eq!(fs::read_to_string(&path).expect("kept"), "my own command\n");
 
-    let stdout = fake.stdout_of(&["install", "--vendor", "claude", "--force"]);
-    assert_eq!(
-        stdout,
-        "replaced path=.claude/commands/super-code.md vendors=claude\n"
+    assert!(
+        init(&fake, &["--vendor", "claude", "--force"])
+            .contains("replaced path=.claude/commands/super-code.md vendors=claude\n")
     );
     assert!(
         fs::read_to_string(&path)
@@ -103,11 +104,11 @@ fn install_leaves_a_changed_file_unless_forced() {
 }
 
 #[test]
-fn install_refuses_a_vendor_with_no_entry_point() {
+fn init_refuses_a_vendor_with_no_entry_point() {
     let fake = Fake::without_vendor();
 
     let assert = fake
-        .super_code(&["install", "--vendor", "cursor"])
+        .super_code(&["init", "--vendor", "cursor"])
         .assert()
         .failure();
 
@@ -400,4 +401,13 @@ fn a_repository_named_by_the_environment_does_not_replace_the_folder_given() {
         .expect("run init");
 
     assert!(stderr_of(&output).contains("not in a git repository"));
+}
+
+/// The stdout of `init` with `args`, whether or not its config check passes.
+fn init(fake: &Fake, args: &[&str]) -> String {
+    let output = fake
+        .super_code(&[&["init"], args].concat())
+        .output()
+        .expect("run super-code");
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }

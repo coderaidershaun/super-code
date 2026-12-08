@@ -1,5 +1,5 @@
-//! Provides `super-code install`, the `/super-code` command written into a project for
-//! each vendor's interactive session, to support one entry point in every harness so
+//! Provides the writing of the `/super-code` command into a project for each vendor's
+//! interactive session, a step of `super-code init`, to support one entry point in every harness so
 //! that a person starts a job the same way whichever agent they use.
 
 use std::fs;
@@ -10,19 +10,18 @@ use super::stdout::print_line_to_stdout;
 use crate::error::Error;
 use crate::vendors::{HARNESS_ORDER, VendorName};
 
-/// Write the `/super-code` command into this project for each vendor's interactive session.
+/// The vendors and `--force` of `super-code init`, for the `/super-code` command it writes.
+///
+/// Claude Code: .claude/commands/super-code.md, typed as /super-code <request>. It runs
+/// `super-code start` before the model reads anything, so the orchestrator receives the fitted
+/// request directly.
+/// Codex and Antigravity: .agents/skills/super-code/SKILL.md, one file that both read, typed as
+/// $super-code <request> in Codex and /super-code <request> in Antigravity. Neither runs a
+/// command before the model, so the skill tells the agent to run `super-code start` first.
+/// A file that is there and differs from what this super-code writes may hold your changes: it is
+/// left as it is, and the command fails, unless --force is given. stdout: one line for each file,
+/// wrote, unchanged or replaced, with its path and vendors.
 #[derive(clap::Args)]
-#[command(after_help = "\
-Claude Code: .claude/commands/super-code.md, typed as /super-code <request>. It runs
-`super-code start` before the model reads anything, so the orchestrator receives the fitted
-request directly.
-Codex and Antigravity: .agents/skills/super-code/SKILL.md, one file that both read, typed as
-$super-code <request> in Codex and /super-code <request> in Antigravity. Neither runs a
-command before the model, so the skill tells the agent to run `super-code start` first.
-
-A file that is there and differs from what this super-code writes may hold your changes: it is
-left as it is, and the command fails, unless --force is given. stdout: one line for each file,
-wrote, unchanged or replaced, with its path and vendors.")]
 pub struct InstallOptions {
     /// Only for this vendor; repeat for several [default: claude, codex and agy]
     #[arg(long = "vendor", value_enum, value_name = "VENDOR")]

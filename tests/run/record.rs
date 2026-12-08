@@ -1,5 +1,4 @@
-//! Tests of the run store: what a run leaves behind, how `runs`, `show` and
-//! `follow` read it, and that a stopped or killed run still has its record.
+//! Tests of the run store: what a run leaves behind, how `show` reads it, and that a stopped or killed run still has its record.
 
 use std::fs;
 use std::thread;
@@ -97,7 +96,6 @@ fn stored_events_are_the_printed_stream_and_raw_lines_are_the_vendors_own() {
     let printed = fake.stdout_of(&RUN_CLAUDE);
 
     assert_eq!(fake.stdout_of(&["show", "1", "--events"]), printed);
-    assert_eq!(fake.stdout_of(&["follow", "1"]), printed);
     let raw = events(&fake.stdout_of(&["show", "1", "--raw"]));
     let fixture =
         fs::read_to_string(crate::support::fixture_path("claude_tool.jsonl")).expect("fixture");
@@ -111,35 +109,6 @@ fn stored_events_are_the_printed_stream_and_raw_lines_are_the_vendors_own() {
         raw.iter()
             .any(|line| line["stream"] == "stderr" && line["line"] == "a warning of the vendor")
     );
-}
-
-#[test]
-fn runs_lists_newest_first_and_filters_by_vendor_and_status() {
-    let fake = Fake::replaying("claude", "claude_tool.jsonl");
-    fake.install("codex");
-    fake.stdout_of(&RUN_CLAUDE);
-    fake.set("exit", "3");
-    fake.super_code(&["run", "--purpose", "ask-codex", "x"])
-        .assert()
-        .failure();
-
-    let all = fake.stdout_of(&["runs"]);
-    let failed = fake.stdout_of(&["runs", "--status", "failed"]);
-    let claude = fake.stdout_of(&["runs", "--vendor", "claude", "--limit", "5"]);
-
-    let all: Vec<&str> = all.lines().collect();
-    assert_eq!(all.len(), 2);
-    assert!(
-        all[0].starts_with("purpose=ask-codex label=- run=2 status=failed vendor=codex model=gpt-5.6-luna effort=low "),
-        "{all:?}"
-    );
-    assert!(
-        all[1].starts_with("purpose=ask-claude label=- run=1 status=completed vendor=claude "),
-        "{all:?}"
-    );
-    assert_eq!(failed.lines().count(), 1);
-    assert!(failed.contains(" run=2 "));
-    assert!(claude.contains(" run=1 "));
 }
 
 #[test]
@@ -160,11 +129,11 @@ fn the_store_is_a_git_ignored_folder_under_the_current_directory_by_default() {
 }
 
 #[test]
-fn show_and_follow_name_a_run_that_is_not_recorded() {
+fn show_names_a_run_that_is_not_recorded() {
     let fake = Fake::without_vendor();
 
     let empty = fake.super_code(&["show"]).assert().failure().code(1);
-    let missing = fake.super_code(&["follow", "7"]).assert().failure().code(1);
+    let missing = fake.super_code(&["show", "7"]).assert().failure().code(1);
 
     let empty = crate::support::stderr_of(empty.get_output());
     assert!(
@@ -211,7 +180,7 @@ fn a_run_that_passes_its_timeout_is_stopped_and_recorded_as_killed() {
     assert_eq!(result["final_message"], "done");
     assert_eq!(result["session_id"], "00000000-0000-4000-8000-000000000103");
     assert!(
-        fake.stdout_of(&["runs"])
+        crate::support::listed_runs(&fake)
             .starts_with("purpose=ask-codex label=- run=1 status=killed vendor=codex ")
     );
 }
@@ -220,8 +189,7 @@ fn a_run_that_passes_its_timeout_is_stopped_and_recorded_as_killed() {
 fn wait_for_runs(fake: &Fake, expected: &str) {
     let deadline = Instant::now() + Duration::from_secs(300);
     while Instant::now() < deadline {
-        let listed = fake.super_code(&["runs"]).output().expect("run super-code");
-        if String::from_utf8_lossy(&listed.stdout).starts_with(expected) {
+        if crate::support::listed_runs(fake).starts_with(expected) {
             return;
         }
         thread::sleep(Duration::from_millis(50));
@@ -278,7 +246,10 @@ fn a_run_whose_recorder_is_killed_outright_keeps_its_row_events_and_session() {
             "text"
         ]
     );
-    assert_eq!(fake.stdout_of(&["follow", "1"]).lines().count(), 6);
+    assert_eq!(
+        fake.stdout_of(&["show", "1", "--events"]).lines().count(),
+        6
+    );
 }
 
 #[test]
@@ -315,21 +286,4 @@ fn a_terminate_signal_stops_the_vendor_and_closes_the_run_as_killed() {
         "super-code was interrupted and stopped the vendor"
     );
     assert_eq!(only(&stored, "result")["status"], "killed");
-}
-
-#[test]
-fn follow_prints_a_live_run_to_its_end() {
-    let fake = Fake::replaying("codex", "codex_tool.jsonl");
-    fake.set("sleep", "2");
-    let mut recorder = fake.spawn_super_code(&["run", "--purpose", "ask-codex", "x"]);
-    // Live or just ended: `follow` prints either to its end.
-    wait_for_runs(&fake, "purpose=ask-codex label=- run=1 ");
-
-    let followed = fake.stdout_of(&["follow"]);
-
-    recorder.wait().expect("reap super-code");
-    let followed = events(&followed);
-    assert_eq!(types(&followed).first(), Some(&"started"));
-    assert_eq!(only(&followed, "result")["status"], "completed");
-    assert_eq!(followed.len(), 7);
 }
