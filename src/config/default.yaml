@@ -9,18 +9,6 @@
 # model: in the vendor's own naming; `super-code vendors <vendor>` lists them.
 # skills: names of the super-skills library; leave the list empty for none.
 
-code-planning:
-  vendor: claude
-  model: opus
-  effort: xhigh
-  skills: [code-validation-plan, code-priorities]
-
-code-writing:
-  vendor: claude
-  model: opus
-  effort: high
-  skills: [code-essentials]
-
 # The lead: the session the person talks to, from `super-code start`. It questions the
 # person, writes the brief and each orchestrator's packet, and relays what super-code prints.
 code-lead:
@@ -52,7 +40,7 @@ code-clean-ergonomics:
   effort: high
   skills: [code-ergonomics, code-philosophy]
 
-# Answers whether the change calls for a new structure of the repository; edits nothing.
+# Answers whether the change calls for a new structure of the repository, and on yes makes it.
 code-clean-architecture:
   vendor: claude
   model: fable
@@ -87,18 +75,6 @@ code-clean-audit:
   model: fable
   effort: high
   skills: []
-
-code-validation-bdd:
-  vendor: claude
-  model: opus
-  effort: high
-  skills: []
-
-code-validation-tests:
-  vendor: claude
-  model: opus
-  effort: high
-  skills: [code-tdd]
 
 # For work given to an agent with no skills and no added instructions: the worker of the
 # freehand pattern (config-orchestration.yaml).

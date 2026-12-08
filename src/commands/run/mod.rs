@@ -53,7 +53,7 @@ cache_write_tokens, reasoning_tokens (part of output_tokens). null = the vendor 
 Exit status: 0 when the run completed, 1 when it failed or was killed or refused.
 A model or effort the vendor cannot run exactly is refused before anything starts.")]
 pub struct RunOptions {
-    /// What the agent is for: a purpose of the config, such as code-writing [not needed with --resume]
+    /// What the agent is for: a purpose of the config, such as code-clean-prune [not needed with --resume]
     #[arg(long, required_unless_present = "resume", value_parser = purpose_name)]
     purpose: Option<String>,
 
@@ -137,7 +137,7 @@ fn purpose_name(text: &str) -> Result<String, String> {
     if is_purpose_name(text) {
         return Ok(text.to_owned());
     }
-    Err("a purpose is lowercase words joined by hyphens, such as code-writing".to_owned())
+    Err("a purpose is lowercase words joined by hyphens, such as code-clean-prune".to_owned())
 }
 
 /// # Errors

@@ -225,7 +225,7 @@ pub fn step_sentence(run: &RunRecord) -> Option<String> {
     Some(sentence)
 }
 
-/// `run 12  code-writing  skills 1/2 opened`.
+/// `run 12  freehand  skills 1/2 opened`.
 fn run_detail(run: &RunRecord) -> String {
     let mut detail = format!("run {}  {}", run.run, run.purpose);
     if !run.skills.is_empty() {
