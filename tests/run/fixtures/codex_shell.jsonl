@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000103"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'cat hello.txt ; ls /nonexistent-dir-xyz'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'cat hello.txt ; ls /nonexistent-dir-xyz'","aggregated_output":"hi\nls: /nonexistent-dir-xyz: No such file or directory\n","exit_code":1,"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"I saw:\n\n```text\nhi\nls: /nonexistent-dir-xyz: No such file or directory\n```"}}
+{"type":"turn.completed","usage":{"input_tokens":56464,"cached_input_tokens":41728,"cache_write_input_tokens":0,"output_tokens":233,"reasoning_output_tokens":42}}

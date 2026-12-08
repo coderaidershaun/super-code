@@ -1,0 +1,283 @@
+//! Provides the SQLite record of every run, to support watching and resuming
+//! sub-agents so that a run leaves its row and events even when it is killed.
+
+mod read;
+
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rusqlite::{Connection, params};
+
+use crate::config::ensure_folder;
+use crate::error::Error;
+use crate::vendors::event::{Outcome, Status, Stream};
+
+pub use read::{RawLine, RunRecord};
+
+const SCHEMA: &str = include_str!("schema.sql");
+
+const DATABASE_FILE: &str = "runs.db";
+/// Raised with each change of `schema.sql` that an existing store does not have.
+const SCHEMA_VERSION: i64 = 2;
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
+/// What is known about a run when it starts.
+pub struct NewRun<'a> {
+    pub purpose: &'a str,
+    pub label: Option<&'a str>,
+    pub config: &'a str,
+    pub config_file: &'a str,
+    /// The overridden fields with the config's values, as a JSON object.
+    pub overridden: Option<String>,
+    pub skills: &'a [String],
+    pub skills_version: Option<&'a str>,
+    pub vendor: &'a str,
+    pub model: &'a str,
+    pub effort: &'a str,
+    pub inexact: Option<&'a str>,
+    pub prompt: &'a str,
+    pub cwd: &'a str,
+    pub command: &'a [String],
+    pub resumed_from: Option<i64>,
+}
+
+/// How long a command waits for another command's write to the store.
+const BUSY_LIMIT: Duration = Duration::from_secs(10);
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+/// SQLite holds signed integers; a count too large for one is stored as the largest.
+fn stored_count(count: Option<u64>) -> Option<i64> {
+    count.map(|count| i64::try_from(count).unwrap_or(i64::MAX))
+}
+
+pub struct Store {
+    connection: Connection,
+    path: PathBuf,
+}
+
+impl Store {
+    /// Opens the store in `folder`, creating the folder, its `.gitignore` and
+    /// the tables when they are missing.
+    ///
+    /// # Errors
+    /// [`Error::Io`] if the folder cannot be made, [`Error::Store`] if SQLite fails.
+    pub fn open(folder: &Path) -> Result<Store, Error> {
+        // The store holds prompts and transcripts, so Git must never pick it up.
+        ensure_folder(folder).map_err(|source| Error::Io {
+            path: folder.to_path_buf(),
+            source,
+        })?;
+        let path = folder.join(DATABASE_FILE);
+        let store = Connection::open(&path).map(|connection| Store {
+            connection,
+            path: path.clone(),
+        });
+        let store = store.map_err(|source| Error::Store { path, source })?;
+        // Switching a new file to WAL takes a lock that SQLite does not wait
+        // for, so two commands that open a new store at once would have one
+        // fail; that one tries again until the other is done.
+        let deadline = Instant::now() + BUSY_LIMIT;
+        loop {
+            match store.prepare() {
+                Err(Error::Store { source, .. })
+                    if is_busy(&source) && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                prepared => return prepared.map(|()| store),
+            }
+        }
+    }
+
+    /// Several runs write one store at the same time: WAL lets readers follow
+    /// a live run, and the timeout makes a writer wait for another's commit.
+    /// Each event is its own commit; `NORMAL` keeps every commit through a
+    /// killed process and syncs to disk only at checkpoints, not at each event.
+    fn prepare(&self) -> Result<(), Error> {
+        let connection = &self.connection;
+        let version = connection
+            .busy_timeout(BUSY_LIMIT)
+            .and_then(|()| connection.pragma_update(None, "journal_mode", "WAL"))
+            .and_then(|()| connection.pragma_update(None, "synchronous", "NORMAL"))
+            .and_then(|()| connection.query_row("PRAGMA user_version", [], |row| row.get(0)));
+        let version: i64 = version.map_err(|source| self.failure(source))?;
+        if version == SCHEMA_VERSION {
+            return Ok(());
+        }
+        // Two commands may open a new store at once. The write lock makes one
+        // wait until the other has made the tables and set the version, so
+        // neither takes a half-made store for an outdated one.
+        connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|source| self.failure(source))?;
+        let made = self.make_tables();
+        let ended = connection.execute_batch(if made.is_ok() { "COMMIT" } else { "ROLLBACK" });
+        made.and(ended.map_err(|source| self.failure(source)))
+    }
+
+    /// Makes the tables of a new store; refuses a store that has tables of
+    /// another version. Runs inside the transaction of `prepare`.
+    fn make_tables(&self) -> Result<(), Error> {
+        let connection = &self.connection;
+        let state = connection
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+            .and_then(|version| {
+                let mut tables =
+                    connection.prepare("SELECT 1 FROM sqlite_master WHERE name = 'run'")?;
+                Ok((version, tables.exists([])?))
+            });
+        match state.map_err(|source| self.failure(source))? {
+            (SCHEMA_VERSION, _) => Ok(()),
+            (_, true) => Err(Error::StoreOutdated {
+                path: self.path.clone(),
+            }),
+            (_, false) => connection
+                .execute_batch(SCHEMA)
+                .and_then(|()| connection.pragma_update(None, "user_version", SCHEMA_VERSION))
+                .map_err(|source| self.failure(source)),
+        }
+    }
+
+    fn failure(&self, source: rusqlite::Error) -> Error {
+        Error::Store {
+            path: self.path.clone(),
+            source,
+        }
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Records a run that is about to start and returns its id.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn start_run(&self, run: &NewRun<'_>) -> Result<i64, Error> {
+        let command = serde_json::Value::from(run.command).to_string();
+        let skills = serde_json::Value::from(run.skills).to_string();
+        let inserted = self.connection.execute(
+            &format!(
+                "INSERT INTO run (purpose, label, config, config_file, overridden, skills, \
+                 skills_version, vendor, model, effort, inexact, prompt, cwd, command, \
+                 resumed_from, recorder_pid, started_at, status) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
+                 ?16, {NOW}, 'running')"
+            ),
+            params![
+                run.purpose,
+                run.label,
+                run.config,
+                run.config_file,
+                run.overridden,
+                skills,
+                run.skills_version,
+                run.vendor,
+                run.model,
+                run.effort,
+                run.inexact,
+                run.prompt,
+                run.cwd,
+                command,
+                run.resumed_from,
+                std::process::id(),
+            ],
+        );
+        inserted
+            .map(|_| self.connection.last_insert_rowid())
+            .map_err(|source| self.failure(source))
+    }
+
+    /// Appends one normalised event, already encoded as a JSON line.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn add_event(&self, run: i64, body: &str) -> Result<(), Error> {
+        let added = self.connection.execute(
+            &format!(
+                "INSERT INTO event (run_id, seq, at, body) VALUES (?1, \
+                 (SELECT COALESCE(MAX(seq), 0) + 1 FROM event WHERE run_id = ?1), {NOW}, ?2)"
+            ),
+            params![run, body],
+        );
+        added.map(|_| ()).map_err(|source| self.failure(source))
+    }
+
+    /// Appends one line exactly as the vendor wrote it.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn add_raw_line(&self, run: i64, stream: Stream, line: &str) -> Result<(), Error> {
+        let added = self.connection.execute(
+            &format!(
+                "INSERT INTO raw_line (run_id, seq, at, stream, line) VALUES (?1, \
+                 (SELECT COALESCE(MAX(seq), 0) + 1 FROM raw_line WHERE run_id = ?1), {NOW}, \
+                 ?2, ?3)"
+            ),
+            params![run, stream.as_str(), line],
+        );
+        added.map(|_| ()).map_err(|source| self.failure(source))
+    }
+
+    /// Saves the session id and model as soon as the vendor tells them, so a
+    /// run that is killed later can still be resumed.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn note_session(&self, run: i64, outcome: &Outcome) -> Result<(), Error> {
+        let noted = self.connection.execute(
+            "UPDATE run SET session_id = ?2, model_reported = ?3 WHERE id = ?1",
+            params![run, outcome.session_id, outcome.model],
+        );
+        noted.map(|_| ()).map_err(|source| self.failure(source))
+    }
+
+    /// Closes a run's row with how it ended.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn finish_run(
+        &self,
+        run: i64,
+        status: Status,
+        exit_code: Option<i32>,
+        duration: Duration,
+        outcome: &Outcome,
+    ) -> Result<(), Error> {
+        let usage = &outcome.usage;
+        let duration_ms = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
+        let finished = self.connection.execute(
+            &format!(
+                "UPDATE run SET ended_at = {NOW}, status = ?2, exit_code = ?3, \
+                 duration_ms = ?4, session_id = ?5, model_reported = ?6, final_message = ?7, \
+                 cost_usd = ?8, tokens_input = ?9, tokens_output = ?10, \
+                 tokens_cache_read = ?11, tokens_cache_write = ?12, tokens_reasoning = ?13 \
+                 WHERE id = ?1"
+            ),
+            params![
+                run,
+                status.as_str(),
+                exit_code,
+                duration_ms,
+                outcome.session_id,
+                outcome.model,
+                outcome.final_message,
+                outcome.cost_usd,
+                stored_count(usage.input_tokens),
+                stored_count(usage.output_tokens),
+                stored_count(usage.cache_read_tokens),
+                stored_count(usage.cache_write_tokens),
+                stored_count(usage.reasoning_tokens),
+            ],
+        );
+        finished.map(|_| ()).map_err(|source| self.failure(source))
+    }
+}

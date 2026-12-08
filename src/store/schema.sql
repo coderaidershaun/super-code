@@ -1,0 +1,70 @@
+-- One row for each `super-code run`, written when the run starts and updated as
+-- the vendor reports, so a run that is killed still leaves what it had.
+CREATE TABLE IF NOT EXISTS run (
+    id             INTEGER NOT NULL PRIMARY KEY,
+    -- What the agent is for, the key of the config that chose its vendor,
+    -- model, effort and skills; and a few words that tell apart several
+    -- agents of one purpose.
+    purpose        TEXT    NOT NULL,
+    label          TEXT,
+    -- The config the caller named, and the file that held the purpose: the
+    -- named config's or the default's.
+    config         TEXT    NOT NULL,
+    config_file    TEXT    NOT NULL,
+    -- A JSON object: each of vendor, model, effort that the caller overrode,
+    -- with the config's own value. NULL = nothing was overridden.
+    overridden     TEXT,
+    -- The skill names as a JSON array, and the library version they came from.
+    skills         TEXT    NOT NULL,
+    skills_version TEXT,
+    vendor         TEXT    NOT NULL,
+    -- The model and effort the run was started with.
+    model          TEXT    NOT NULL,
+    effort         TEXT    NOT NULL,
+    -- Why the model or effort may not be applied exactly; set only when the
+    -- caller passed --allow-inexact past a refusal.
+    inexact        TEXT,
+    prompt         TEXT    NOT NULL,
+    cwd            TEXT    NOT NULL,
+    -- The vendor's command line as a JSON array, with the prompt left out.
+    command        TEXT    NOT NULL,
+    resumed_from   INTEGER REFERENCES run (id),
+    -- The `super-code run` process. A run still 'running' whose recorder is
+    -- gone was killed too hard to say so.
+    recorder_pid   INTEGER NOT NULL,
+    started_at     TEXT    NOT NULL,
+    ended_at       TEXT,
+    status         TEXT    NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'killed')),
+    exit_code      INTEGER,
+    session_id     TEXT,
+    -- The model the vendor itself reported.
+    model_reported TEXT,
+    tokens_input       INTEGER,
+    tokens_output      INTEGER,
+    tokens_cache_read  INTEGER,
+    tokens_cache_write INTEGER,
+    tokens_reasoning   INTEGER,
+    cost_usd       REAL,
+    duration_ms    INTEGER,
+    final_message  TEXT
+);
+
+-- The normalised stream of a run: each row is one printed JSON line.
+CREATE TABLE IF NOT EXISTS event (
+    run_id INTEGER NOT NULL REFERENCES run (id),
+    seq    INTEGER NOT NULL,
+    at     TEXT    NOT NULL,
+    body   TEXT    NOT NULL,
+    PRIMARY KEY (run_id, seq)
+) WITHOUT ROWID;
+
+-- Every line the vendor wrote, untouched, so nothing the normalised stream
+-- leaves out is lost.
+CREATE TABLE IF NOT EXISTS raw_line (
+    run_id INTEGER NOT NULL REFERENCES run (id),
+    seq    INTEGER NOT NULL,
+    at     TEXT    NOT NULL,
+    stream TEXT    NOT NULL CHECK (stream IN ('stdout', 'stderr')),
+    line   TEXT    NOT NULL,
+    PRIMARY KEY (run_id, seq)
+) WITHOUT ROWID;

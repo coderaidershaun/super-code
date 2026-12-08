@@ -1,0 +1,78 @@
+# Which agent does each kind of work: vendor, model, effort and skills for each purpose.
+# `super-code run --purpose <purpose>` reads this file; the caller does not choose the model.
+#
+# To make a named config, copy this file to `config-<name>.yaml` beside it, keep only the
+# purposes that differ, and run with `--config <name>`. A purpose the named file leaves out
+# is taken from this file. `super-code config check` checks every file.
+#
+# vendor: claude, codex, agy, cursor or copilot. effort: low, medium, high, xhigh or max.
+# model: in the vendor's own naming; `super-code vendors <vendor>` lists them.
+# skills: names of the super-skills library; leave the list empty for none.
+
+code-planning:
+  vendor: claude
+  model: opus
+  effort: xhigh
+  skills: [code-validation-plan, code-priorities]
+
+code-writing:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: [code-essentials]
+
+code-orchestration:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: [agent-prompting, grill-me]
+
+code-clean-architecture:
+  vendor: claude
+  model: fable
+  effort: high
+  skills: [code-improve-codebase-architecture]
+
+code-clean-ergonomics:
+  vendor: claude
+  model: opus
+  effort: xhigh
+  skills: [code-ergonomics, code-philosophy, code-commenting]
+
+code-clean-prune:
+  vendor: claude
+  model: opus
+  effort: medium
+  skills: [code-smells]
+
+code-clean-audit:
+  vendor: codex
+  model: gpt-5.6-terra
+  effort: high
+  skills: []
+
+code-validation-bdd:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: []
+
+code-validation-tests:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: [code-tdd]
+
+# Rewrites a prompt that system-1 found needs improving for its model (`super-code prompt`).
+prompt-improve:
+  vendor: claude
+  model: sonnet
+  effort: medium
+  skills: []
+
+# Answers `super-code decision`: a small, fast model.
+system-1:
+  vendor: claude
+  model: haiku
+  effort: high
+  skills: []

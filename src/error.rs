@@ -4,6 +4,10 @@
 
 use std::path::PathBuf;
 
+use crate::config::ConfigError;
+use crate::skills::SkillsError;
+use crate::vendors::Refusal;
+
 /// Failure of a command or of a helper that commands share, such as printing
 /// to stdout.
 ///
@@ -34,4 +38,102 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+
+    #[error("run store failed at {}", path.display())]
+    Store {
+        path: PathBuf,
+        #[source]
+        source: rusqlite::Error,
+    },
+
+    #[error("{} was made by another version of super-code; move or delete it", path.display())]
+    StoreOutdated { path: PathBuf },
+
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+
+    #[error(transparent)]
+    Skills(#[from] SkillsError),
+
+    #[error("{count} config file(s) are invalid")]
+    ConfigsInvalid { count: usize },
+
+    #[error(
+        "`{binary}` is not on PATH, so {title} cannot run; `super-code vendors` shows what is installed"
+    )]
+    NotInstalled {
+        binary: &'static str,
+        title: &'static str,
+    },
+
+    #[error("failed to start `{binary}`")]
+    Spawn {
+        binary: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("no prompt: pass it as an argument, with --prompt-file, or on stdin")]
+    NoPrompt,
+
+    #[error("failed to read the prompt from stdin")]
+    PromptStdin {
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("run {run} is not in {}", store.display())]
+    RunNotFound { run: i64, store: PathBuf },
+
+    #[error("no run is recorded in {}", store.display())]
+    NoRuns { store: PathBuf },
+
+    #[error("run {run} recorded no session id, so it cannot be resumed")]
+    NoSession { run: i64 },
+
+    #[error("run {run} was made with {recorded}, so it cannot be resumed with {requested}")]
+    VendorMismatch {
+        run: i64,
+        recorded: String,
+        requested: &'static str,
+    },
+
+    #[error("run {run} names vendor {vendor}, which this super-code does not know")]
+    UnknownVendor { run: i64, vendor: String },
+
+    #[error("run {run} ended as {status}; `super-code show {run}` gives its record")]
+    RunFailed { run: i64, status: &'static str },
+
+    #[error("failed to install the handler for interrupt and terminate signals")]
+    SignalHandler,
+
+    #[error("--format is not JSON")]
+    FormatNotJson {
+        #[source]
+        source: serde_json::Error,
+    },
+
+    #[error("--format is not a usable JSON Schema: {reason}")]
+    FormatNotSchema { reason: String },
+
+    #[error("no decision: {reason}; `super-code show {run}` gives the record of the last attempt")]
+    NoDecision { run: i64, reason: String },
+
+    #[error(
+        "no vendor session found in the environment; pass --vendor claude, codex or agy for the orchestrator"
+    )]
+    NoHarness,
+
+    #[error(
+        "super-code has no /super-code entry point for {vendor}; it has one for claude, codex and agy"
+    )]
+    NoEntryPoint { vendor: &'static str },
+
+    #[error(
+        "left as it is, because it differs from what this super-code writes and may hold your changes: {paths}; pass --force to replace it"
+    )]
+    EntryChanged { paths: String },
 }

@@ -1,0 +1,346 @@
+//! Provides `super-code run`, one headless all-permissions run of any vendor's
+//! coding-agent CLI, to support vendor-agnostic sub-agents so that an orchestrator
+//! learns one command instead of each vendor's flags.
+
+mod child;
+mod plan;
+pub(in crate::commands) mod prompt;
+mod pump;
+mod recorder;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use super::fit::{self, FitMode};
+use super::store_options::StoreOptions;
+use crate::config::is_purpose_name;
+use crate::config::prompt::Receiver;
+use crate::error::Error;
+use crate::skills;
+use crate::store::{NewRun, Store};
+use crate::vendors::event::{Event, Status};
+use crate::vendors::probe::find_on_path;
+use crate::vendors::{AnswerSchema, Effort, PROMPT_SLOT, PromptVia, Request, VendorName};
+pub(in crate::commands) use plan::Plan;
+pub(in crate::commands) use pump::Finished;
+use recorder::Recorder;
+
+/// Run the coding agent a purpose is configured for, headless with all permissions; stream and record the run.
+#[derive(clap::Args)]
+#[command(after_help = "\
+The config file .super-code/config-<CONFIG>.yaml gives the purpose its vendor, model, effort
+and skills; a purpose it leaves out comes from config-default.yaml. `super-code config list`
+shows the purposes. The caller does not choose the model; --vendor, --model and --effort
+override one field each and are recorded as overrides.
+
+The vendor runs with every permission granted, in --cwd. Run it only where that is safe.
+
+stdout is one JSON object per line, the same shapes for every vendor:
+  started      run, purpose, label, config, config_file, vendor, model, effort, skills,
+               skills_version, cwd, command (the vendor's command line), overridden
+  session      session_id, model (as the vendor reports it)
+  text         text (one whole assistant message)
+  tool_call    id, name, input
+  tool_result  id, output, is_error
+  error        message
+  result       run, status (completed, failed, killed), exit_code, session_id, model,
+               final_message, usage, cost_usd, duration_ms
+usage counts tokens: input_tokens (cached ones left out), output_tokens, cache_read_tokens,
+cache_write_tokens, reasoning_tokens (part of output_tokens). null = the vendor did not say.
+
+Exit status: 0 when the run completed, 1 when it failed or was killed or refused.
+A model or effort the vendor cannot run exactly is refused before anything starts.")]
+pub struct RunOptions {
+    /// What the agent is for: a purpose of the config, such as code-writing [not needed with --resume]
+    #[arg(long, required_unless_present = "resume", value_parser = purpose_name)]
+    purpose: Option<String>,
+
+    /// The config to read the purpose from [default: default]
+    #[arg(long, value_name = "NAME", conflicts_with = "resume")]
+    config: Option<String>,
+
+    /// A few words that tell this agent from others of the same purpose
+    #[arg(long, value_parser = short_label)]
+    label: Option<String>,
+
+    /// Override the config's vendor
+    #[arg(long, value_enum)]
+    vendor: Option<VendorName>,
+
+    /// Override the config's model, in the vendor's own naming
+    #[arg(long)]
+    model: Option<String>,
+
+    /// Override the config's effort
+    #[arg(long, value_enum)]
+    effort: Option<Effort>,
+
+    /// The directory the agent works in [default: the current directory]
+    #[arg(long, value_name = "DIR")]
+    cwd: Option<PathBuf>,
+
+    /// Read the prompt from this file
+    #[arg(long, value_name = "FILE", conflicts_with = "prompt")]
+    prompt_file: Option<PathBuf>,
+
+    /// Continue the vendor session of this recorded run, with its purpose, vendor,
+    /// model, effort and directory
+    #[arg(long, value_name = "RUN")]
+    resume: Option<i64>,
+
+    /// Run even when the vendor may not apply the model or effort exactly; the
+    /// reason is printed as a warning and recorded
+    #[arg(long)]
+    allow_inexact: bool,
+
+    /// Also print each line the vendor writes, as `raw` events
+    #[arg(long)]
+    raw: bool,
+
+    /// Stop the run when it takes longer than this
+    #[arg(long, value_name = "SECONDS")]
+    timeout: Option<u64>,
+
+    /// How the prompt of a new session is fitted to its model: none; append, the
+    /// fixed texts that config-prompt.yaml names for the model, with no model call;
+    /// or improve, a check by system-1 and on yes a rewrite by prompt-improve
+    /// [default: append]
+    #[arg(long, value_enum, value_name = "HOW")]
+    fit_prompt: Option<FitMode>,
+
+    #[command(flatten)]
+    store: StoreOptions,
+
+    /// The prompt; with `-` or no prompt it is read from stdin
+    prompt: Option<String>,
+}
+
+/// The most characters a label may have: it must fit one line of `super-code watch`.
+pub const LABEL_LIMIT: usize = 40;
+
+fn short_label(text: &str) -> Result<String, String> {
+    let length = text.chars().count();
+    if length > LABEL_LIMIT {
+        return Err(format!(
+            "a label has at most {LABEL_LIMIT} characters; this one has {length}"
+        ));
+    }
+    if text.trim().is_empty() || text.contains(|c: char| c.is_control()) {
+        return Err("a label is a few words on one line".to_owned());
+    }
+    Ok(text.to_owned())
+}
+
+fn purpose_name(text: &str) -> Result<String, String> {
+    if is_purpose_name(text) {
+        return Ok(text.to_owned());
+    }
+    Err("a purpose is lowercase words joined by hyphens, such as code-writing".to_owned())
+}
+
+/// # Errors
+/// [`Error::RunFailed`] when the run did not complete, and the errors of
+/// reading the prompt, of [`plan::plan`] and of [`execute`].
+pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
+    let prompt = prompt::read_prompt(options.prompt.as_deref(), options.prompt_file.as_deref())?;
+    let store = options.store.open(cwd)?;
+    let plan = plan::plan(cwd, &options, &store)?;
+    let fit_mode = options.fit_prompt.unwrap_or(fit::RUN_DEFAULT);
+    let (prompt, prompt_fit) = match &plan.session {
+        // A resumed session was fitted when it started.
+        Some(_) => (prompt, None),
+        None => fit_prompt(cwd, &store, &plan, fit_mode, &prompt)?,
+    };
+    let finished = execute(Execution {
+        store: &store,
+        plan,
+        prompt,
+        allow_inexact: options.allow_inexact,
+        prints_events: true,
+        prints_raw: options.raw,
+        timeout_seconds: options.timeout,
+        resumed_from: options.resume,
+        answer_schema: None,
+        prompt_fit,
+    })?;
+    if finished.status == Status::Completed {
+        return Ok(());
+    }
+    Err(Error::RunFailed {
+        run: finished.run,
+        status: finished.status.as_str(),
+    })
+}
+
+/// The prompt fitted to the plan's model as `mode` says, and the record of it.
+///
+/// # Errors
+/// The errors of reading the prompt notes.
+fn fit_prompt(
+    cwd: &Path,
+    store: &Store,
+    plan: &Plan,
+    mode: FitMode,
+    prompt: &str,
+) -> Result<(String, Option<serde_json::Value>), Error> {
+    let receiver = Receiver {
+        vendor: plan.vendor.name(),
+        model: Some(plan.model.clone()),
+        effort: Some(plan.effort),
+        attended: false,
+    };
+    let fitted = match mode {
+        FitMode::None => return Ok((prompt.to_owned(), None)),
+        FitMode::Append => fit::append(cwd, &receiver, prompt)?,
+        FitMode::Improve => {
+            let calls = fit::Calls {
+                cwd,
+                store,
+                config: &plan.config,
+            };
+            let fitted = fit::improve(&calls, &receiver, prompt);
+            // The record holds the same; stderr tells the caller now.
+            let mut stderr = std::io::stderr();
+            let _ = writeln!(stderr, "note: {}", fitted.note);
+            for advice in &fitted.advice {
+                let _ = writeln!(stderr, "advice: {advice}");
+            }
+            fitted
+        }
+    };
+    Ok((fitted.prompt, Some(fitted.record)))
+}
+
+/// One settled run with its prompt and how it reports.
+pub(in crate::commands) struct Execution<'a> {
+    pub(in crate::commands) store: &'a Store,
+    pub(in crate::commands) plan: Plan,
+    pub(in crate::commands) prompt: String,
+    pub(in crate::commands) allow_inexact: bool,
+    pub(in crate::commands) prints_events: bool,
+    pub(in crate::commands) prints_raw: bool,
+    pub(in crate::commands) timeout_seconds: Option<u64>,
+    pub(in crate::commands) resumed_from: Option<i64>,
+    pub(in crate::commands) answer_schema: Option<AnswerSchema<'a>>,
+    pub(in crate::commands) prompt_fit: Option<serde_json::Value>,
+}
+
+/// Checks the plan, fetches its skills, records the run and drives the vendor
+/// to the end.
+///
+/// # Errors
+/// [`Error::Refused`] when the vendor cannot run the model and effort exactly,
+/// [`Error::Skills`], [`Error::NotInstalled`], [`Error::Spawn`], the errors of
+/// the store, and [`Error::Stdout`].
+pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished, Error> {
+    let Execution {
+        store,
+        plan,
+        prompt,
+        ..
+    } = execution;
+    let request = Request {
+        model: Some(&plan.model),
+        effort: Some(plan.effort),
+        cwd: &plan.cwd,
+        session: plan.session.as_deref(),
+        answer_schema: execution.answer_schema,
+    };
+
+    let inexact = match plan.vendor.check(&request) {
+        Ok(()) => None,
+        Err(refusal) if execution.allow_inexact => Some(refusal.reason()),
+        Err(refusal) => return Err(Error::Refused(refusal)),
+    };
+    if let Some(reason) = &inexact {
+        // The reason is also in the run's record, so a stderr that cannot be
+        // written to loses nothing.
+        let _ = writeln!(std::io::stderr(), "warning: {reason}; running anyway");
+    }
+
+    let facts = plan.vendor.facts();
+    if find_on_path(facts.binary).is_none() {
+        return Err(Error::NotInstalled {
+            binary: facts.binary,
+            title: facts.title,
+        });
+    }
+
+    // A resumed session has read its skills; only a new one is handed them.
+    let ingested = match plan.session {
+        Some(_) => None,
+        None => skills::ingest(&plan.cwd, &plan.skills)?,
+    };
+    let prompt = match &ingested {
+        Some(ingested) => ingested.preface() + &prompt,
+        None => prompt,
+    };
+    let skills_version = ingested
+        .map(|ingested| ingested.version)
+        .or(plan.skills_version.clone());
+
+    let invocation = plan.vendor.invocation(&request);
+    let mut command = vec![facts.binary.to_owned()];
+    command.extend(invocation.args.iter().cloned());
+    let vendor_name = plan.vendor.name().as_str();
+    let cwd_text = plan.cwd.display().to_string();
+    let run = store.start_run(&NewRun {
+        purpose: &plan.purpose,
+        label: plan.label.as_deref(),
+        config: &plan.config,
+        config_file: &plan.config_file,
+        overridden: plan.overridden.as_ref().map(ToString::to_string),
+        skills: &plan.skills,
+        skills_version: skills_version.as_deref(),
+        vendor: vendor_name,
+        model: &plan.model,
+        effort: plan.effort.as_str(),
+        inexact: inexact.as_deref(),
+        prompt: &prompt,
+        cwd: &cwd_text,
+        command: &command,
+        resumed_from: execution.resumed_from,
+    })?;
+    let recorder = Recorder {
+        store,
+        run,
+        prints_events: execution.prints_events,
+        prints_raw: execution.prints_raw,
+    };
+    recorder.emit(&Event::Started {
+        run,
+        purpose: plan.purpose.clone(),
+        label: plan.label.clone(),
+        config: plan.config.clone(),
+        config_file: plan.config_file.clone(),
+        vendor: vendor_name,
+        model: plan.model.clone(),
+        effort: plan.effort,
+        overridden: plan.overridden.clone(),
+        skills: plan.skills.clone(),
+        skills_version,
+        cwd: cwd_text,
+        command,
+        resumed_from: execution.resumed_from,
+        inexact,
+        prompt_fit: execution.prompt_fit.map(Box::new),
+    })?;
+
+    let mut args = invocation.args;
+    let stdin = match invocation.prompt_via {
+        PromptVia::Stdin => Some(prompt),
+        PromptVia::Argument(index) => {
+            args[index] = args[index].replace(PROMPT_SLOT, &prompt);
+            None
+        }
+    };
+    let launch = pump::Launch {
+        binary: facts.binary,
+        args,
+        cwd: &plan.cwd,
+        stdin,
+        env_remove: invocation.env_remove,
+        timeout_seconds: execution.timeout_seconds,
+    };
+    pump::run_to_end(&launch, plan.vendor.normaliser(), &recorder)
+}

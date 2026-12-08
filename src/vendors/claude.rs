@@ -1,0 +1,267 @@
+//! Provides everything `super-code` knows about Claude Code's headless CLI, to
+//! support vendor-agnostic runs so that a change in `claude` is fixed in one file.
+
+use serde_json::Value;
+
+use super::event::{Event, Normaliser, Outcome, Usage, count_at, output_text, string_at};
+use super::{Effort, Facts, Harness, Invocation, PromptVia, Refusal, Request, Vendor, VendorName};
+
+pub struct Claude;
+
+static FACTS: Facts = Facts {
+    title: "Claude Code",
+    binary: "claude",
+    proof: "real-run",
+    effort: "--effort <level>. Claude Code lowers a level the model lacks, and ignores an \
+             unknown one, without failing, so super-code refuses any model whose levels it \
+             does not know",
+    models: "an alias (fable, opus, sonnet, haiku) or a full id such as claude-haiku-5-5",
+    constrains_answer: true,
+    refused_schema_keywords: &[],
+    example_model: "haiku",
+    example_effort: Effort::Low,
+    harness: Some(Harness {
+        marker: "CLAUDECODE",
+        effort_variable: Some("CLAUDE_EFFORT"),
+        attended_variable: Some("CLAUDE_CODE_SESSION_ATTENDED"),
+        entry_path: ".claude/commands/super-code.md",
+        entry_text: concat!(
+            include_str!("entry/claude.md"),
+            include_str!("entry/steps.md")
+        ),
+    }),
+};
+
+const ALIASES: [&str; 6] = ["fable", "opus", "sonnet", "haiku", "best", "opusplan"];
+const WITHOUT_XHIGH: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::High, Effort::Max];
+
+/// The effort levels Claude Code documents for `model`, or `None` for a model
+/// the table does not hold.
+fn effort_levels(model: &str) -> Option<&'static [Effort]> {
+    let name = model.trim_end_matches("[1m]").to_ascii_lowercase();
+    let every_level = ALIASES.contains(&name.as_str())
+        || name.contains("fable")
+        || ["claude-opus-5", "claude-sonnet-5", "claude-haiku-5"]
+            .iter()
+            .any(|family| name.starts_with(family))
+        || name.starts_with("claude-opus-4-8")
+        || name.starts_with("claude-opus-4-7");
+    if every_level {
+        return Some(&Effort::ALL);
+    }
+    let lacks_xhigh = name.starts_with("claude-opus-4-6") || name.starts_with("claude-sonnet-4-6");
+    lacks_xhigh.then_some(&WITHOUT_XHIGH)
+}
+
+fn refusal(problem: String, accepts: String) -> Refusal {
+    Refusal {
+        vendor: "claude",
+        problem,
+        accepts,
+    }
+}
+
+const KNOWN_MODELS: &str = "the aliases fable, opus, sonnet and haiku, and ids of the \
+                            claude-fable, claude-opus-5, claude-sonnet-5, claude-haiku-5, \
+                            claude-opus-4-8, claude-opus-4-7, claude-opus-4-6 and \
+                            claude-sonnet-4-6 families";
+
+impl Vendor for Claude {
+    fn name(&self) -> VendorName {
+        VendorName::Claude
+    }
+
+    fn facts(&self) -> &'static Facts {
+        &FACTS
+    }
+
+    fn check(&self, request: &Request<'_>) -> Result<(), Refusal> {
+        let Some(effort) = request.effort else {
+            return Ok(());
+        };
+        let Some(model) = request.model else {
+            return Err(refusal(
+                format!(
+                    "effort {} without a model, because the levels depend on the model",
+                    effort.as_str()
+                ),
+                format!("an effort together with --model: {KNOWN_MODELS}"),
+            ));
+        };
+        match effort_levels(model) {
+            Some(levels) if levels.contains(&effort) => Ok(()),
+            Some(levels) => Err(refusal(
+                format!("model {model} at effort {}", effort.as_str()),
+                format!("{} for that model", Effort::list(levels)),
+            )),
+            None => Err(refusal(
+                format!(
+                    "model {model} at a stated effort, because super-code does not know \
+                     that model's levels"
+                ),
+                KNOWN_MODELS.to_owned(),
+            )),
+        }
+    }
+
+    fn invocation(&self, request: &Request<'_>) -> Invocation {
+        // `--verbose` is required by `claude` for stream-json in print mode.
+        let mut args: Vec<String> = [
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--dangerously-skip-permissions",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if let Some(model) = request.model {
+            args.extend(["--model".to_owned(), model.to_owned()]);
+        }
+        if let Some(effort) = request.effort {
+            args.extend(["--effort".to_owned(), effort.as_str().to_owned()]);
+        }
+        if let Some(session) = request.session {
+            args.extend(["--resume".to_owned(), session.to_owned()]);
+        }
+        if let Some(schema) = request.answer_schema {
+            // `--tools ""` leaves the agent no built-in tool, and
+            // `--strict-mcp-config` with no MCP config leaves it no other.
+            let only_answer = [
+                "--json-schema",
+                schema.text,
+                "--tools",
+                "",
+                "--strict-mcp-config",
+            ];
+            args.extend(only_answer.map(str::to_owned));
+        }
+        // The variable outranks `--effort`, so it would change a stated effort.
+        let env_remove = match request.effort {
+            Some(_) => vec!["CLAUDE_CODE_EFFORT_LEVEL"],
+            None => Vec::new(),
+        };
+        Invocation {
+            args,
+            prompt_via: PromptVia::Stdin,
+            env_remove,
+        }
+    }
+
+    fn normaliser(&self) -> Box<dyn Normaliser> {
+        Box::new(ClaudeStream)
+    }
+
+    fn models(&self) -> Vec<String> {
+        [
+            "fable efforts=low,medium,high,xhigh,max",
+            "opus efforts=low,medium,high,xhigh,max",
+            "sonnet efforts=low,medium,high,xhigh,max",
+            "haiku efforts=low,medium,high,xhigh,max",
+            "claude-fable-5-2 efforts=low,medium,high,xhigh,max",
+            "claude-opus-5-5 efforts=low,medium,high,xhigh,max",
+            "claude-sonnet-5-5 efforts=low,medium,high,xhigh,max",
+            "claude-haiku-5-5 efforts=low,medium,high,xhigh,max",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+}
+
+struct ClaudeStream;
+
+impl Normaliser for ClaudeStream {
+    fn read(&mut self, line: &Value, outcome: &mut Outcome) -> Vec<Event> {
+        match line.get("type").and_then(Value::as_str) {
+            Some("system") if line.get("subtype").and_then(Value::as_str) == Some("init") => {
+                outcome.session_id = string_at(line, "session_id");
+                outcome.model = string_at(line, "model");
+                Vec::new()
+            }
+            Some("assistant" | "user") => message_events(line),
+            Some("result") => result_events(line, outcome),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The text, tool calls and tool results in one message's content blocks.
+fn message_events(line: &Value) -> Vec<Event> {
+    let blocks = line
+        .pointer("/message/content")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    blocks.iter().filter_map(block_event).collect()
+}
+
+fn block_event(block: &Value) -> Option<Event> {
+    match block.get("type").and_then(Value::as_str)? {
+        "text" => Some(Event::Text {
+            text: string_at(block, "text")?,
+        }),
+        "tool_use" => Some(Event::ToolCall {
+            id: string_at(block, "id")?,
+            name: string_at(block, "name")?,
+            input: block.get("input").cloned().unwrap_or(Value::Null),
+        }),
+        "tool_result" => Some(Event::ToolResult {
+            id: string_at(block, "tool_use_id")?,
+            output: block.get("content").and_then(tool_output),
+            is_error: block.get("is_error").and_then(Value::as_bool) == Some(true),
+        }),
+        _ => None,
+    }
+}
+
+/// A tool result is a string, or a list of blocks whose text parts are joined.
+fn tool_output(content: &Value) -> Option<String> {
+    let Some(blocks) = content.as_array() else {
+        return output_text(content);
+    };
+    let texts: Vec<String> = blocks
+        .iter()
+        .filter_map(|block| string_at(block, "text"))
+        .collect();
+    if texts.is_empty() {
+        return output_text(content);
+    }
+    Some(texts.join("\n"))
+}
+
+fn result_events(line: &Value, outcome: &mut Outcome) -> Vec<Event> {
+    if let Some(session_id) = string_at(line, "session_id") {
+        outcome.session_id = Some(session_id);
+    }
+    outcome.final_message = string_at(line, "result");
+    outcome.cost_usd = line.get("total_cost_usd").and_then(Value::as_f64);
+    if let Some(usage) = line.get("usage") {
+        outcome.usage = Usage {
+            input_tokens: count_at(usage, "input_tokens"),
+            output_tokens: count_at(usage, "output_tokens"),
+            cache_read_tokens: count_at(usage, "cache_read_input_tokens"),
+            cache_write_tokens: count_at(usage, "cache_creation_input_tokens"),
+            reasoning_tokens: usage
+                .pointer("/output_tokens_details/thinking_tokens")
+                .and_then(Value::as_u64),
+        };
+    }
+    if line.get("is_error").and_then(Value::as_bool) != Some(true) {
+        return Vec::new();
+    }
+    outcome.failed = true;
+    let errors: Vec<&str> = line
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|errors| errors.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let message = if errors.is_empty() {
+        outcome.final_message.clone().unwrap_or_else(|| {
+            let subtype = string_at(line, "subtype").unwrap_or_default();
+            format!("claude ended with an error: {subtype}")
+        })
+    } else {
+        errors.join("; ")
+    };
+    vec![Event::Error { message }]
+}

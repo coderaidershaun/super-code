@@ -1,0 +1,203 @@
+# super-code
+
+super-code is a small CLI for running coding agents. An orchestrating agent calls `super-code`, and `super-code` calls the vendor's own agent CLI. Every call is recorded.
+
+It replaces a much heavier harness. The aim is to decide as little as possible for the agent: say what the work is for, check the result, and keep a record.
+
+> This README is written as the design is agreed. Sections marked *in progress* describe work that is being built.
+
+## Ground rules
+
+### 1. Vendor agnostic
+
+Every sub-agent is started the same way, whichever vendor runs it: one headless command-line call, with all permissions granted, that streams JSON.
+
+- Five vendors are supported: Claude Code, Codex, Antigravity, Cursor and GitHub Copilot.
+- An agent learns one command, `super-code`. It never learns a vendor's own flags.
+- Each call names the model and the effort level. If a vendor cannot run the model or effort that was asked for, the call is refused. Nothing is changed silently.
+- The output is the same stream of JSON events for every vendor.
+- Every run is saved to a SQLite store as it happens, so a run that is killed still leaves a record.
+
+Because runs have all permissions, start them only in a folder you are happy for an agent to change.
+
+### 2. Every run says what it is for
+
+Each run carries a purpose, such as `code-clean-prune`. `super-code watch` shows live runs, and the purpose is the first thing on each line. A run may also carry a very short label, so that several runs with the same purpose can be told apart.
+
+### 3. A config file decides who does what
+
+The orchestrating agent does not choose the model. It passes a purpose, and a config file says which vendor, model, effort level and skills that purpose gets.
+
+- Config files live in `.super-code/` and are named `config-<name>.yaml`. The file name is the config's name.
+- `config-default.yaml` always exists. `super-code` writes it if it is missing and never overwrites one that is there.
+- You can add more configs, for example a cheaper one, and choose one by name when you start a run. A purpose that a named config leaves out is taken from the default config.
+- Config files are meant to be committed. The store of runs is not.
+
+The default config has these purposes:
+
+| Purpose | What the agent does |
+| --- | --- |
+| `code-planning` | Plans the work. |
+| `code-orchestration` | Receives your request, agrees the brief with you, splits the work and starts other agents. |
+| `code-writing` | Writes the code. |
+| `code-validation-bdd` | Checks behaviour against what was asked for. |
+| `code-validation-tests` | Writes and runs tests. |
+| `code-clean-prune` | Finds dead code and code smells. |
+| `code-clean-ergonomics` | Improves names, types, signatures and comments. |
+| `code-clean-architecture` | Looks for a better shape for the code. |
+| `code-clean-audit` | Reviews the change with a model from a different vendor. |
+| `prompt-improve` | Rewrites a prompt that needs improving for its model (rule 5). |
+| `system-1` | Answers quick decisions in a fixed format (rule 4). |
+
+You can add purposes of your own. Any key in a config file is a purpose.
+
+### 4. Quick decisions in a fixed format
+
+Sometimes an agent needs a small decision, not a piece of work: which of three options fits, whether a check passed, what kind of request this is. `super-code decision` takes some text and a JSON Schema and returns JSON that fits the schema, or fails. It never returns free text.
+
+- The config's `system-1` purpose says which model answers. It should be a small, fast one.
+- It works on any vendor, because `super-code` checks the answer against the schema itself and asks again if it does not fit.
+- Each decision is recorded like any other run.
+
+### 5. Prompts are fitted to the model that receives them
+
+Different models read a prompt in different ways. A prompt that suits one model can make another do worse.
+
+- `.super-code/config-prompt.yaml` holds short prompt-writing notes for each vendor, model and effort level: yes/no checks, a guide for the improver, and fixed texts. The lookup is fixed: the same vendor, model and effort always give the same notes. An effort's notes add to its model's, and a model's to its vendor's, so a model the file does not name still gets its vendor's notes. `super-code` writes the file when it is missing and never overwrites it.
+- When you type `/super-code <prompt>`, your prompt is checked before the orchestrator works on it. The `system-1` model reads the checks and your prompt and names the checks your prompt fails. If one of them is major, the prompt needs improving.
+- Then an improver agent rewrites it and the orchestrator receives the improved prompt. Otherwise your prompt goes through unchanged.
+- The improver makes the goal, the evidence of done, the scope and the limits clear. It never changes your facts and never adds requirements: a rewrite that drops or adds a path, a command or a number is thrown away, and your prompt goes through as you wrote it.
+- A vendor with no notes, or a check that fails, also leaves your prompt unchanged, and says so.
+- A sub-agent started with `super-code run` gets only the fixed texts that the notes name for its model, with no model call. `--fit-prompt improve` checks and rewrites its prompt as well.
+
+### 6. The orchestrator asks until the work is clear
+
+The agent that receives your prompt is always an orchestrator. Before any work is planned, it must understand exactly what is wanted.
+
+- It asks you questions, one decision at a time, until you both agree on the work or you say stop.
+- It looks in the codebase first and asks only what the code cannot answer. Each question comes with its recommended answer.
+- It ends with a short written brief: the goal, how to tell the work is done, what is in and out of scope, the limits, any assumptions, and the rough size of each part. You confirm the brief. It is saved in the job's folder, `.super-code/jobs/<N>/brief.md`, beside your prompt, so later agents read that same text.
+- If there is nothing to ask, it goes straight to the brief. If no person is there to answer, it asks nothing and writes its assumptions into the brief.
+
+### 7. One orchestrator for each feature
+
+Once the brief is confirmed, the `system-1` model reads it and says how many orchestrators the job needs.
+
+- Each orchestrator owns one feature. Features can be large, so orchestrators are few.
+- Small features, or small pieces in different parts of the code, share one orchestrator. Very large pieces get one each.
+- The answer is only a list of labels, one for each orchestrator, and there is always at least one. Each label is what `super-code watch` shows for that orchestrator.
+
+For now, the orchestrator shows you the list and waits.
+
+### Skills
+
+A skill is a folder of Markdown rules, such as `code-tdd`. Skills come from [super-skills](https://github.com/coderaidershaun/super-skills). A config lists the skills for each purpose by name. When a run starts, `super-code` fetches those skills and tells the agent where to read them. This works the same way for every vendor.
+
+## What happens when a run starts
+
+1. The caller passes a purpose and a prompt, and may name a config.
+2. `super-code` reads the config and finds the vendor, model, effort level and skills for that purpose.
+3. It checks them. A vendor it does not know, an effort the vendor cannot run, or a skill that does not exist stops the run before anything starts.
+4. It fetches the skills and adds a short note to the top of the prompt that says where they are.
+5. It starts the vendor's CLI and streams the events.
+6. It saves the run and its events to the store as they arrive.
+
+The same purpose and the same config always give the same vendor call.
+
+## Commands
+
+Every command starts with `super-code`. `--help` on each gives its flags; `super-code vendors` shows what is installed and the purposes of the default config.
+
+```
+super-code install [--vendor claude|codex|agy] [--force]   # the /super-code command, per vendor
+super-code start "<request>"                 # what /super-code runs: fit, job folder, skills
+super-code prompt --vendor V [--model M] [--effort E] "<prompt>"   # fit one prompt to a model
+super-code orchestrators --brief-file FILE   # one label per orchestrator
+super-code run --purpose <purpose> [--config NAME] [--label "<few words>"] [--cwd DIR] "<prompt>"
+super-code run ... --prompt-file FILE        # or pipe the prompt on stdin
+super-code run --resume <RUN> "<prompt>"     # continue the vendor session of a recorded run
+super-code decision --prompt "<text>" --format '<JSON Schema>' [--config NAME]
+super-code watch [--once]                    # the runs in progress, one line each, purpose first
+super-code runs [--vendor V] [--status S] [--limit N]
+super-code show [RUN] [--json | --events | --raw]
+super-code follow [RUN]                      # one run's events, live until it ends
+super-code config init | list | check
+super-code config show --purpose <purpose> [--config NAME]   # the vendor command, not run
+super-code vendors [VENDOR]                  # installed, version, models, efforts
+```
+
+**Run.** `--purpose` is required. `--label` is one line of at most 40 characters. `--fit-prompt none|append|improve` says how the prompt of a new session is fitted to its model (rule 5); `append` is the default. `--vendor`, `--model` and `--effort` override one field of the config each; the run records each override with the config's own value. `--timeout SECONDS` stops a run; `--raw` adds the vendor's own lines to the stream. `--allow-inexact` runs a model and effort that would be refused, and records why.
+
+**The `/super-code` command.** `super-code install` writes it into the project; a file that is there and differs is left as it is unless `--force` is given.
+
+| Vendor | File | Typed as | What happens before the model reads it |
+| --- | --- | --- | --- |
+| Claude Code | `.claude/commands/super-code.md` | `/super-code <request>` | The file runs `super-code start` itself, so the orchestrator receives the fitted request. |
+| Codex | `.agents/skills/super-code/SKILL.md` | `$super-code <request>` | Nothing: the skill tells the agent to run `super-code start` first and work from its output. |
+| Antigravity | the same file as Codex | `/super-code <request>` | As for Codex. |
+
+**Start.** `super-code start` takes the request as an argument or on stdin. The orchestrator's vendor is `--vendor`, else the vendor whose session runs the command. Its model and effort are `--model` and `--effort`, else what the session tells (Claude Code: the effort), else the `code-orchestration` entry of the config when that names the same vendor. It fits the request (rule 5), makes the job folder `.super-code/jobs/<N>/` with `prompt.md` (and `improved.md` when it was rewritten), fetches the skills of `code-orchestration`, and prints the skills note, the job folder and the task. Notes go to stderr; a check, improver or skill that fails is reported there and does not stop the job.
+
+**Prompt.** `super-code prompt` prints the prompt to send and nothing else; stderr says whether it was improved, with the runs that checked and rewrote it. `--purpose P` takes vendor, model and effort from the config instead; `--attended` says a person answers the receiving agent. The check runs as purpose `system-1` and the rewrite as purpose `prompt-improve`; both are recorded runs.
+
+**Orchestrators.** `super-code orchestrators` reads the brief from `--brief-file`, an argument or stdin, and prints one line for each orchestrator, `label=<label>`, and nothing else. A label is one line of at most 40 characters, and no two are the same.
+
+**Decision.** The text comes from `--prompt` or stdin, the schema from `--format` or `--format-file FILE`.
+
+```
+$ super-code decision --prompt 'The run printed "73 passed; 0 failed". Did the checks pass?' \
+    --format '{"type":"object","properties":{"verdict":{"enum":["pass","fail"]},"reason":{"type":"string"}},"required":["verdict","reason"],"additionalProperties":false}'
+{"verdict":"pass","reason":"73 tests passed and none failed."}
+```
+
+stdout is that one line and nothing else; the events go to the store only. An answer that does not fit goes back to the same vendor session with the reason, at most `--retries` times (2 unless given), and each attempt is a recorded run. With no fitting answer, stdout is empty, stderr has one line and the exit status is 1. A `--format` that is not a JSON Schema is refused before any vendor starts. The agent works in an empty temporary directory, without tools where the vendor can turn them off (Claude Code: no tools; Codex: a shell that can only read; the others: their usual tools).
+
+**A config file** holds one entry per purpose, and every entry names vendor, model and effort:
+
+```yaml
+# .super-code/config-default.yaml
+code-writing:
+  vendor: claude          # claude, codex, agy, cursor or copilot
+  model: opus             # in the vendor's own naming
+  effort: high            # low, medium, high, xhigh or max
+  skills: [code-essentials]
+system-1:
+  vendor: claude
+  model: haiku
+  effort: high
+  skills: []
+```
+
+A config is read strictly: an unknown key, vendor or effort is refused, and a purpose name is lowercase words joined by hyphens. `super-code config check` also checks every skill name against `super-skills`. `super-code config init` writes the default config; the run records which file answered for its purpose.
+
+**Skills** are copied into `<cwd>/.super-skills/` by `super-skills call ingest`, and the note at the top of the prompt names the path of each `SKILL.md`. A purpose with no skills needs no `super-skills`. A resumed run gets no second note.
+
+**One example entry per vendor:**
+
+```yaml
+ask-claude:  { vendor: claude,  model: haiku,             effort: low }
+ask-codex:   { vendor: codex,   model: gpt-5.6-luna,      effort: low }
+ask-agy:     { vendor: agy,     model: gemini-4-hydrogen, effort: low }
+ask-cursor:  { vendor: cursor,  model: gpt-5.4-high,      effort: high }   # the effort is part of the model id
+ask-copilot: { vendor: copilot, model: claude-haiku-5.5,  effort: low }
+```
+
+**The stream** of `run` and `follow` (stdout, one JSON object per line):
+
+| `type` | fields |
+| --- | --- |
+| `started` | `run`, `purpose`, `label`, `config`, `config_file`, `vendor`, `model`, `effort`, `overridden`, `skills`, `skills_version`, `cwd`, `command` (the vendor's command line, prompt left out), `resumed_from`, `inexact`, `prompt_fit` (what was done to the prompt) |
+| `session` | `session_id`, `model` (as the vendor reports it) |
+| `text` | `text` (one whole assistant message) |
+| `tool_call` | `id`, `name`, `input` |
+| `tool_result` | `id`, `output`, `is_error` |
+| `error` | `message` |
+| `result` | `run`, `status` (`completed`, `failed`, `killed`), `exit_code`, `session_id`, `model`, `final_message`, `usage`, `cost_usd`, `duration_ms` |
+
+`usage` holds `input_tokens` (cached tokens left out), `output_tokens`, `cache_read_tokens`, `cache_write_tokens` and `reasoning_tokens` (part of `output_tokens`); `null` means the vendor did not say.
+
+**Exit status:** 0 when the run completed or the decision was given; 1 when it failed, was killed or was refused; 2 for a wrong command line. Errors and warnings are on stderr, one line each.
+
+**The store** is `.super-code/runs.db`; the folder's own `.gitignore` keeps everything but the configs out of Git. `--store DIR` or `SUPER_CODE_STORE` moves the store.
+
+Claude Code, Codex and Antigravity are proven by real runs. Cursor and Copilot are built from their documentation and not yet proven; `super-code vendors` shows this as `proof=documentation`.

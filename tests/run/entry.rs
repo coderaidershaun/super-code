@@ -1,0 +1,231 @@
+//! Tests of the entry flow: `super-code install` writes each vendor's `/super-code`
+//! command, `super-code start` fits the request to the orchestrator and makes a job
+//! folder, and `super-code orchestrators` prints only the list of labels.
+
+use std::fs;
+
+use serde_json::json;
+
+use crate::decide::claude_stream;
+use crate::fit::{NOTES, answers};
+use crate::support::{Fake, stderr_of};
+
+const CLAUDE_ENTRY: &str = ".claude/commands/super-code.md";
+const AGENTS_ENTRY: &str = ".agents/skills/super-code/SKILL.md";
+
+/// The orchestrator's purpose names the fake `claude`, with one skill.
+fn orchestrating() -> Fake {
+    let fake = Fake::without_vendor();
+    fake.install("claude");
+    fake.install_super_skills();
+    fake.write_config(
+        "default",
+        "system-1: { vendor: claude, model: haiku, effort: low }\n\
+         prompt-improve: { vendor: claude, model: sonnet, effort: medium }\n\
+         code-orchestration: { vendor: claude, model: opus, effort: high, skills: [code-essentials] }\n",
+    );
+    fake.write_config("prompt", NOTES);
+    fake
+}
+
+#[test]
+fn install_writes_one_file_for_claude_and_one_that_codex_and_agy_share() {
+    let fake = Fake::without_vendor();
+
+    let stdout = fake.stdout_of(&["install"]);
+
+    assert_eq!(
+        stdout,
+        "wrote path=.claude/commands/super-code.md vendors=claude\n\
+         wrote path=.agents/skills/super-code/SKILL.md vendors=codex,agy\n"
+    );
+    let claude = fs::read_to_string(fake.project_file(CLAUDE_ENTRY)).expect("claude file");
+    assert!(claude.contains("```!\nsuper-code start --vendor claude <<'SUPER_CODE_REQUEST'\n$ARGUMENTS\nSUPER_CODE_REQUEST\n```"));
+    let agents = fs::read_to_string(fake.project_file(AGENTS_ENTRY)).expect("skill file");
+    assert!(agents.starts_with("---\nname: super-code\n"));
+    for text in [&claude, &agents] {
+        assert!(text.contains("super-code orchestrators --brief-file <job folder>/brief.md"));
+    }
+    assert_eq!(
+        fake.stdout_of(&["install", "--vendor", "agy"]),
+        "unchanged path=.agents/skills/super-code/SKILL.md vendors=agy\n"
+    );
+}
+
+#[test]
+fn install_leaves_a_changed_file_unless_forced() {
+    let fake = Fake::without_vendor();
+    fake.stdout_of(&["install", "--vendor", "claude"]);
+    let path = fake.project_file(CLAUDE_ENTRY);
+    fs::write(&path, "my own command\n").expect("edit");
+
+    let assert = fake.super_code(&["install"]).assert().failure();
+
+    let output = assert.get_output();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "wrote path=.agents/skills/super-code/SKILL.md vendors=codex,agy\n"
+    );
+    assert!(
+        stderr_of(output)
+            .contains("may hold your changes: .claude/commands/super-code.md; pass --force")
+    );
+    assert_eq!(fs::read_to_string(&path).expect("kept"), "my own command\n");
+
+    let stdout = fake.stdout_of(&["install", "--vendor", "claude", "--force"]);
+    assert_eq!(
+        stdout,
+        "replaced path=.claude/commands/super-code.md vendors=claude\n"
+    );
+    assert!(
+        fs::read_to_string(&path)
+            .expect("replaced")
+            .contains("super-code start")
+    );
+}
+
+#[test]
+fn install_refuses_a_vendor_with_no_entry_point() {
+    let fake = Fake::without_vendor();
+
+    let assert = fake
+        .super_code(&["install", "--vendor", "cursor"])
+        .assert()
+        .failure();
+
+    assert!(stderr_of(assert.get_output()).contains("no /super-code entry point for cursor"));
+}
+
+#[test]
+fn start_in_a_claude_session_fits_the_request_and_prints_skills_job_and_task() {
+    let fake = orchestrating();
+    answers(&fake, &[], false, "");
+
+    let assert = fake
+        .super_code(&["start"])
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_EFFORT", "low")
+        .write_stdin("Add a --json flag to show.\n")
+        .assert()
+        .success();
+
+    let output = assert.get_output();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.starts_with("Before you start, read each of these skill files"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("/skills-store/abc123def456/code-essentials/SKILL.md"));
+    assert!(
+        stdout.ends_with("Job folder: .super-code/jobs/1\n\nAdd a --json flag to show.\n"),
+        "{stdout}"
+    );
+    // Model from the config, which names the same vendor; effort from the session.
+    assert!(stderr_of(output).contains("prompt checked for claude/claude-opus-5-5/low"));
+    let job = fake.project_file(".super-code/jobs/1");
+    assert_eq!(
+        fs::read_to_string(job.join("prompt.md")).expect("prompt"),
+        "Add a --json flag to show.\n"
+    );
+    assert!(!job.join("improved.md").exists());
+}
+
+#[test]
+fn start_with_no_person_present_says_so_and_keeps_the_improved_request() {
+    let fake = orchestrating();
+    answers(
+        &fake,
+        &["no_done"],
+        true,
+        "Add a --json flag to show. Done when it prints JSON.",
+    );
+
+    let assert = fake
+        .super_code(&["start", "--vendor", "claude", "Add a --json flag to show."])
+        .env("CLAUDE_CODE_SESSION_ATTENDED", "0")
+        .assert()
+        .success();
+
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+    assert!(stdout.ends_with(
+        "Job folder: .super-code/jobs/1\nNo person is present in this session.\n\n\
+         Add a --json flag to show. Done when it prints JSON.\n"
+    ));
+    let job = fake.project_file(".super-code/jobs/1");
+    assert!(job.join("improved.md").exists());
+    fake.super_code(&["start", "--vendor", "cursor", "next"])
+        .assert()
+        .success();
+    assert!(fake.project_file(".super-code/jobs/2/prompt.md").exists());
+}
+
+#[test]
+fn start_finds_codex_before_a_claude_session_it_runs_inside() {
+    let fake = orchestrating();
+
+    let assert = fake
+        .super_code(&["start", "do it"])
+        .env("CLAUDECODE", "1")
+        .env("CODEX_THREAD_ID", "thread")
+        .assert()
+        .success();
+
+    assert!(stderr_of(assert.get_output()).contains("no notes for vendor codex"));
+    assert_eq!(fake.calls(), 0);
+}
+
+#[test]
+fn start_outside_any_session_asks_for_the_vendor() {
+    let fake = orchestrating();
+
+    let assert = fake.super_code(&["start", "do it"]).assert().failure();
+
+    assert!(stderr_of(assert.get_output()).contains("pass --vendor claude, codex or agy"));
+}
+
+fn orchestrators(fake: &Fake, answer: &serde_json::Value) -> std::process::Output {
+    fake.set("stdout", &claude_stream(&answer.to_string()));
+    let assert = fake
+        .super_code(&["orchestrators", "A brief of two features."])
+        .assert();
+    assert.get_output().clone()
+}
+
+#[test]
+fn orchestrators_prints_one_label_per_line_and_nothing_else() {
+    let fake = orchestrating();
+    let answer = json!({"orchestrators": [{"label": "Billing export"}, {"label": "Search"}]});
+
+    let output = orchestrators(&fake, &answer);
+
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "label=\"Billing export\"\nlabel=Search\n"
+    );
+    let (args, stdin) = fake.call(1);
+    let schema = &args[args
+        .iter()
+        .position(|arg| arg == "--json-schema")
+        .expect("schema")
+        + 1];
+    assert!(schema.contains(r#""minItems":1"#) && schema.contains(r#""maxLength":40"#));
+    assert!(stdin.starts_with("List the orchestrators the work in the brief below needs."));
+    assert!(stdin.ends_with("<brief>\nA brief of two features.\n</brief>"));
+}
+
+#[test]
+fn orchestrators_refuses_an_empty_list_a_long_label_or_extra_fields() {
+    for answer in [
+        json!({"orchestrators": []}),
+        json!({"orchestrators": [{"label": "x".repeat(41)}]}),
+        json!({"orchestrators": [{"label": "Search", "reason": "big"}]}),
+        json!({"orchestrators": [{"label": "two\nlines"}]}),
+    ] {
+        let fake = orchestrating();
+        let output = orchestrators(&fake, &answer);
+        assert!(!output.status.success(), "{answer}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(fake.calls(), 3, "asked again twice: {answer}");
+    }
+}
