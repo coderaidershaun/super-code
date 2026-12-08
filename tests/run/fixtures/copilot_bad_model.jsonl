@@ -1,0 +1,3 @@
+{"type":"session.start","data":{"sessionId":"00000000-0000-4000-8000-000000000110","version":1,"producer":"copilot-agent","copilotVersion":"1.0.117","selectedModel":"no-such-model","context":{"cwd":"/work"}},"id":"e1","timestamp":"2026-11-30T20:58:39.005Z","parentId":null}
+{"type":"session.error","data":{"errorType":"query","message":"Execution failed: Model \"no-such-model\" is not available."},"id":"e2","timestamp":"2026-11-30T20:58:44.391Z","parentId":"e1"}
+{"type":"result","timestamp":"2026-11-30T20:58:44.407Z","sessionId":"00000000-0000-4000-8000-000000000110","exitCode":1,"usage":{"premiumRequests":0,"totalApiDurationMs":0,"sessionDurationMs":5435,"codeChanges":{"linesAdded":0,"linesRemoved":0,"filesModified":[]}}}

@@ -1,0 +1,16 @@
+//! Integration tests of `super-code run` and the commands that read its record,
+//! one child module for each concern. Each one runs the built `super-code` binary
+//! against a fake vendor CLI that replays a recorded stream, so no test needs a
+//! real vendor or the network.
+
+mod configs;
+mod decide;
+mod discover;
+mod entry;
+mod fit;
+mod purpose;
+mod record;
+mod refuse;
+mod stream;
+mod support;
+mod translate;

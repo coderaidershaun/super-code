@@ -1,0 +1,289 @@
+//! Provides the loop that turns a live vendor process into recorded events, to
+//! support every vendor alike so that a run always ends with one result event.
+
+use std::path::Path;
+use std::process::ExitStatus;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use super::child::{Next, VendorProcess};
+use super::recorder::Recorder;
+use crate::error::Error;
+use crate::vendors::event::{Event, Normaliser, Outcome, Status, Stream};
+
+pub(super) struct Launch<'a> {
+    pub(super) binary: &'static str,
+    pub(super) args: Vec<String>,
+    pub(super) cwd: &'a Path,
+    pub(super) stdin: Option<String>,
+    pub(super) env_remove: Vec<&'static str>,
+    pub(super) timeout_seconds: Option<u64>,
+}
+
+/// Why `super-code` itself ended the vendor.
+enum Stopped {
+    Interrupted,
+    TimedOut(u64),
+}
+
+/// What the loop gathers while the vendor writes.
+struct Progress {
+    normaliser: Box<dyn Normaliser>,
+    outcome: Outcome,
+    /// The session id already stored and announced.
+    announced_session: Option<String>,
+    last_text: Option<String>,
+    last_error: Option<String>,
+    stderr_tail: Vec<String>,
+}
+
+const STDERR_TAIL_LINES: usize = 5;
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Starts the vendor, records its stream to the end, and closes the run.
+///
+/// # Errors
+/// [`Error::Spawn`] when
+/// the vendor did not start, and the errors of the store and of stdout.
+pub(super) fn run_to_end(
+    launch: &Launch<'_>,
+    normaliser: Box<dyn Normaliser>,
+    recorder: &Recorder<'_>,
+) -> Result<Finished, Error> {
+    let interrupted = interrupt_flag()?;
+
+    let started = Instant::now();
+    let mut progress = Progress {
+        normaliser,
+        outcome: Outcome::default(),
+        announced_session: None,
+        last_text: None,
+        last_error: None,
+        stderr_tail: Vec::new(),
+    };
+    let spawned = VendorProcess::spawn(
+        launch.binary,
+        &launch.args,
+        launch.cwd,
+        launch.stdin.clone(),
+        &launch.env_remove,
+    );
+    let mut process = match spawned {
+        Ok(process) => process,
+        Err(source) => {
+            // The run's row exists already, so it is closed before the error leaves.
+            let message = format!("failed to start `{}`: {source}", launch.binary);
+            recorder.emit(&Event::Error { message })?;
+            close(recorder, &progress, Status::Failed, None, started)?;
+            return Err(Error::Spawn {
+                binary: launch.binary,
+                source,
+            });
+        }
+    };
+
+    let deadline = launch
+        .timeout_seconds
+        .map(|seconds| (seconds, started + Duration::from_secs(seconds)));
+    let stopped = match pump(&process, &mut progress, recorder, interrupted, deadline) {
+        Ok(stopped) => stopped,
+        Err(error) => {
+            // Nothing can be recorded any more; the vendor must not run on unwatched.
+            process.stop();
+            return Err(error);
+        }
+    };
+    if stopped.is_some() {
+        process.stop();
+    }
+    let exit = process.wait().map_err(|source| Error::Spawn {
+        binary: launch.binary,
+        source,
+    })?;
+
+    let status = finish(launch.binary, stopped, exit, &mut progress, recorder)?;
+    close(recorder, &progress, status, exit.code(), started)?;
+    Ok(Finished {
+        run: recorder.run,
+        status,
+        session_id: progress.outcome.session_id,
+        final_message: progress.outcome.final_message,
+        last_error: progress.last_error,
+    })
+}
+
+/// How a run ended, for a caller that acts on the answer.
+pub(in crate::commands) struct Finished {
+    pub(in crate::commands) run: i64,
+    pub(in crate::commands) status: Status,
+    pub(in crate::commands) session_id: Option<String>,
+    pub(in crate::commands) final_message: Option<String>,
+    /// The message of the last error event, when there was one.
+    pub(in crate::commands) last_error: Option<String>,
+}
+
+/// The flag that an interrupt or terminate signal sets. A process may install
+/// its handler once, and one command may make several runs, so the first run
+/// installs it and the later ones share the flag.
+fn interrupt_flag() -> Result<&'static AtomicBool, Error> {
+    static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+    static INSTALLED: OnceLock<Result<(), ctrlc::Error>> = OnceLock::new();
+    let installed =
+        INSTALLED.get_or_init(|| ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::SeqCst)));
+    match installed {
+        Ok(()) => Ok(&INTERRUPTED),
+        Err(_) => Err(Error::SignalHandler),
+    }
+}
+
+/// Reads the vendor's lines until it closes its output, or until an interrupt
+/// or the deadline says to stop it.
+fn pump(
+    process: &VendorProcess,
+    progress: &mut Progress,
+    recorder: &Recorder<'_>,
+    interrupted: &AtomicBool,
+    deadline: Option<(u64, Instant)>,
+) -> Result<Option<Stopped>, Error> {
+    loop {
+        if interrupted.load(Ordering::SeqCst) {
+            return Ok(Some(Stopped::Interrupted));
+        }
+        if let Some((seconds, at)) = deadline
+            && Instant::now() >= at
+        {
+            return Ok(Some(Stopped::TimedOut(seconds)));
+        }
+        match process.next(POLL_INTERVAL) {
+            Next::Line(stream, line) => read_line(stream, &line, progress, recorder)?,
+            Next::Quiet => {}
+            Next::Closed => return Ok(None),
+        }
+    }
+}
+
+fn read_line(
+    stream: Stream,
+    line: &str,
+    progress: &mut Progress,
+    recorder: &Recorder<'_>,
+) -> Result<(), Error> {
+    recorder.keep_raw(stream, line)?;
+    if stream == Stream::Stderr {
+        if progress.stderr_tail.len() == STDERR_TAIL_LINES {
+            progress.stderr_tail.remove(0);
+        }
+        progress.stderr_tail.push(line.to_owned());
+        return Ok(());
+    }
+    // A stdout line that is not JSON is a vendor's plain message; it stays in
+    // the raw lines and has no event.
+    let Ok(json) = serde_json::from_str::<Value>(line) else {
+        return Ok(());
+    };
+    for event in progress.normaliser.read(&json, &mut progress.outcome) {
+        match &event {
+            Event::Text { text } => progress.last_text = Some(text.clone()),
+            Event::Error { message } => progress.last_error = Some(message.clone()),
+            _ => {}
+        }
+        recorder.emit(&event)?;
+    }
+    announce_session(progress, recorder)
+}
+
+/// Stores and prints the session id the first time the vendor tells it, so a
+/// run that is killed later can still be resumed.
+fn announce_session(progress: &mut Progress, recorder: &Recorder<'_>) -> Result<(), Error> {
+    let Some(session_id) = progress.outcome.session_id.clone() else {
+        return Ok(());
+    };
+    if progress.announced_session.as_deref() == Some(session_id.as_str()) {
+        return Ok(());
+    }
+    recorder
+        .store
+        .note_session(recorder.run, &progress.outcome)?;
+    progress.announced_session = Some(session_id.clone());
+    recorder.emit(&Event::Session {
+        session_id,
+        model: progress.outcome.model.clone(),
+    })
+}
+
+/// Decides how the run ended, and reports an error for a failure the vendor's
+/// stream did not explain.
+fn finish(
+    binary: &str,
+    stopped: Option<Stopped>,
+    exit: ExitStatus,
+    progress: &mut Progress,
+    recorder: &Recorder<'_>,
+) -> Result<Status, Error> {
+    if progress.outcome.final_message.is_none() {
+        progress.outcome.final_message = progress.last_text.take();
+    }
+    let (status, message) = match stopped {
+        Some(Stopped::Interrupted) => (
+            Status::Killed,
+            Some("super-code was interrupted and stopped the vendor".to_owned()),
+        ),
+        Some(Stopped::TimedOut(seconds)) => (
+            Status::Killed,
+            Some(format!(
+                "the run passed its timeout of {seconds} s and was stopped"
+            )),
+        ),
+        None if exit.success() && !progress.outcome.failed => (Status::Completed, None),
+        None if progress.last_error.is_some() => (Status::Failed, None),
+        None => {
+            let ending = match exit.code() {
+                Some(code) => format!("`{binary}` exited with status {code}"),
+                None => format!("`{binary}` was ended by a signal"),
+            };
+            let stderr = progress.stderr_tail.join(" | ");
+            let message = if stderr.is_empty() {
+                ending
+            } else {
+                format!("{ending}: {stderr}")
+            };
+            (Status::Failed, Some(message))
+        }
+    };
+    if let Some(message) = message {
+        recorder.emit(&Event::Error {
+            message: message.clone(),
+        })?;
+        progress.last_error = Some(message);
+    }
+    Ok(status)
+}
+
+/// Writes the run's last state to the store, then prints the result event.
+fn close(
+    recorder: &Recorder<'_>,
+    progress: &Progress,
+    status: Status,
+    exit_code: Option<i32>,
+    started: Instant,
+) -> Result<(), Error> {
+    let duration = started.elapsed();
+    let outcome = &progress.outcome;
+    recorder
+        .store
+        .finish_run(recorder.run, status, exit_code, duration, outcome)?;
+    recorder.emit(&Event::Result {
+        run: recorder.run,
+        status,
+        exit_code,
+        session_id: outcome.session_id.clone(),
+        model: outcome.model.clone(),
+        final_message: outcome.final_message.clone(),
+        usage: outcome.usage.clone(),
+        cost_usd: outcome.cost_usd,
+        duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+    })
+}

@@ -1,0 +1,155 @@
+//! Provides the settled facts of one run, to support deterministic calls so that
+//! the config, a recorded run and the caller's overrides are combined in one place.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+use super::super::config::configs_of;
+use super::RunOptions;
+use crate::config::DEFAULT_NAME;
+use crate::error::Error;
+use crate::store::Store;
+use crate::vendors::{Effort, Vendor, VendorName};
+
+/// What one run is to do.
+pub(in crate::commands) struct Plan {
+    pub(in crate::commands) purpose: String,
+    pub(in crate::commands) label: Option<String>,
+    pub(in crate::commands) config: String,
+    pub(in crate::commands) config_file: String,
+    pub(in crate::commands) vendor: &'static dyn Vendor,
+    pub(in crate::commands) model: String,
+    pub(in crate::commands) effort: Effort,
+    /// Each of vendor, model and effort the caller overrode, with the value
+    /// the config (or, for a resumed run, the recorded run) gave.
+    pub(in crate::commands) overridden: Option<Value>,
+    pub(in crate::commands) skills: Vec<String>,
+    /// Set for a resumed run, whose session read the skills already.
+    pub(in crate::commands) skills_version: Option<String>,
+    pub(in crate::commands) cwd: PathBuf,
+    pub(in crate::commands) session: Option<String>,
+}
+
+/// The three fields a config gives and a caller may override.
+struct Chosen {
+    vendor: VendorName,
+    model: String,
+    effort: Effort,
+}
+
+/// Applies the caller's `--vendor`, `--model` and `--effort` to `given`, and
+/// notes each value that was replaced.
+fn with_overrides(given: Chosen, options: &RunOptions) -> (Chosen, Option<Value>) {
+    let mut replaced = Map::new();
+    let mut chosen = given;
+    if let Some(vendor) = options.vendor.filter(|vendor| *vendor != chosen.vendor) {
+        replaced.insert("vendor".to_owned(), chosen.vendor.as_str().into());
+        chosen.vendor = vendor;
+    }
+    if let Some(model) = options.model.clone().filter(|model| *model != chosen.model) {
+        replaced.insert("model".to_owned(), chosen.model.into());
+        chosen.model = model;
+    }
+    if let Some(effort) = options.effort.filter(|effort| *effort != chosen.effort) {
+        replaced.insert("effort".to_owned(), chosen.effort.as_str().into());
+        chosen.effort = effort;
+    }
+    let overridden = (!replaced.is_empty()).then_some(Value::Object(replaced));
+    (chosen, overridden)
+}
+
+/// Settles a run from the project's config, or with `--resume` from the
+/// recorded run.
+///
+/// # Errors
+/// The errors of the config, [`Error::RunNotFound`], [`Error::NoSession`],
+/// [`Error::VendorMismatch`], and [`Error::Io`] for a directory that is missing.
+pub(super) fn plan(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, Error> {
+    match options.resume {
+        Some(run) => resumed(run, options, store),
+        None => from_config(cwd, options),
+    }
+}
+
+fn from_config(cwd: &Path, options: &RunOptions) -> Result<Plan, Error> {
+    let purpose = options
+        .purpose
+        .as_deref()
+        .expect("clap requires --purpose unless --resume is given");
+    let configs = configs_of(cwd)?;
+    let config = options.config.as_deref().unwrap_or(DEFAULT_NAME);
+    let resolved = configs.resolve(config, purpose)?;
+    let agent = resolved.agent;
+    let given = Chosen {
+        vendor: agent.vendor,
+        model: agent.model,
+        effort: agent.effort,
+    };
+    let (chosen, overridden) = with_overrides(given, options);
+    Ok(Plan {
+        purpose: resolved.purpose,
+        label: options.label.clone(),
+        config: resolved.config,
+        config_file: resolved.file,
+        vendor: chosen.vendor.vendor(),
+        model: chosen.model,
+        effort: chosen.effort,
+        overridden,
+        skills: agent.skills,
+        skills_version: None,
+        cwd: absolute(options.cwd.as_deref().unwrap_or(cwd))?,
+        session: None,
+    })
+}
+
+/// A resumed run continues as it was recorded: the config is not read again,
+/// so a config edited since cannot change a session half way.
+fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error> {
+    let recorded = store.run(Some(run))?;
+    let unknown_vendor = || Error::UnknownVendor {
+        run,
+        vendor: recorded.vendor.clone(),
+    };
+    let vendor = VendorName::from_stored(&recorded.vendor).ok_or_else(unknown_vendor)?;
+    if let Some(requested) = options.vendor
+        && requested != vendor
+    {
+        return Err(Error::VendorMismatch {
+            run,
+            recorded: recorded.vendor,
+            requested: requested.as_str(),
+        });
+    }
+    let session = recorded.session_id.ok_or(Error::NoSession { run })?;
+    let effort = Effort::from_stored(&recorded.effort).ok_or_else(unknown_vendor)?;
+    let given = Chosen {
+        vendor,
+        model: recorded.model,
+        effort,
+    };
+    let (chosen, overridden) = with_overrides(given, options);
+    Ok(Plan {
+        purpose: recorded.purpose,
+        label: options.label.clone().or(recorded.label),
+        config: recorded.config,
+        config_file: recorded.config_file,
+        vendor: chosen.vendor.vendor(),
+        model: chosen.model,
+        effort: chosen.effort,
+        overridden,
+        skills: recorded.skills,
+        skills_version: recorded.skills_version,
+        // A vendor finds a session by the directory it ran in.
+        cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(&recorded.cwd)))?,
+        session: Some(session),
+    })
+}
+
+fn absolute(path: &Path) -> Result<PathBuf, Error> {
+    fs::canonicalize(path).map_err(|source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}

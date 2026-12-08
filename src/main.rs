@@ -7,14 +7,17 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use super_code::commands::codebase;
+use super_code::commands::{
+    codebase, config, decision, follow, install, orchestrators, prompt, run, runs, show, start,
+    vendors, watch,
+};
 use super_code::error::Error;
 
 #[derive(Parser)]
 #[command(
     name = "super-code",
     version,
-    about = "Tools that help an agent find its way around a codebase"
+    about = "Tools for an agent: map a codebase, and run any vendor's coding agent the same way"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -26,6 +29,18 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Codebase(codebase::CodebaseOptions),
+    Run(Box<run::RunOptions>),
+    Runs(runs::RunsOptions),
+    Show(show::ShowOptions),
+    Follow(follow::FollowOptions),
+    Vendors(vendors::VendorsOptions),
+    Watch(watch::WatchOptions),
+    Config(config::ConfigOptions),
+    Decision(decision::DecisionOptions),
+    Start(start::StartOptions),
+    Prompt(prompt::PromptOptions),
+    Orchestrators(orchestrators::OrchestratorsOptions),
+    Install(install::InstallOptions),
 }
 
 fn main() -> ExitCode {
@@ -34,6 +49,18 @@ fn main() -> ExitCode {
 
     match cli.command {
         Command::Codebase(options) => finish(codebase::run(&cwd, options)),
+        Command::Run(options) => finish(run::run(&cwd, *options)),
+        Command::Runs(options) => finish(runs::run(&cwd, &options)),
+        Command::Show(options) => finish(show::run(&cwd, &options)),
+        Command::Follow(options) => finish(follow::run(&cwd, &options)),
+        Command::Vendors(options) => finish(vendors::run(&cwd, &options)),
+        Command::Watch(options) => finish(watch::run(&cwd, &options)),
+        Command::Config(options) => finish(config::run(&cwd, &options)),
+        Command::Decision(options) => finish(decision::run(&cwd, options)),
+        Command::Start(options) => finish(start::run(&cwd, options)),
+        Command::Prompt(options) => finish(prompt::run(&cwd, options)),
+        Command::Orchestrators(options) => finish(orchestrators::run(&cwd, &options)),
+        Command::Install(options) => finish(install::run(&cwd, &options)),
     }
 }
 

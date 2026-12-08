@@ -1,0 +1,260 @@
+# How to write a prompt for each vendor, model and effort. `super-code start`, `super-code
+# prompt` and `super-code run` read this file; `super-code` writes it when it is missing and
+# never overwrites it. Edit it freely. The evidence for each entry is in docs/prompt-research.md
+# of the super-code repository.
+#
+# The notes for one vendor, model and effort are the layers below merged in this order:
+#   default.base, default.effort[e], vendors.V.base, vendors.V.effort[e],
+#   the `like` target's vendor base and model base, vendors.V.models.M.base,
+#   vendors.V.models.M.effort[e], and last `attended` when a person answers the agent.
+# A model is found by its id, after `aliases`; an unknown model takes the vendor's layers only.
+# A vendor with no entry under `vendors` gets no notes: its prompts go through unchanged.
+#
+# Each layer may set:
+#   checks: id -> [severity, yes/no question]. Only these go to the system-1 model, which
+#           names the checks whose answer is yes. A later layer replaces an id; null removes it.
+#           major: the prompt is improved. minor: fixed only when it is improved anyway.
+#           advice: printed as a warning; never changes the prompt.
+#   guide:  how the model reads prompts, for the improver. Joined across layers.
+#   never:  id -> a rule the improver must keep. Merged like checks.
+#   append: ids of `texts` that `super-code run` adds to the end of a sub-agent's prompt,
+#           with no model call. The latest layer that sets it wins; [] means none.
+
+texts:
+  check: >-
+    Before you report, run a real check of your result: run the test or the
+    command, or read the file that you wrote. Report what you ran and what it
+    showed. If you could not check something, say so.
+  finish_haiku: >-
+    Work until every item of the task is done. A partial result with a list of
+    what is left is not a finished task. Stop before the end only if you need a
+    decision or an approval that this task does not give.
+  finish_sonnet: >-
+    Keep working until everything in this task is done and checked. Do not stop
+    to ask whether to continue. Stop early only for a decision or an approval
+    that this task does not give.
+  scope_stop: >-
+    When the work in this task is done and checked, stop and report. Add nothing
+    that the task does not ask for: no extra tests, documents, or clean-up. If
+    you see other work that is worth doing, name it in your report.
+  review_once: >-
+    Check your work one time. Do not start extra rounds of review, and do not
+    start reviewer sub-agents, unless this task asks for them.
+  stops_opus: >-
+    This run has no person to answer you. Do not stop to ask whether to
+    continue, to report progress, to offer options, or because the task is
+    large. Stop only when the acceptance evidence passes, or when you need a
+    decision or an approval that this task does not give.
+  finish_fable: >-
+    Do not end your turn while work that this task asks for is still open. Work
+    through ordinary obstacles such as errors, timeouts, and empty results: find
+    the cause and try another way. Stop before the end only when you need a
+    decision or an approval that this task does not give, or when something was
+    blocked on purpose. Ask for approval before each action that this task says
+    needs approval.
+  headless_codex: >-
+    No person will answer during this run. Do not stop to ask. Where something
+    is unclear, make a reasonable, reversible assumption within the task's
+    scope, state it in your final message, and continue. Stop early only if
+    finishing would need new authority or would change the scope of the task.
+  verify_codex: >-
+    When you change code, run the project's existing checks that cover the
+    change, and report what you ran and what it showed.
+  headless_agy: >-
+    No person will answer during this run. If something is unclear, make your
+    best judgement, say what you chose in your final message, and continue.
+
+default:
+  base:
+    checks:
+      no_goal: [major, "Does the prompt leave out what result is wanted?"]
+      no_done: [major, "Does it ask for a change or a deliverable without saying how to tell it is done, such as a test, a command and its expected output, or an observable result?"]
+      mode_unclear: [major, "Is it unclear whether the agent should change things or only look and report?"]
+      missing_context: [major, "Does it point at things the agent cannot see without naming them, such as 'the bug', 'as discussed' or 'that file'?"]
+      expects_reply: [major, "Does it tell the agent to check with the user, wait for an answer, or 'let me know' before going on?"]
+      contradiction: [major, "Do two of its instructions conflict?"]
+      absolute_rule: [minor, "Does it say never or always about an action that may sometimes be needed, with no exception or reason?"]
+      force_words: [minor, "Does it use capitals, CRITICAL, IMPORTANT, or the same rule more than once for force?"]
+      unmarked_data: [minor, "Does it paste long text that others wrote, such as logs, web pages or messages, without marking it as data?"]
+      budget_rule: [minor, "Does it set a token budget or tell the agent to use as few tool calls as possible?"]
+    guide: >-
+      A good prompt states the result wanted, why, what is in and out of scope,
+      the evidence that shows it is done, and when to stop early. It names files
+      by path. Method is left to the agent unless order matters.
+    never: {}
+    append: []
+  effort:
+    low:
+      checks:
+        no_example_case: [minor, "Does it ask to change behaviour without one concrete example of an input and the expected result?"]
+
+
+# Merged last when a person answers the agent, as for the orchestrator that `super-code start`
+# prepares: asking the person is then the point, and nothing is appended.
+attended:
+  checks:
+    expects_reply: null
+  append: []
+
+vendors:
+  claude:
+    aliases:
+      fable: claude-fable-5-2
+      opus: claude-opus-5-5
+      opusplan: claude-opus-5-5
+      sonnet: claude-sonnet-5-5
+      haiku: claude-haiku-5-5
+    base:
+      checks:
+        think_words: [minor, "Does it tell the agent to think hard, think step by step, or answer without thinking?"]
+        show_reasoning: [major, "Does it ask the agent to write out its reasoning or thoughts?"]
+      guide: >-
+        Claude follows instructions closely and reads never as absolute. Give the
+        reason for any rule that is not obvious, and say what to do rather than
+        what to avoid. Effort, not wording, sets how much it thinks. Ask for a
+        short explanation of the result, never for its reasoning.
+      never:
+        no_think_words: "Do not add lines that tell the agent how hard to think."
+    models:
+      claude-haiku-5-5:
+        base:
+          checks:
+            several_jobs: [major, "Does it ask for more than one separate job?"]
+            no_output_form: [minor, "Does it ask for an answer without saying its form, such as fields, a list or an example?"]
+            stale_facts: [minor, "Does the task depend on facts that change, such as versions, prices or rules, without asking to check them?"]
+            judgment_task: [advice, "Does it ask for a design decision or a judgment where a mistake is hard to see?"]
+          guide: >-
+            Haiku does what the words say, not what was meant. Keep it small and
+            exact: one job, the answer's form, paths to read, and ordered steps
+            where order matters.
+        effort:
+          low: {append: [check, finish_haiku]}
+          medium: {append: [check]}
+          xhigh:
+            checks:
+              tier_choice: [advice, "Is this a Haiku run at xhigh or max effort? Sonnet at a lower effort may do it better for the same cost."]
+          max:
+            checks:
+              tier_choice: [advice, "Is this a Haiku run at xhigh or max effort? Sonnet at a lower effort may do it better for the same cost."]
+      claude-sonnet-5-5:
+        base:
+          checks:
+            no_scope: [major, "Does it ask for code changes without naming the files or area the agent may change?"]
+            ideas_unmarked: [major, "Does it ask for ideas, options or a plan without saying not to build anything?"]
+            stale_facts: [minor, "Does the task depend on facts that change, such as versions, prices or rules, without asking to check them?"]
+          guide: >-
+            Sonnet adds tests, documents and files nobody asked for, and may start
+            building when only ideas were wanted. State the scope exactly. For
+            ideas or a plan, say to give them and stop.
+          append: [scope_stop]
+        effort:
+          low: {append: [finish_sonnet, check, scope_stop]}
+          medium: {append: [finish_sonnet, scope_stop]}
+          xhigh: {append: [scope_stop, review_once]}
+          max: {append: [scope_stop, review_once]}
+      claude-opus-5-5:
+        base:
+          checks:
+            look_first: [minor, "Is the task spread over several places or loosely specified, with no instruction to look through the relevant sources before acting?"]
+            vague_ui: [minor, "Does a visual or UI task ask for 'no generic look' without naming the patterns to avoid?"]
+            method_list: [minor, "Does it prescribe a list of method steps where the user's goal would do?"]
+          guide: >-
+            Opus gets to work quickly and obeys named stops. Define done as
+            evidence. Do not add steps or "treat that answer as done".
+          append: [stops_opus]
+      claude-fable-5-2:
+        base:
+          checks:
+            method_list: [major, "Does it prescribe a list of method steps where the user's goal would do?"]
+            style_limit: [minor, "Does it set a hard limit on each sentence, such as a word count?"]
+            standing_delegation: [minor, "Does it tell the agent to always delegate or always use subagents?"]
+            owner_and_minimal: [minor, "Does it both make the agent the owner of the code and ask for minimal change?"]
+            treat_done: [minor, "Does it tell the agent to treat earlier answers as done?"]
+            refusal_risk: [advice, "Does it ask for security testing, exploit work or biology research?"]
+          guide: >-
+            Fable finds its own method; steps make it worse. Give the outcome,
+            the acceptance evidence, narrow stop conditions, and each action that
+            needs approval. Never as a rule is absolute to it: write ask before.
+          never:
+            no_owner_sentence: "Do not add a sentence that makes the agent the owner or maintainer of the code."
+        effort:
+          low: {append: [finish_fable]}
+          medium: {append: [finish_fable]}
+
+  codex:
+    aliases: {}
+    base:
+      checks:
+        approval_heavy: [major, "Does it repeat 'ask first', 'wait for approval' or 'do not change anything' for ordinary work inside the task?"]
+        bare_concise: [minor, "Does it say only 'be concise' or 'keep it short', with no stated length?"]
+        think_words: [minor, "Does it tell the agent to think harder or think step by step?"]
+      guide: >-
+        GPT reads the prompt as a contract; conflicting rules hurt more than gaps.
+        Say whether to change or only report, give the destination and success
+        criteria rather than steps, and say what may proceed without asking. Use
+        must or never only for true limits.
+      append: [headless_codex]
+    models:
+      gpt-6-luna:
+        base:
+          checks:
+            no_verify: [major, "Does it ask for a code change without asking the agent to run any check of it?"]
+            several_jobs: [minor, "Does it ask for more than one separate job?"]
+            no_output_form: [minor, "Does it ask for an answer without saying its form?"]
+          guide: >-
+            Luna is the fast tier for focused tasks with a clear goal; a specific
+            prompt helps it. Its Codex instructions say not to run tests unless
+            asked, so the prompt must ask for the check it wants.
+          append: [headless_codex, verify_codex]
+      gpt-5.6-luna:
+        base:
+          checks:
+            several_jobs: [minor, "Does it ask for more than one separate job?"]
+            no_output_form: [minor, "Does it ask for an answer without saying its form?"]
+          guide: "Legacy fast tier: one focused job with a clear goal and a stated output form."
+      gpt-5.6-terra:
+        base:
+          guide: "Legacy balanced tier. Lean prompts did better than long ones on GPT-5.6."
+      # gpt-reserve and codex-auto-review: no evidence; they use the Codex default.
+
+  agy:
+    aliases: {}
+    base:
+      checks:
+        format_no_example: [minor, "Does it ask for a custom output format without one example?"]
+        reasoning_in_answer: [minor, "Does it ask the agent to write out its reasoning or plan in the answer?"]
+      guide: >-
+        Gemini wants precise, direct prompts: constraints and output format at
+        the start, long context next, the task last. State negative constraints
+        explicitly. End with a runnable check.
+      append: [headless_agy]
+    models:
+      gemini-4-carbon:
+        base:
+          checks:
+            method_list: [minor, "Does it prescribe a list of method steps where the user's goal would do?"]
+          guide: "Carbon is the strongest tier and runs its own build-and-verify loops; keep the prompt lean."
+      gemini-4-neon:
+        base:
+          guide: "Neon is the frontier middle tier for multi-file work."
+      gemini-4-hydrogen:
+        base:
+          checks:
+            several_jobs: [minor, "Does it ask for more than one separate job?"]
+          guide: "Hydrogen is the everyday tier; it flags missing context rather than guessing, so name what it needs."
+        effort:
+          xhigh:
+            checks:
+              overthink: [advice, "Is this a simple, single-step task? xhigh can overthink it."]
+      gemini-pro-orchestrator:
+        base: &orchestrator
+          checks:
+            method_list: [minor, "Does it prescribe a list of method steps where the user's goal would do?"]
+          guide: "A planner writes the method; give the goal, the scope and the check, not steps."
+      gemini-pro-orchestrator-neon: {base: *orchestrator}
+      claude-opus-5-5:
+        like: claude/claude-opus-5-5
+        base: {append: [headless_agy, stops_opus]}
+      claude-sonnet-5-5:
+        like: claude/claude-sonnet-5-5
+        base: {append: [headless_agy, scope_stop]}

@@ -1,0 +1,159 @@
+//! Provides the fixed checks an improved prompt must pass, to support the rule that the
+//! improver never changes the person's facts so that a rewrite that drops or invents a
+//! path, a command or a number is thrown away and the original is kept.
+
+/// Why the improved prompt is not used, or `None` when it may be.
+pub(super) fn fault(original: &str, improved: &str, fixed_texts: &[&str]) -> Option<String> {
+    if let Some(lost) = exact_tokens(original)
+        .into_iter()
+        .find(|token| !improved.contains(token.as_str()))
+    {
+        return Some(format!("it drops `{lost}`"));
+    }
+    // A path, command or number the person never wrote is an invented fact.
+    if let Some(added) = exact_tokens(improved)
+        .into_iter()
+        .find(|token| !original.contains(token.as_str()))
+    {
+        return Some(format!("it adds `{added}`"));
+    }
+    let (before, after) = (word_count(original), word_count(improved));
+    if after > 2 * before + 150 {
+        return Some(format!("it grows from {before} to {after} words"));
+    }
+    if let Some(text) = fixed_texts
+        .iter()
+        .map(|text| first_sentence(text))
+        .find(|sentence| improved.contains(sentence))
+    {
+        return Some(format!("it holds the fixed text \"{text}\""));
+    }
+    None
+}
+
+fn word_count(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+/// The first sentence of a text: what tells whether the text is in a prompt already.
+pub(super) fn first_sentence(text: &str) -> &str {
+    match text.find(". ") {
+        Some(end) => &text[..=end],
+        None => text,
+    }
+}
+
+/// What must survive a rewrite letter for letter: each span in backticks, and
+/// each word that is a URL, a path, a file name or a number.
+fn exact_tokens(text: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = text
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|span| !span.trim().is_empty() && !span.contains('\n'))
+        .map(str::to_owned)
+        .collect();
+    let words = text
+        .lines()
+        .map(without_list_marker)
+        .flat_map(|line| line.split(|c: char| c.is_whitespace() || c == '`'))
+        .map(|word| word.trim_matches(|c: char| "\"'()[]{}<>,;:!?".contains(c)))
+        .map(|word| word.trim_end_matches('.'))
+        .filter(|word| is_exact(word));
+    tokens.extend(words.map(str::to_owned));
+    tokens.sort();
+    tokens.dedup();
+    tokens
+}
+
+/// A line without the `1.` or `2)` that numbers it in a list: a rewrite may
+/// number the person's points without inventing a number.
+fn without_list_marker(line: &str) -> &str {
+    let trimmed = line.trim_start();
+    let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
+    let rest = &trimmed[digits..];
+    match (digits, rest.strip_prefix(['.', ')'])) {
+        (1..=2, Some(after)) if after.starts_with(' ') => after,
+        _ => line,
+    }
+}
+
+fn is_exact(word: &str) -> bool {
+    let has_digit = word.chars().any(|c| c.is_ascii_digit());
+    // Dates and times count as numbers: 2027-01-15, 09:30.
+    let is_number = has_digit
+        && word
+            .chars()
+            .all(|c| c.is_ascii_digit() || ".,%-:".contains(c));
+    let is_file_name = word.rsplit_once('.').is_some_and(|(stem, extension)| {
+        stem.len() > 1
+            && (1..=5).contains(&extension.len())
+            && extension.chars().all(|c| c.is_ascii_alphanumeric())
+            && extension.chars().any(|c| c.is_ascii_lowercase())
+    });
+    word.contains("://") || (word.contains('/') && word.len() > 1) || is_number || is_file_name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rewrite_that_keeps_every_name_passes() {
+        let original = "Fix the panic in src/main.rs when `--limit 0` is given; see issue 42.";
+        let improved = "Goal: no panic in src/main.rs for `--limit 0` (issue 42). Done when \
+                        the command no longer panics.";
+        assert_eq!(fault(original, improved, &[]), None);
+    }
+
+    #[test]
+    fn a_rewrite_that_drops_a_path_or_number_fails() {
+        let original = "Speed up parse.rs by 30 percent.";
+        assert_eq!(
+            fault(original, "Speed up the parser by 30 percent.", &[]),
+            Some("it drops `parse.rs`".to_owned())
+        );
+        assert_eq!(
+            fault(original, "Speed up parse.rs a lot.", &[]),
+            Some("it drops `30`".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_rewrite_that_invents_a_command_or_a_date_fails() {
+        let original = "Let list sort by due date.";
+        assert_eq!(
+            fault(
+                original,
+                "Sort list by due date; 2027-01-15 comes first.",
+                &[]
+            ),
+            Some("it adds `2027-01-15`".to_owned())
+        );
+        assert!(
+            fault(
+                original,
+                "Sort list by due date. Done when `make test` passes.",
+                &[]
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn numbering_the_persons_points_is_not_an_invented_number() {
+        let original = "Let list sort by due date, and add a way to mark items done.";
+        let improved =
+            "Make two changes:\n\n1. Let list sort by due date.\n2) Add a way to mark items done.";
+        assert_eq!(fault(original, improved, &[]), None);
+    }
+
+    #[test]
+    fn a_rewrite_that_balloons_or_holds_a_fixed_text_fails() {
+        let long = "word ".repeat(200);
+        assert!(fault("Tidy it.", &long, &[]).is_some());
+        let fixed = "Check your work one time. Do not start extra rounds.";
+        let improved = "Tidy it. Check your work one time. Then stop.";
+        assert!(fault("Tidy it.", improved, &[fixed]).is_some());
+    }
+}

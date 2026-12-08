@@ -1,5 +1,20 @@
 //! One module per `super-code` command, plus the helpers they share.
 
 pub mod codebase;
+pub mod config;
+pub mod decision;
+mod fields;
+mod fit;
+pub mod follow;
+pub mod install;
 mod links;
+pub mod orchestrators;
+pub mod prompt;
+pub mod run;
+pub mod runs;
+pub mod show;
+pub mod start;
 mod stdout;
+mod store_options;
+pub mod vendors;
+pub mod watch;

@@ -1,0 +1,268 @@
+//! Provides everything `super-code` knows about the Antigravity CLI's print mode,
+//! to support vendor-agnostic runs so that a change in `agy` is fixed in one file.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::event::{Event, Normaliser, Outcome, Usage, count_at, string_at};
+use super::probe::output_within;
+use super::{
+    AGENTS_SKILL_PATH, AGENTS_SKILL_TEXT, Effort, Facts, Harness, Invocation, PROMPT_SLOT,
+    PromptVia, Refusal, Request, Vendor, VendorName,
+};
+
+pub struct Agy;
+
+static FACTS: Facts = Facts {
+    title: "Antigravity CLI",
+    binary: "agy",
+    proof: "real-run",
+    effort: "--effort <level> beside a base model id. agy itself refuses a level the model \
+             lacks. A model id that ends in a level (gemini-4-hydrogen-low) already states \
+             it, so super-code refuses a different --effort beside it",
+    models: "a base id such as gemini-4-hydrogen with --effort, or a full id of `agy models` \
+             such as gemini-4-hydrogen-low",
+    constrains_answer: false,
+    refused_schema_keywords: &[],
+    example_model: "gemini-4-hydrogen",
+    example_effort: Effort::Low,
+    harness: Some(Harness {
+        marker: "ANTIGRAVITY_AGENT",
+        effort_variable: None,
+        attended_variable: None,
+        entry_path: AGENTS_SKILL_PATH,
+        entry_text: AGENTS_SKILL_TEXT,
+    }),
+};
+
+/// The effort a model id ends in, as `agy models` writes its ids.
+fn effort_in_model(model: &str) -> Option<Effort> {
+    let (_, last) = model.rsplit_once('-')?;
+    Effort::from_stored(last)
+}
+
+impl Vendor for Agy {
+    fn name(&self) -> VendorName {
+        VendorName::Agy
+    }
+
+    fn facts(&self) -> &'static Facts {
+        &FACTS
+    }
+
+    fn check(&self, request: &Request<'_>) -> Result<(), Refusal> {
+        let (Some(model), Some(effort)) = (request.model, request.effort) else {
+            return Ok(());
+        };
+        match effort_in_model(model) {
+            Some(stated) if stated != effort => Err(Refusal {
+                vendor: "agy",
+                problem: format!(
+                    "model {model}, which states effort {}, at effort {}",
+                    stated.as_str(),
+                    effort.as_str()
+                ),
+                accepts: format!(
+                    "the base model id without -{} beside --effort, or the same level in both",
+                    stated.as_str()
+                ),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    fn invocation(&self, request: &Request<'_>) -> Invocation {
+        // `-p <prompt>` takes the next word whatever it is, and a prompt that
+        // starts with a dash would be read as a flag; the attached form is safe.
+        let mut args = vec![
+            format!("--print={PROMPT_SLOT}"),
+            "--output-format".to_owned(),
+            "stream-json".to_owned(),
+            "--dangerously-skip-permissions".to_owned(),
+        ];
+        if let Some(model) = request.model {
+            args.extend(["--model".to_owned(), model.to_owned()]);
+        }
+        let stated_by_model = request.model.and_then(effort_in_model);
+        if let Some(effort) = request.effort
+            && stated_by_model.is_none()
+        {
+            args.extend(["--effort".to_owned(), effort.as_str().to_owned()]);
+        }
+        if let Some(session) = request.session {
+            args.extend(["--conversation".to_owned(), session.to_owned()]);
+        }
+        Invocation {
+            args,
+            prompt_via: PromptVia::Argument(0),
+            env_remove: Vec::new(),
+        }
+    }
+
+    fn normaliser(&self) -> Box<dyn Normaliser> {
+        Box::new(AgyStream::default())
+    }
+
+    fn models(&self) -> Vec<String> {
+        match output_within("agy", &["models"], Duration::from_secs(20)) {
+            Some(listing) => model_lines(&listing),
+            None => vec!["`agy models` gave no list; run it to see why".to_owned()],
+        }
+    }
+}
+
+/// Folds the ids of `agy models` (`<id>\t<title>` lines) into one line for
+/// each base model with the efforts it has.
+fn model_lines(listing: &str) -> Vec<String> {
+    let mut bases: Vec<String> = Vec::new();
+    let mut efforts: HashMap<String, Vec<&'static str>> = HashMap::new();
+    let ids = listing
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(id, _)| id);
+    for id in ids {
+        let (base, effort) = match (id.rsplit_once('-'), effort_in_model(id)) {
+            (Some((base, _)), Some(effort)) => (base, Some(effort)),
+            _ => (id, None),
+        };
+        if !efforts.contains_key(base) {
+            bases.push(base.to_owned());
+        }
+        let levels = efforts.entry(base.to_owned()).or_default();
+        levels.extend(effort.map(Effort::as_str));
+    }
+    bases
+        .iter()
+        .map(|base| match efforts.get(base) {
+            Some(levels) if !levels.is_empty() => {
+                let ordered: Vec<&str> = Effort::ALL
+                    .iter()
+                    .map(|effort| effort.as_str())
+                    .filter(|level| levels.contains(level))
+                    .collect();
+                format!("{base} efforts={}", ordered.join(","))
+            }
+            _ => format!("{base} efforts=none"),
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct AgyStream {
+    /// Text of each agent response so far, by step index: agy streams a
+    /// response in pieces, and one whole message is reported when it is done.
+    responses: HashMap<u64, String>,
+    started_tools: HashSet<u64>,
+}
+
+impl Normaliser for AgyStream {
+    fn read(&mut self, line: &Value, outcome: &mut Outcome) -> Vec<Event> {
+        match line.get("event").and_then(Value::as_str) {
+            Some("init") => {
+                outcome.session_id = string_at(line, "conversation_id");
+                outcome.model = line
+                    .pointer("/init/model")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                Vec::new()
+            }
+            Some("step_update") => line
+                .get("step_update")
+                .map(|step| self.step(step))
+                .unwrap_or_default(),
+            Some("result") => line
+                .get("result")
+                .map(|result| result_events(result, outcome))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl AgyStream {
+    fn step(&mut self, step: &Value) -> Vec<Event> {
+        let Some(index) = count_at(step, "step_index") else {
+            return Vec::new();
+        };
+        let state = step
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match step.get("step_type").and_then(Value::as_str) {
+            Some("agent_response") => {
+                let text = self.responses.entry(index).or_default();
+                text.push_str(
+                    step.get("text_delta")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                );
+                if state == "ACTIVE" {
+                    return Vec::new();
+                }
+                let text = self.responses.remove(&index).unwrap_or_default();
+                let text = text.trim_end_matches('\n');
+                if text.is_empty() {
+                    return Vec::new();
+                }
+                vec![Event::Text {
+                    text: text.to_owned(),
+                }]
+            }
+            Some("tool") => self.tool(step, index, state),
+            _ => Vec::new(),
+        }
+    }
+
+    fn tool(&mut self, step: &Value, index: u64, state: &str) -> Vec<Event> {
+        let id = index.to_string();
+        let mut events = Vec::new();
+        if self.started_tools.insert(index) {
+            events.push(Event::ToolCall {
+                id: id.clone(),
+                name: string_at(step, "tool_name").unwrap_or_default(),
+                input: step
+                    .pointer("/tool_info/parameters")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            });
+        }
+        if state != "ACTIVE" {
+            events.push(Event::ToolResult {
+                id,
+                output: step
+                    .pointer("/tool_info/output")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                is_error: state != "DONE",
+            });
+        }
+        events
+    }
+}
+
+fn result_events(result: &Value, outcome: &mut Outcome) -> Vec<Event> {
+    if let Some(session_id) = string_at(result, "conversation_id").filter(|id| !id.is_empty()) {
+        outcome.session_id = Some(session_id);
+    }
+    outcome.final_message = string_at(result, "response")
+        .map(|response| response.trim_end_matches('\n').to_owned())
+        .filter(|response| !response.is_empty());
+    if let Some(usage) = result.get("usage") {
+        outcome.usage = Usage {
+            input_tokens: count_at(usage, "input_tokens"),
+            output_tokens: count_at(usage, "output_tokens"),
+            cache_read_tokens: count_at(usage, "cache_read_tokens"),
+            cache_write_tokens: None,
+            reasoning_tokens: count_at(usage, "thinking_tokens"),
+        };
+    }
+    if result.get("status").and_then(Value::as_str) == Some("SUCCESS") {
+        return Vec::new();
+    }
+    outcome.failed = true;
+    let message = string_at(result, "error")
+        .unwrap_or_else(|| "agy ended without success and gave no error".to_owned());
+    vec![Event::Error { message }]
+}
