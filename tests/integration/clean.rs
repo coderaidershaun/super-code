@@ -201,21 +201,27 @@ fn a_change_that_removes_tests_is_kept_only_while_every_line_they_ran_is_still_r
     finish(&fake, "o2", &packets[1], "hello\n");
     fake.stdout_of(&["packets", "merge", "1"]);
     let log = fake.path("keeps.log");
+    // The project is a plain layout: no rule matches it until tests/__init__.py is there.
     let orchestrator = format!(
         r#"
+    printf '@test "adds" add 1 2 = 3\n@test "subtracts" sub 5 3 = 2\n' > tests/calc.bats
+    super-code clean keep --concern tests --message "Drop the repeat." >> '{log}' 2>&1
+    : > tests/__init__.py
     printf '@test "adds" add 1 2 = 3\n@test "adds_again" add 2 2 = 4\n' > tests/calc.bats
     super-code clean keep --concern tests --message "Drop sub's test." >> '{log}' 2>&1
+    : > tests/__init__.py
     printf '@test "adds" add 1 2 = 3\n@test "subtracts" sub 5 3 = 2\n' > tests/calc.bats
     super-code clean keep --concern tests --message "Drop the repeat." >> '{log}' 2>&1
     super-code clean outcome tests done"#,
         log = log.display()
     );
     act(&fake, &orchestrator, "");
+    // The suite of this project in place of the shipped rule's own, for the same layout.
     edit_table(
         &fake,
         &[(
-            "      - { when: package.json,",
-            "      - { when: cover.sh, run: 'sh cover.sh' }\n      - { when: package.json,",
+            "when: tests/__init__.py, run: 'python3 -m coverage run -m unittest discover -s tests -t . && python3 -m coverage lcov -o \"$SUPER_CODE_COVERAGE\"' }",
+            "when: tests/__init__.py, run: 'sh cover.sh' }",
         )],
     );
 
@@ -223,13 +229,16 @@ fn a_change_that_removes_tests_is_kept_only_while_every_line_they_ran_is_still_r
 
     let kept = fs::read_to_string(&log).expect("the keeps' output");
     for text in [
+        "removes tests/calc.bats::adds_again; no rule of clean.tests.coverage matches this \
+         project: add `- { when: <a file of the project>, run: '<the suite, writing LCOV to \
+         $SUPER_CODE_COVERAGE>' }` there in config-orchestration.yaml",
         "removes the test tests/calc.bats::subtracts, which a must runs by name",
         "removes tests/calc.bats::subtracts, and 1 line(s) a test ran before are run by no test now: calc.sh:3",
         "kept ",
     ] {
         assert!(kept.contains(text), "no `{text}` in:\n{kept}");
     }
-    assert!(report.contains("keep-2 (tests): committed "), "{report}");
+    assert!(report.contains("keep-3 (tests): committed "), "{report}");
     let message = git(&fake, &["log", "-1", "--format=%B", "super-code/1/merged"]);
     assert!(
         message.contains("Tests in the job's and the change's files: 3 -> 2. Removed: tests/calc.bats::adds_again. Coverage by `sh cover.sh`: no line lost."),
