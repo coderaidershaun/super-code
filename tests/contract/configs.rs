@@ -348,7 +348,7 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     assert_eq!(
         with.refused(&["run", "--purpose", "code-lens", "x"], 3),
         "super-code HALT: skill-missing: super-skills does not hold the skill `code-magic`; it \
-         holds: code-essentials, code-tdd, code-smells, code-ergonomics, code-philosophy, \
+         holds: grill-me, prompt-validation, code-essentials, code-tdd, code-smells, code-ergonomics, code-philosophy, \
          code-improve-codebase-architecture, code-tests-unit-testing, \
          code-tests-fitness-functions, code-tests-contract-seams, \
          code-tests-integration-testing, code-commenting\n",
