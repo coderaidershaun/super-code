@@ -65,19 +65,25 @@ fn failed_in_a_row(records: &[CheckRecord], check: &str) -> i64 {
 }
 
 /// Counts the checks just run as a round when one failed on a changed tree,
-/// and says what the counts now call for: a step-up, or a block.
+/// and says what the counts now call for: a step-up, or a block. `before` is
+/// the tree as the checks found it; a round records the tree as they left
+/// it, so what a check writes never makes the next round look new.
 ///
 /// # Errors
 /// The errors of the store.
-pub(super) fn count(place: &PacketPlace, ran: &[Ran]) -> Result<Vec<String>, Error> {
+pub(super) fn count(
+    place: &PacketPlace,
+    ran: &[Ran],
+    before: Option<String>,
+) -> Result<Vec<String>, Error> {
     if ran.iter().all(|check| check.outcome.passed) {
         return Ok(Vec::new());
     }
     let records = place.latest_all()?;
     let tree = tree_hash(&place.tree);
     let last = records.iter().rev().find(|record| record.counted > 0);
-    if let (Some(last), Some(tree)) = (last, &tree)
-        && last.tree_hash.as_deref() == Some(tree.as_str())
+    if let (Some(last), Some(before)) = (last, &before)
+        && last.tree_hash.as_deref() == Some(before.as_str())
     {
         return Ok(vec![format!(
             "Not counted: the work has not changed since round {}.",

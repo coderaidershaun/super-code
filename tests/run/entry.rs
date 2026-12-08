@@ -302,7 +302,7 @@ fn init_writes_what_is_missing_and_the_command_then_checks_and_is_safe_to_run_ag
     assert_eq!(real(lines[8]), format!("Config file: {}", real(&config)));
     assert_eq!(
         lines[9],
-        "It was there already, and differs from the example super-code writes."
+        "It was there already, and differs from super-code's defaults."
     );
     assert!(lines[10].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"));
     assert!(fake.config_path("prompt").is_file());
@@ -334,8 +334,11 @@ fn init_says_where_the_config_it_created_is_and_to_check_its_models() {
     let second = init();
 
     let config = real(&fake.config_path("default").display().to_string());
-    assert!(first.contains(&format!("\nConfig file: {config}\nsuper-code init created it just now; its models are examples.\n")), "{first}");
-    assert!(second.contains("It was there already, and is still the example super-code writes: its models are examples.\n"), "{second}");
+    assert!(first.contains(&format!("\nConfig file: {config}\nsuper-code init created it just now, with super-code's default models.\n")), "{first}");
+    assert!(
+        second.contains("It was there already, and still holds super-code's default models.\n"),
+        "{second}"
+    );
 }
 
 #[test]

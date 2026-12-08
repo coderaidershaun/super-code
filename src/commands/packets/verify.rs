@@ -55,17 +55,38 @@ fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
         .iter()
         .filter_map(|run| run.cost_usd)
         .fold(0.0, |sum, cost| sum + cost);
-    let pattern = packet
-        .decision
-        .as_ref()
-        .and_then(|decision| decision["choice"]["pattern"].as_str().map(str::to_owned))
+    let decision = packet.decision.as_ref();
+    let pattern = decision
+        .and_then(super::super::orchestration::pattern_tag)
         .unwrap_or_else(|| "-".to_owned());
     let workers = if workers.is_empty() {
         "none".to_owned()
     } else {
         workers.join(", ")
     };
-    format!("Pattern {pattern}; workers: {workers}. {minutes}m, ${cost:.2}.")
+    let skipped = skipped_additions(decision, runs);
+    format!("Pattern {pattern}; workers: {workers}{skipped}. {minutes}m, ${cost:.2}.")
+}
+
+/// `; not run: critic (purpose critic)` for each addition the decision
+/// recommended whose roles no run took: tracked, not enforced, since the
+/// orchestrator may judge it needless.
+fn skipped_additions(decision: Option<&Value>, runs: &[RunRecord]) -> String {
+    let Some(choice) = decision.and_then(super::super::orchestration::choice_of) else {
+        return String::new();
+    };
+    let ran = |purpose: &str| runs.iter().any(|run| run.purpose == purpose);
+    let skipped: Vec<String> = choice
+        .roles
+        .iter()
+        .filter(|role| role.of != choice.pattern)
+        .filter(|role| !ran(&role.purpose) && !role.step_up.as_deref().is_some_and(ran))
+        .map(|role| format!("{} (purpose {})", role.of, role.purpose))
+        .collect();
+    match skipped.is_empty() {
+        true => String::new(),
+        false => format!("; not run: {}", skipped.join(", ")),
+    }
 }
 
 /// Each orchestrator run's use of its vendor's own sub-agent tool, and the

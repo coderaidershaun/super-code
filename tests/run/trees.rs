@@ -35,7 +35,18 @@ pub fn started_with(files: &[(&str, &str)]) -> (Fake, Vec<(i64, PathBuf)>) {
 
 /// As [`started_with`], with `validation` as the checks of both packets.
 pub fn started_job(validation: &str, files: &[(&str, &str)]) -> (Fake, Vec<(i64, PathBuf)>) {
-    let fake = confirmed(validation);
+    start_in(confirmed(validation), files)
+}
+
+/// As [`started`], with system-1 answering yes to `yes` for each packet.
+pub fn started_deciding(yes: &[&str]) -> (Fake, Vec<(i64, PathBuf)>) {
+    let fake = crate::packets::written(VALIDATION);
+    fake.set("stdout", &crate::packets::answers(yes));
+    fake.stdout_of(&["packets", "ready", "1"]);
+    start_in(fake, &[])
+}
+
+fn start_in(fake: Fake, files: &[(&str, &str)]) -> (Fake, Vec<(i64, PathBuf)>) {
     for (name, text) in files {
         fs::write(fake.project_file(name), text).expect("a file of the base");
     }
@@ -139,6 +150,16 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
     let parent = git(&fake, &["rev-parse", "super-code/1/merged^"]);
     let base = git(&fake, &["rev-parse", "refs/super-code/1/base"]);
     let person = git(&fake, &["log", "--format=%s"]);
+    // Neither on the person's branch nor pushed: the branch is the only copy.
+    let refused = fake
+        .super_code(&["packets", "remove", "1"])
+        .assert()
+        .code(1);
+    assert!(
+        crate::support::stderr_of(refused.get_output()).contains(
+            "its result exists only on the branch super-code/1/merged: it was neither committed onto your branch nor pushed, so removing would lose it; `super-code packets remove 1 --force` removes it anyway"
+        )
+    );
     let applied = fake.stdout_of(&["packets", "apply", "1"]);
     let removed = fake.stdout_of(&["packets", "remove", "1"]);
 
@@ -463,6 +484,22 @@ fn cache_output_of_a_worker_is_left_out_of_the_merge_and_listed() {
         report.contains(
             "New files: out.txt, tool.py.\nNew files left out: __pycache__/out.cpython-314.pyc.\n"
         ),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_recommended_critic_that_never_ran_is_named_in_the_report_not_enforced() {
+    let (fake, packets) = started_deciding(&["hard_to_judge"]);
+    finish(&fake, "o1", &packets[0], "hello\n");
+    finish(&fake, "o2", &packets[1], "hello\n");
+    fake.stdout_of(&["packets", "merge", "1"]);
+    set_apply(&fake, "none");
+
+    let report = fake.stdout_of(&["packets", "verify", "1"]);
+
+    assert!(
+        report.contains("o1 \"Hello file\": done_with_shortfalls. Pattern freehand+critic; workers: none; not run: critic (purpose critic)."),
         "{report}"
     );
 }

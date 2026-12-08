@@ -8,8 +8,8 @@ use super::nav::{Kind, Nav, Node};
 use crate::store::RunRecord;
 
 /// What the home screen says when the store holds no run.
-pub const NO_RUN: &str = "This store holds no run. Runs are recorded in the folder where super-code \
-     was started, so watch from the root of the project that runs the job.";
+pub const NO_RUN: &str = "This store holds no run. Runs are recorded in the project's .super-code \
+     folder: the nearest one above where super-code was started, else the top of its git tree.";
 
 /// One row of a screen.
 #[derive(Debug, Clone, PartialEq, Eq)]

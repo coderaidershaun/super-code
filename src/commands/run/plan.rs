@@ -106,7 +106,8 @@ fn from_config(cwd: &Path, options: &RunOptions) -> Result<Plan, Error> {
         overridden,
         skills: agent.skills,
         skills_version: None,
-        cwd: absolute(options.cwd.as_deref().unwrap_or(cwd))?,
+        // The agent works where the command was started, not at the project's top.
+        cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(".")))?,
         session: None,
         job: from_environment(JOB_VARIABLE),
         packet: from_environment(PACKET_VARIABLE).map(|dir| real_path(&dir)),

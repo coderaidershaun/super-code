@@ -3,6 +3,7 @@
 
 pub mod orchestration;
 pub mod prompt;
+pub mod root;
 pub mod switches;
 
 use std::collections::BTreeMap;

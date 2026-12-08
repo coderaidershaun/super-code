@@ -23,8 +23,8 @@ Does what these three commands do, in this order:
 
 It is safe to run again. stdout: one line for each file, wrote, unchanged or replaced, then
 one line for each config checked, then, after a blank line, where the default config is and
-whether this run wrote it. The models in the default config are examples: edit
-.super-code/config-default.yaml to choose your own.")]
+whether this run wrote it. The models in the default config are super-code's considered
+defaults: edit .super-code/config-default.yaml to choose your own.")]
 pub struct InitOptions {
     #[command(flatten)]
     install: install::InstallOptions,
@@ -71,12 +71,11 @@ pub fn run(cwd: &Path, options: &InitOptions) -> Result<(), Error> {
 /// this run wrote it, and that the person checks it before the first job.
 fn config_statement(path: &Path, wrote: bool) -> String {
     let origin = match (wrote, fs::read_to_string(path)) {
-        (true, _) => "super-code init created it just now; its models are examples.",
+        (true, _) => "super-code init created it just now, with super-code's default models.",
         (false, Ok(text)) if is_default_text(&text) => {
-            "It was there already, and is still the example super-code writes: its models are \
-             examples."
+            "It was there already, and still holds super-code's default models."
         }
-        (false, _) => "It was there already, and differs from the example super-code writes.",
+        (false, _) => "It was there already, and differs from super-code's defaults.",
     };
     format!(
         "\nConfig file: {}\n{origin}\nIt gives each kind of work a vendor, a model and an effort. \

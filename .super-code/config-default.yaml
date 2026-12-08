@@ -21,34 +21,70 @@ code-writing:
   effort: high
   skills: [code-essentials]
 
+# The lead: the session the person talks to, from `super-code start`. It questions the
+# person, writes the brief and each orchestrator's packet, and relays what super-code prints.
+code-lead:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: [grill-me, prompt-validation]
+
+# One orchestrator for each feature, started by `super-code packets start`. It manages and
+# judges: it starts workers, reads their work, and records the checks. It never writes the
+# work, so it need not out-rank its workers.
 code-orchestration:
   vendor: claude
-  model: opus
+  model: sonnet
   effort: high
-  skills: [agent-prompting, grill-me]
+  skills: [agent-orchestration]
 
-code-clean-architecture:
-  vendor: claude
-  model: fable
-  effort: high
-  skills: [code-improve-codebase-architecture]
-
-code-clean-ergonomics:
-  vendor: claude
-  model: opus
-  effort: xhigh
-  skills: [code-ergonomics, code-philosophy, code-commenting]
-
+# The clean-up after the validated commit, one lens after another (config-orchestration.yaml
+# sets the order). Each lens is a freehand agent with its skills, on the job's changed files.
 code-clean-prune:
   vendor: claude
   model: opus
   effort: medium
   skills: [code-smells]
 
-# gpt-6-luna is the only current model Codex lists; gpt-5.6-terra is legacy.
+code-clean-ergonomics:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: [code-ergonomics, code-philosophy]
+
+# Answers whether the change calls for a new structure of the repository; edits nothing.
+code-clean-architecture:
+  vendor: claude
+  model: fable
+  effort: high
+  skills: [code-improve-codebase-architecture]
+
+# Leaves the fewest tests that still catch what the job's tests caught, held by coverage.
+code-clean-tests:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: [code-tests-unit-testing, code-tests-fitness-functions, code-tests-contract-seams, code-tests-integration-testing]
+
+code-clean-commenting:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: [code-commenting]
+
+# The one clean-up run of a change too small for every lens.
+code-clean-small:
+  vendor: claude
+  model: opus
+  effort: medium
+  skills: [code-essentials, code-commenting]
+
+# The last, read-only review, in a fresh context. Point it at a frontier model of another
+# vendor when one is available: a weak model of another vendor is worse than a strong one
+# of the same vendor.
 code-clean-audit:
-  vendor: codex
-  model: gpt-6-luna
+  vendor: claude
+  model: fable
   effort: high
   skills: []
 
@@ -64,10 +100,39 @@ code-validation-tests:
   effort: high
   skills: [code-tdd]
 
-# For work given to an agent with no skills and no added instructions.
+# For work given to an agent with no skills and no added instructions: the worker of the
+# freehand pattern (config-orchestration.yaml).
 freehand:
   vendor: claude
   model: opus
+  effort: medium
+  skills: []
+
+# The step-up of freehand, when a must fails 2 rounds in a row or the job is hard.
+freehand-hard:
+  vendor: claude
+  model: fable
+  effort: high
+  skills: []
+
+# The worker of the harnessed and fan-out patterns: many like jobs that a command checks.
+worker:
+  vendor: claude
+  model: sonnet
+  effort: medium
+  skills: []
+
+# Reviews work whose errors its author could miss and no command can show.
+critic:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: []
+
+# Argues against work whose mistakes cannot be undone, in a fresh context.
+challenger:
+  vendor: claude
+  model: fable
   effort: high
   skills: []
 
