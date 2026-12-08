@@ -373,10 +373,7 @@ fn with_pattern() -> WatchData {
         pattern: Some("fan-out".to_owned()),
         decided: Some(Decided {
             tag: "fan-out+critic".to_owned(),
-            reasons: "fan-out (decomposable, not sequential) + critic (hard_to_judge)".to_owned(),
-            roles: "worker: worker = claude/sonnet/medium; critic: critic = claude/opus/high"
-                .to_owned(),
-            stepped_up_by: None,
+            reasons: "fan-out+critic: billing and export share no files".to_owned(),
         }),
         run: Some(3),
         musts: Some((0, 2)),
@@ -417,13 +414,7 @@ fn an_orchestrator_shows_its_pattern_in_its_row_and_its_reasons_when_opened() {
     };
     let text = screen(&data, &opened, 140, 30).join("\n");
     assert!(
-        text.contains(
-            "pattern        fan-out (decomposable, not sequential) + critic (hard_to_judge)"
-        ),
-        "{text}"
-    );
-    assert!(
-        text.contains("roles          worker: worker = claude/sonnet/medium; critic: critic"),
+        text.contains("pattern        fan-out+critic: billing and export share no files"),
         "{text}"
     );
     let job_text = screen(&data, &in_job, 140, 30).join("\n");
@@ -436,9 +427,9 @@ fn an_orchestrator_shows_its_pattern_in_its_row_and_its_reasons_when_opened() {
 #[test]
 fn a_decision_says_which_step_it_is_and_what_its_answer_was_for() {
     let mut pattern = run(2, "system-1", None, Some("1"));
-    pattern.label = Some("which pattern for o1 Billing?".to_owned());
-    pattern.step = Some("choose-pattern".to_owned());
-    pattern.final_message = Some("{\"hard\": false}".to_owned());
+    pattern.label = Some("how many orchestrators?".to_owned());
+    pattern.step = Some("count-orchestrators".to_owned());
+    pattern.final_message = Some("{\"count\": 1}".to_owned());
     let old = run(8, "system-1", None, Some("1"));
     let data = WatchData::new(
         vec![old, pattern],
@@ -453,10 +444,7 @@ fn a_decision_says_which_step_it_is_and_what_its_answer_was_for() {
     };
 
     let text = screen(&data, &in_job, 140, 30).join("\n");
-    assert!(
-        text.contains("choosing which pattern for o1 Billing?"),
-        "{text}"
-    );
+    assert!(text.contains("sizing how many orchestrators?"), "{text}");
     assert!(
         text.contains("decision system-1 8"),
         "an older run keeps its kind: {text}"
@@ -469,8 +457,8 @@ fn a_decision_says_which_step_it_is_and_what_its_answer_was_for() {
     };
     let text = screen(&data, &opened, 200, 30).join("\n");
     assert!(
-        text.contains("for            Choosing the pattern, at packets ready"),
+        text.contains("for            Sizing the work, after the brief"),
         "{text}"
     );
-    assert!(text.contains("answer         {\"hard\": false}"), "{text}");
+    assert!(text.contains("answer         {\"count\": 1}"), "{text}");
 }

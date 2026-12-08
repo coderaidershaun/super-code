@@ -15,7 +15,7 @@ use crate::packets::git::{self, GitError};
 
 /// The purpose of the agent that resolves a conflict between the job's
 /// commits and what the person's branch gained since the job started.
-const RESOLVER: &str = "freehand";
+const RESOLVER: &str = "tier-strong";
 
 /// Why the result was not brought over, for the final message.
 struct NotApplied(String);

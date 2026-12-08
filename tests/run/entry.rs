@@ -282,38 +282,58 @@ fn init_writes_what_is_missing_and_the_command_then_checks_and_is_safe_to_run_ag
     assert!(lines[0].starts_with("unchanged ") && lines[0].ends_with("config-default.yaml"));
     assert!(lines[1].starts_with("wrote ") && lines[1].ends_with("config-prompt.yaml"));
     assert!(lines[2].starts_with("unchanged ") && lines[2].ends_with("config-orchestration.yaml"));
+    assert!(lines[3].starts_with("wrote ") && lines[3].ends_with("policy.md"));
     assert_eq!(
-        lines[3],
+        lines[4],
         format!("wrote path={CLAUDE_ENTRY} vendors=claude")
     );
     assert_eq!(
-        lines[4],
+        lines[5],
         format!("wrote path={AGENTS_ENTRY} vendors=codex,agy")
     );
-    assert!(lines[5].starts_with("wrote ") && lines[5].ends_with("AGENTS.md"));
-    assert!(lines[6].starts_with("wrote ") && lines[6].ends_with("CLAUDE.md"));
+    assert!(lines[6].starts_with("wrote ") && lines[6].ends_with("AGENTS.md"));
+    assert!(lines[7].starts_with("wrote ") && lines[7].ends_with("CLAUDE.md"));
     assert_eq!(
-        lines[7..9],
+        lines[8..11],
         [
             "ok config-orchestration.yaml",
+            "ok policy.md",
             "ok config-default.yaml purposes=1"
         ]
     );
     // After a blank line, the statement for the person; the lines above stay as they were.
     let config = fake.config_path("default").display().to_string();
-    assert_eq!(lines[9], "");
-    assert_eq!(real(lines[10]), format!("Config file: {}", real(&config)));
+    assert_eq!(lines[11], "");
+    assert_eq!(real(lines[12]), format!("Config file: {}", real(&config)));
     assert_eq!(
-        lines[11],
+        lines[13],
         "It was there already, and differs from super-code's defaults."
     );
-    assert!(lines[12].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"));
+    assert!(lines[14].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"));
     assert!(fake.config_path("prompt").is_file());
 
     let second = fake.stdout_of(&["init"]);
 
     assert!(!second.contains("wrote "));
     assert!(second.contains(&format!("unchanged path={CLAUDE_ENTRY} vendors=claude")));
+
+    // An edited policy stays, unless --force replaces it.
+    let policy = fake.work().join(".super-code/policy.md");
+    fs::write(&policy, "My own policy.\n").expect("edit the policy");
+    fake.super_code(&["init"]).assert().success();
+    assert_eq!(
+        fs::read_to_string(&policy).expect("policy"),
+        "My own policy.\n"
+    );
+    let forced = fake.stdout_of(&["init", "--force"]);
+    assert!(
+        forced.contains("replaced ") && forced.contains("policy.md"),
+        "{forced}"
+    );
+    assert_ne!(
+        fs::read_to_string(&policy).expect("policy"),
+        "My own policy.\n"
+    );
 }
 
 /// `text` with macOS's `/private` prefix of temporary folders taken out, as

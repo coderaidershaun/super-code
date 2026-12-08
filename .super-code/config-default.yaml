@@ -30,13 +30,13 @@ code-lead:
   skills: [grill-me, prompt-validation]
 
 # One orchestrator for each feature, started by `super-code packets start`. It manages and
-# judges: it starts workers, reads their work, and records the checks. It never writes the
-# work, so it need not out-rank its workers.
+# judges by policy.md: it starts agents, reads their work, and records the checks. It never
+# writes the work, so it need not out-rank its workers.
 code-orchestration:
   vendor: claude
   model: sonnet
   effort: high
-  skills: [agent-orchestration]
+  skills: []
 
 # The clean-up after the validated commit, one lens after another (config-orchestration.yaml
 # sets the order). Each lens is a freehand agent with its skills, on the job's changed files.
@@ -100,37 +100,28 @@ code-validation-tests:
   effort: high
   skills: [code-tdd]
 
-# For work given to an agent with no skills and no added instructions: the worker of the
-# freehand pattern (config-orchestration.yaml).
-freehand:
+# The tiers an orchestrator starts agents on, `super-code run --tier <tier>`; policy.md says
+# which work each is for. Map each to the vendor and model you want; the effort is the
+# tier's default, and the orchestrator may set another with --effort.
+tier-small:
   vendor: claude
-  model: opus
+  model: haiku
   effort: medium
   skills: []
 
-# The step-up of freehand, when a must fails 2 rounds in a row or the job is hard.
-freehand-hard:
-  vendor: claude
-  model: fable
-  effort: high
-  skills: []
-
-# The worker of the harnessed and fan-out patterns: many like jobs that a command checks.
-worker:
+tier-standard:
   vendor: claude
   model: sonnet
   effort: medium
   skills: []
 
-# Reviews work whose errors its author could miss and no command can show.
-critic:
+tier-strong:
   vendor: claude
   model: opus
-  effort: high
+  effort: medium
   skills: []
 
-# Argues against work whose mistakes cannot be undone, in a fresh context.
-challenger:
+tier-frontier:
   vendor: claude
   model: fable
   effort: high

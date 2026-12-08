@@ -31,8 +31,6 @@ pub mod step {
     pub const FIT_PROMPT: &str = "fit-prompt";
     /// How many orchestrators the brief needs.
     pub const COUNT_ORCHESTRATORS: &str = "count-orchestrators";
-    /// Which pattern an orchestrator's job gets.
-    pub const CHOOSE_PATTERN: &str = "choose-pattern";
     /// An agent's own question, through `super-code decision`.
     pub const ASK: &str = "ask";
 }

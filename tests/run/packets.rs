@@ -11,11 +11,10 @@ pub const CONFIG: &str = "\
 code-orchestration: { vendor: claude, model: sonnet, effort: high }
 system-1: { vendor: claude, model: haiku, effort: low }
 ask-claude: { vendor: claude, model: haiku, effort: low }
-freehand: { vendor: claude, model: opus, effort: high }
-freehand-hard: { vendor: claude, model: fable, effort: high }
-worker: { vendor: claude, model: sonnet, effort: medium }
-critic: { vendor: claude, model: opus, effort: high }
-challenger: { vendor: claude, model: fable, effort: high }
+tier-small: { vendor: claude, model: haiku, effort: low }
+tier-standard: { vendor: claude, model: sonnet, effort: medium }
+tier-strong: { vendor: claude, model: opus, effort: high }
+tier-frontier: { vendor: claude, model: fable, effort: high }
 code-clean-prune: { vendor: claude, model: haiku, effort: low }
 code-clean-ergonomics: { vendor: claude, model: haiku, effort: low }
 code-clean-architecture: { vendor: claude, model: haiku, effort: low }
@@ -24,26 +23,6 @@ code-clean-commenting: { vendor: claude, model: haiku, effort: low }
 code-clean-small: { vendor: claude, model: haiku, effort: low }
 code-clean-audit: { vendor: claude, model: haiku, effort: low }
 ";
-
-/// system-1's answers to the questions of the built-in table: `yes` true,
-/// every other false.
-pub fn answers(yes: &[&str]) -> String {
-    let questions = [
-        "checkable",
-        "decomposable",
-        "hard",
-        "hard_to_judge",
-        "irreversible",
-        "sequential",
-        "too_big",
-        "volume",
-    ];
-    let answers: serde_json::Map<String, serde_json::Value> = questions
-        .iter()
-        .map(|id| (id.to_string(), serde_json::Value::from(yes.contains(id))))
-        .collect();
-    crate::decide::claude_stream(&serde_json::Value::from(answers).to_string())
-}
 
 pub const VALIDATION: &str = "\
 version: 1
@@ -63,7 +42,11 @@ pub fn project() -> Fake {
     let fake = Fake::without_vendor();
     fake.install("claude");
     fake.write_config("default", CONFIG);
-    fake.set("stdout", &answers(&["checkable"]));
+    // system-1 finds each job fit for its model as written.
+    fake.set(
+        "stdout",
+        &crate::decide::claude_stream(r#"{"improve":false,"reasons":[]}"#),
+    );
     let job = fake.project_file(".super-code/jobs/1");
     fs::create_dir_all(&job).expect("job folder");
     fs::write(job.join("brief.md"), "Write out.txt.\n").expect("brief");
@@ -175,7 +158,11 @@ fn ready_fits_each_job_and_prints_the_screen_with_a_stable_hash() {
     let screen = fake.stdout_of(&["packets", "ready", "1"]);
     let again = fake.stdout_of(&["packets", "ready", "1"]);
 
-    assert!(screen.starts_with("Job 1: 2 orchestrator(s).\no1 \"Hello file\"\n"));
+    assert!(
+        screen.starts_with("Job 1: 2 orchestrator(s).\nOrchestrators: claude/sonnet/high, by .super-code/policy.md (sha "),
+        "{screen}"
+    );
+    assert!(screen.contains("Tiers they start agents on: small claude/haiku/low, standard claude/sonnet/medium, strong claude/opus/high, frontier claude/fable/high.\no1 \"Hello file\"\n"), "{screen}");
     assert!(
         screen
             .contains("   M1 `out.txt` holds the word hello.\n      run: grep -q hello out.txt\n")
@@ -314,7 +301,7 @@ fn confirm_takes_only_the_build_option_and_tells_the_lead_what_another_means() {
 }
 
 #[test]
-fn ready_after_the_models_change_shows_the_new_models_and_a_new_hash() {
+fn ready_after_the_models_or_the_policy_change_shows_them_and_a_new_hash() {
     let fake = written(VALIDATION);
     let before = fake.stdout_of(&["packets", "ready", "1"]);
     let runs = crate::support::listed_runs(&fake).lines().count();
@@ -322,21 +309,19 @@ fn ready_after_the_models_change_shows_the_new_models_and_a_new_hash() {
     fake.write_config(
         "default",
         &CONFIG.replace(
-            "freehand: { vendor: claude, model: opus",
-            "freehand: { vendor: claude, model: sonnet",
+            "tier-strong: { vendor: claude, model: opus",
+            "tier-strong: { vendor: claude, model: sonnet",
         ),
     );
     let after = fake.stdout_of(&["packets", "ready", "1"]);
+    let policy = fake.project_file(".super-code/policy.md");
+    fs::write(&policy, "Use one agent.\n").expect("edit the policy");
+    let edited = fake.stdout_of(&["packets", "ready", "1"]);
 
-    assert!(
-        before.contains("worker: freehand = claude/opus/high;"),
-        "{before}"
-    );
-    assert!(
-        after.contains("worker: freehand = claude/sonnet/high;"),
-        "{after}"
-    );
+    assert!(before.contains("strong claude/opus/high"), "{before}");
+    assert!(after.contains("strong claude/sonnet/high"), "{after}");
     assert_ne!(hash_of(&before), hash_of(&after));
+    assert_ne!(hash_of(&after), hash_of(&edited));
     assert_eq!(
         crate::support::listed_runs(&fake).lines().count(),
         runs,

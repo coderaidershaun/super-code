@@ -74,13 +74,12 @@ fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
     let pattern = packet
         .decision
         .as_ref()
-        .and_then(|decision| decision["choice"]["pattern"].as_str().map(str::to_owned));
+        .and_then(|decision| decision["pattern"]["pattern"].as_str().map(str::to_owned));
     fields.push(format!("pattern={}", pattern.as_deref().unwrap_or("-")));
-    let adds: Vec<String> = packet
+    let adds = packet
         .decision
         .as_ref()
-        .and_then(super::super::orchestration::choice_of)
-        .map(|choice| choice.adds.into_iter().map(|(add, _)| add).collect())
+        .map(super::super::orchestration::adds_of)
         .unwrap_or_default();
     fields.push(format!(
         "adds={}",

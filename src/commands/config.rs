@@ -9,7 +9,7 @@ use super::fields::{field, list_or_dash};
 use super::stdout::{print_line_to_stdout, print_to_stdout};
 use crate::config::orchestration::{self, Table};
 use crate::config::prompt::{self, PromptNotes};
-use crate::config::{Agent, Configs, DEFAULT_NAME, file_name};
+use crate::config::{Agent, Configs, DEFAULT_NAME, file_name, policy};
 use crate::error::Error;
 use crate::skills;
 
@@ -80,13 +80,13 @@ pub(super) fn orchestration_of(cwd: &Path) -> Result<(Table, Vec<String>), Error
         // As for the default config: the file itself is the lasting result.
         let _ = writeln!(
             std::io::stderr(),
-            "note: wrote {}, the orchestration table; edit it to change how patterns are chosen",
+            "note: wrote {}, the orchestration table; edit it to change the limits of every job",
             orchestration::path(cwd).display()
         );
     }
     let table = Table::load(cwd)?;
     let configs = configs_of(cwd)?;
-    let mut purposes = Vec::new();
+    let mut purposes: Vec<String> = crate::config::built_in_purposes().into_keys().collect();
     for name in configs.names()? {
         // A config that cannot be read is reported by itself.
         purposes.extend(
@@ -148,7 +148,17 @@ fn check(cwd: &Path, configs: &Configs) -> Result<(), Error> {
     let mut invalid = 0;
     let table = file_name(orchestration::NAME);
     match orchestration_of(cwd) {
-        Ok((_, faults)) if faults.is_empty() => print_line_to_stdout(&format!("ok {table}"))?,
+        Ok((table_read, faults)) if faults.is_empty() => {
+            print_line_to_stdout(&format!("ok {table}"))?;
+            let ignored = table_read.ignored_keys();
+            if !ignored.is_empty() {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "note: {table} still has {}, which policy.md now decides; they are ignored",
+                    ignored.join(", ")
+                );
+            }
+        }
         Ok((_, faults)) => {
             invalid += 1;
             let _ = writeln!(std::io::stderr(), "invalid {table}: {}", faults.join("; "));
@@ -157,6 +167,25 @@ fn check(cwd: &Path, configs: &Configs) -> Result<(), Error> {
             invalid += 1;
             let text = format!("{:#}", anyhow::Error::new(error)).replace(['\r', '\n'], " ");
             let _ = writeln!(std::io::stderr(), "invalid {table}: {text}");
+        }
+    }
+    if policy::write_default(cwd, false)? == policy::Written::Wrote {
+        let _ = writeln!(
+            std::io::stderr(),
+            "note: wrote {}, the policy; edit it to change how orchestrators work",
+            policy::path(cwd).display()
+        );
+    }
+    match policy::faults(&policy::text(cwd)).as_slice() {
+        [] => print_line_to_stdout(&format!("ok {}", policy::FILE))?,
+        faults => {
+            invalid += 1;
+            let _ = writeln!(
+                std::io::stderr(),
+                "invalid {}: {}",
+                policy::FILE,
+                faults.join("; ")
+            );
         }
     }
     for name in configs.names()? {

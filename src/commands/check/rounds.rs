@@ -4,37 +4,29 @@
 
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::PacketPlace;
 use super::run::Ran;
+use crate::config::orchestration::{OnBlock, Rounds, Table};
 use crate::error::Error;
+use crate::packets::project_of_packet;
 use crate::packets::validation::Level;
 use crate::store::{CheckRecord, JobField, PacketField};
 
-/// The loop's numbers, as the packet's decision recorded them.
-struct Limits {
-    step_up_after: i64,
-    block_after: i64,
-    max_rounds: i64,
-}
-
-fn limits(decision: Option<&Value>) -> Limits {
-    let number = |key: &str, default: i64| {
-        decision
-            .and_then(|decision| decision["loop"][key].as_i64())
-            .unwrap_or(default)
-    };
-    Limits {
-        step_up_after: number("step_up_after", 2),
-        block_after: number("block_after", 4),
-        max_rounds: number("max_rounds", 8),
-    }
-}
-
-/// True when a blocked must stops every orchestrator of the request.
-fn stops_request(decision: Option<&Value>) -> bool {
-    decision.and_then(|decision| decision["loop"]["on_block"].as_str()) != Some("packet")
+/// The loop's limits, from the project's table; the built-in one when the
+/// project's cannot be read, so a broken table never lifts a limit.
+fn limits(place: &PacketPlace) -> Rounds {
+    let project = project_of_packet(&place.dir).unwrap_or_else(|| place.tree.clone());
+    Table::load(&project)
+        .or_else(|_| Table::built_in())
+        .map(|table| table.rounds)
+        .unwrap_or(Rounds {
+            step_up_after: 2,
+            block_after: 4,
+            max_rounds: 8,
+            on_block: OnBlock::Request,
+        })
 }
 
 /// The git tree of the work in `tree`, written through a temporary index so
@@ -102,21 +94,26 @@ pub(super) fn count(
             .mark_counted(check.record, round, tree.as_deref())?;
     }
     let records = place.latest_all()?;
-    let limits = limits(place.packet.decision.as_ref());
+    let limits = limits(place);
+    let (step_up_after, block_after, max_rounds) = (
+        i64::from(limits.step_up_after),
+        i64::from(limits.block_after),
+        i64::from(limits.max_rounds),
+    );
     let mut said = Vec::new();
     let mut worst: Option<(&str, i64)> = None;
     for (level, check) in place.validation.checks() {
         let streak = failed_in_a_row(&records, &check.id);
         match level {
-            Level::Must if streak >= limits.block_after => {
+            Level::Must if streak >= block_after => {
                 let reason = format!("failed {streak} rounds in a row");
                 said.push(block(place, &check.id, &reason, "super-code")?);
                 return Ok(said);
             }
-            Level::Must if streak >= limits.step_up_after && !place.packet.step_up_told => {
+            Level::Must if streak >= step_up_after && !place.packet.step_up_told => {
                 said.push(step_up(place, &check.id, streak)?);
             }
-            Level::Negotiable if streak == limits.block_after => {
+            Level::Negotiable if streak == block_after => {
                 let reason = format!("not met: failed {streak} rounds in a row");
                 place.record(&check.id, "fail", &reason, "cli", "work")?;
                 said.push(format!("{} {reason}. Recorded; carry on.", check.id));
@@ -135,7 +132,7 @@ pub(super) fn count(
         }
     }
     let must_rounds = must_failed_rounds(place, &records);
-    if must_rounds >= limits.max_rounds
+    if must_rounds >= max_rounds
         && let Some((id, _)) = worst
     {
         let reason = format!("{must_rounds} rounds with a failed must; {id} failed most");
@@ -168,19 +165,10 @@ fn step_up(place: &PacketPlace, id: &str, streak: i64) -> Result<String, Error> 
         PacketField::StepUpTold,
         &true,
     )?;
-    let higher = place.packet.decision.as_ref().and_then(|decision| {
-        decision["choice"]["roles"][0]["step_up"]
-            .as_str()
-            .map(str::to_owned)
-    });
-    Ok(match higher {
-        Some(purpose) => format!(
-            "Step up: {id} failed {streak} rounds in a row. Start the next attempt with purpose {purpose}."
-        ),
-        None => format!(
-            "Step up: {id} failed {streak} rounds in a row, and this role has no step-up purpose. Carry on."
-        ),
-    })
+    Ok(format!(
+        "Step up: {id} failed {streak} rounds in a row. Start the next attempt one tier higher, \
+         or at a higher effort, as the policy says."
+    ))
 }
 
 /// Blocks a must and stops what `loop.on_block` says: the whole request, or
@@ -221,7 +209,7 @@ pub(super) fn block(
     place
         .store
         .set_job(job, JobField::StopReason, &stop.to_string())?;
-    if stops_request(place.packet.decision.as_ref()) {
+    if limits(place).on_block == OnBlock::Request {
         place.store.set_job(job, JobField::Status, &"stopped")?;
         for other in place.store.packets(job)? {
             if other.id != place.packet.id

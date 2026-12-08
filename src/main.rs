@@ -118,4 +118,27 @@ mod tests {
         assert!(!line.contains('\n'));
         assert!(!line.contains('\r'));
     }
+
+    #[test]
+    fn the_policy_knows_every_command_and_the_built_in_policy_names_only_those() {
+        use clap::CommandFactory;
+        let mut known: Vec<String> = Cli::command()
+            .get_subcommands()
+            .map(|command| command.get_name().to_owned())
+            .collect();
+        known.sort();
+        let mut listed: Vec<String> = super_code::config::policy::COMMANDS
+            .iter()
+            .map(|command| (*command).to_owned())
+            .collect();
+        listed.sort();
+
+        assert_eq!(listed, known);
+        let built_in = super_code::config::policy::built_in();
+        assert_eq!(
+            super_code::config::policy::faults(built_in),
+            Vec::<String>::new()
+        );
+        assert!(built_in.split_whitespace().count() < 1_300);
+    }
 }

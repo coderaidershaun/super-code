@@ -81,7 +81,7 @@ const ONLY_ARCHITECTURE: [(&str, &str); 5] = [
         "",
     ),
     (
-        "  audit: { purpose: code-clean-audit, fix: freehand }\n",
+        "  audit: { purpose: code-clean-audit, fix: tier-strong }\n",
         "",
     ),
 ];

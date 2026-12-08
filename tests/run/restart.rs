@@ -40,13 +40,13 @@ fn with_no_approval_start_runs_after_ready_and_refuses_what_changed_since() {
     fake.write_config(
         "default",
         &models.replace(
-            "freehand: { vendor: claude, model: opus",
-            "freehand: { vendor: claude, model: sonnet",
+            "tier-strong: { vendor: claude, model: opus",
+            "tier-strong: { vendor: claude, model: sonnet",
         ),
     );
     let models_changed = fake.super_code(&["packets", "start", "1"]).assert().code(1);
     assert!(
-        stderr_of(models_changed.get_output()).contains("models of o1, o2 changed since"),
+        stderr_of(models_changed.get_output()).contains("the models or the policy changed since"),
         "{}",
         stderr_of(models_changed.get_output())
     );
@@ -55,7 +55,7 @@ fn with_no_approval_start_runs_after_ready_and_refuses_what_changed_since() {
     let started = fake.stdout_of(&["packets", "start", "1"]);
     fake.stdout_of(&["packets", "stop", "1"]);
 
-    assert!(screen.contains("freehand = claude/sonnet/high"), "{screen}");
+    assert!(screen.contains("strong claude/sonnet/high"), "{screen}");
     assert_eq!(started.lines().count(), 2, "{started}");
     assert!(
         started.starts_with("{\"packet\":\"o1\",\"run\":"),
@@ -146,7 +146,7 @@ fn a_label_that_starts_with_a_dash_and_a_worktree_path_with_a_space_start_as_any
     assert!(line.starts_with("{\"packet\":\"o1\",\"run\":"), "{line}");
     let prompt = fs::read_to_string(job.join("o1/prompt.md")).expect("prompt");
     assert!(
-        prompt.contains("/my trees/1/o1' --label \"<few words>\""),
-        "the path is quoted for the shell: {prompt}"
+        prompt.contains("/my trees/1/o1. All work"),
+        "the worktree is named: {prompt}"
     );
 }

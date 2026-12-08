@@ -1,10 +1,9 @@
-//! Tests the choice of pattern and the orchestrator's loop: system-1's answers
-//! become a pattern and models on the screen, super-code counts rounds on changed
-//! work only, steps up, blocks at the cap and stops the request.
+//! Tests the orchestrator's record of its pattern and its loop: super-code counts
+//! rounds on changed work only, steps up, blocks at the cap and stops the request.
 
 use std::fs;
 
-use crate::packets::{VALIDATION, answers, confirmed, written};
+use crate::packets::{VALIDATION, confirmed};
 use crate::support::{Fake, stderr_of};
 
 fn git(fake: &Fake, args: &[&str]) {
@@ -43,50 +42,48 @@ fn check(fake: &Fake, packet: &str, args: &[&str]) -> (bool, String) {
 }
 
 #[test]
-fn the_screen_shows_the_pattern_and_models_the_answers_lead_to() {
-    let fake = written(VALIDATION);
-    fake.set(
-        "stdout",
-        &answers(&["volume", "checkable", "hard_to_judge"]),
+fn only_the_orchestrator_records_its_pattern_and_watch_shows_it() {
+    let fake = in_git(VALIDATION);
+    fake.set("sleep", "900");
+    let started = fake.stdout_of(&["packets", "start", "1"]);
+    let first: serde_json::Value =
+        serde_json::from_str(started.lines().next().expect("a line")).expect("json");
+    let orchestrator = first["run"].to_string();
+    let pattern = |run: Option<&str>, args: &[&str]| {
+        let mut command = fake.super_code(&[&["check", "pattern"], args].concat());
+        command.env(
+            "SUPER_CODE_PACKET",
+            fake.project_file(".super-code/jobs/1/o1"),
+        );
+        if let Some(run) = run {
+            command.env("SUPER_CODE_RUN", run);
+        }
+        let output = command.output().expect("super-code runs");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned() + &stderr_of(&output);
+        (output.status.success(), text)
+    };
+
+    let (by_other, refused) = pattern(None, &["freehand", "--reason", "one part"]);
+    let (recorded, text) = pattern(
+        Some(&orchestrator),
+        &[
+            "fan-out",
+            "--add",
+            "critic",
+            "--reason",
+            "two parts, no shared files",
+        ],
     );
+    let watched = fake.stdout_of(&["watch", "--once"]);
+    fake.stdout_of(&["packets", "stop", "1"]);
 
-    let screen = fake.stdout_of(&["packets", "ready", "1"]);
-
-    assert!(screen.contains(
-        "   pattern: harnessed (volume, checkable, not hard)\n   worker: worker = claude/sonnet/medium; step-up freehand = claude/opus/high\n"
-    ), "{screen}");
-    let (args, stdin) = fake.call(1);
-    assert!(args.contains(&"--json-schema".to_owned()));
-    assert!(stdin.contains("- volume: Is the work many small jobs that are alike?"));
-    assert!(stdin.contains("<checks>\nversion: 1"));
-    let again = fake.stdout_of(&["packets", "ready", "1"]);
-    assert_eq!(fake.calls(), 2, "an unchanged packet is not asked again");
-    assert_eq!(again, screen);
-}
-
-#[test]
-fn a_hard_job_starts_on_the_step_up_and_says_so() {
-    let fake = written(VALIDATION);
-    fake.set("stdout", &answers(&["hard", "checkable"]));
-
-    let screen = fake.stdout_of(&["packets", "ready", "1"]);
-
-    assert!(screen.contains("   pattern: freehand (no reason to change)\n   worker: freehand-hard = claude/fable/high\n   stepped up from the start: hard\n"), "{screen}");
-}
-
-#[test]
-fn no_answer_from_system_1_halts() {
-    let fake = written(VALIDATION);
-    fake.set("stdout", "");
-    fake.set("exit", "1");
-
-    let assert = fake.super_code(&["packets", "ready", "1"]).assert().code(3);
-
-    let stderr = stderr_of(assert.get_output());
     assert!(
-        stderr.contains("\nsuper-code HALT: pattern-decision-failed: o1: no decision: "),
-        "{stderr}"
+        !by_other && refused.contains("only the orchestrator"),
+        "{refused}"
     );
+    assert!(recorded, "{text}");
+    assert_eq!(text, "pattern fan-out+critic recorded\n");
+    assert!(watched.contains("pattern=fan-out adds=critic"), "{watched}");
 }
 
 #[test]
@@ -111,7 +108,13 @@ fn rounds_count_only_changed_work_step_up_at_two_and_block_at_four() {
 
     assert!(said[0].contains("· round 1\n"), "{}", said[0]);
     assert!(said[1].contains("Not counted: the work has not changed since round 1.\n"));
-    assert!(said[2].contains("Step up: M1 failed 2 rounds in a row. Start the next attempt with purpose freehand-hard.\n"), "{}", said[2]);
+    assert!(
+        said[2].contains(
+            "Step up: M1 failed 2 rounds in a row. Start the next attempt one tier higher"
+        ),
+        "{}",
+        said[2]
+    );
     assert!(!said[3].contains("Step up"), "told once: {}", said[3]);
     assert!(
         said[4].contains("M1 is blocked. The request stops."),
@@ -130,8 +133,7 @@ fn rounds_count_only_changed_work_step_up_at_two_and_block_at_four() {
 
 #[test]
 fn a_blocked_must_stops_only_its_packet_when_the_table_says_packet() {
-    let fake = written(VALIDATION);
-    fake.stdout_of(&["packets", "ready", "1"]);
+    let fake = confirmed(VALIDATION);
     let path = fake.project_file(".super-code/config-orchestration.yaml");
     let table = fs::read_to_string(&path).expect("table");
     fs::write(
@@ -139,7 +141,6 @@ fn a_blocked_must_stops_only_its_packet_when_the_table_says_packet() {
         table.replace("on_block: request", "on_block: packet"),
     )
     .expect("edit");
-    fake.stdout_of(&["packets", "ready", "1"]);
 
     check(&fake, "o1", &["block", "M1", "--reason", "grep is gone"]);
 
@@ -207,8 +208,11 @@ fn start_runs_each_orchestrator_detached_with_its_packet_and_no_sub_agent_tool()
     );
     let prompt =
         fs::read_to_string(fake.project_file(".super-code/jobs/1/o1/prompt.md")).expect("prompt");
-    assert!(prompt.contains("- Worker: `super-code run --purpose freehand --cwd "));
-    assert!(prompt.contains("- Step-up: purpose `freehand-hard` (claude, fable, high)."));
+    assert!(prompt.contains("`super-code check pattern <pattern> --reason"));
+    assert!(
+        prompt.contains("\n# The policy\n\n# super-code policy\n"),
+        "{prompt}"
+    );
 }
 
 #[test]
@@ -243,14 +247,14 @@ fn only_an_orchestrator_has_its_vendors_sub_agent_tool_turned_off() {
     fake.write_config(
         "default",
         "code-orchestration: { vendor: claude, model: haiku, effort: low }\n\
-         freehand: { vendor: claude, model: haiku, effort: low }\n",
+         tier-small: { vendor: claude, model: haiku, effort: low }\n",
     );
 
     fake.super_code(&["run", "--purpose", "code-orchestration", "x"])
         .assert()
         .success();
     let orchestrator = fake.call(1).0;
-    fake.super_code(&["run", "--purpose", "freehand", "x"])
+    fake.super_code(&["run", "--tier", "small", "x"])
         .assert()
         .success();
     let worker = fake.call(2).0;

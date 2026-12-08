@@ -193,10 +193,6 @@ impl WatchData {
             .and_then(|packet| packet.decided.as_ref())
         {
             facts.push(("pattern", decided.reasons.clone()));
-            if let Some(by) = &decided.stepped_up_by {
-                facts.push(("stepped up", format!("from the start, by {by}")));
-            }
-            facts.push(("roles", decided.roles.clone()));
         }
         facts.extend([
             ("tokens", tokens_text(&own)),

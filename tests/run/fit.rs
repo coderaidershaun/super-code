@@ -122,32 +122,44 @@ fn run_with_improve_checks_rewrites_then_runs_the_rewritten_prompt() {
 }
 
 #[test]
-fn freehand_gets_nothing_appended_unless_the_caller_asks() {
+fn a_tier_runs_its_model_with_the_skills_given_and_refuses_too_many_or_unknown_ones() {
     let fake = fitting();
+    fake.install_super_skills();
     fake.write_config(
         "default",
-        "freehand: { vendor: claude, model: haiku, effort: low }\n",
+        "tier-small: { vendor: claude, model: haiku, effort: low, skills: [code-essentials] }\n",
     );
     fake.set("stdout", &claude_stream("done"));
 
-    let stream = fake.stdout_of(&["run", "--purpose", "freehand", "Add a test."]);
-
-    assert_eq!(fake.stdin(), "Add a test.");
-    assert!(
-        only(&events(&stream), "started")
-            .get("prompt_fit")
-            .is_none()
-    );
-    fake.stdout_of(&[
+    let stream = fake.stdout_of(&[
         "run",
-        "--purpose",
-        "freehand",
-        "--fit-prompt",
-        "append",
+        "--tier",
+        "small",
+        "--skills",
+        "code-tdd",
         "Add a test.",
     ]);
-    assert_eq!(
-        fake.stdin(),
-        "Add a test.\n\nStop when the tests pass. Report what you ran."
+    let too_many = fake
+        .super_code(&["run", "--tier", "small", "--skills", "a,b,c,d", "x"])
+        .assert()
+        .code(1);
+    let unknown = fake
+        .super_code(&["run", "--tier", "small", "--skills", "code-magic", "x"])
+        .assert()
+        .code(1);
+
+    let started = only(&events(&stream), "started").clone();
+    assert_eq!(started["purpose"], "tier-small");
+    assert_eq!(started["model"], "haiku");
+    assert_eq!(started["skills"], serde_json::json!(["code-tdd"]));
+    let refused = crate::support::stderr_of(too_many.get_output());
+    assert!(
+        refused.contains("--skills names 4 skills; at most 3"),
+        "{refused}"
+    );
+    let refused = crate::support::stderr_of(unknown.get_output());
+    assert!(
+        refused.contains("does not hold the skill `code-magic`"),
+        "{refused}"
     );
 }

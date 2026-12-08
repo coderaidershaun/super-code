@@ -124,7 +124,7 @@ fn the_store_is_a_git_ignored_folder_under_the_current_directory_by_default() {
     assert!(store.join("runs.db").is_file());
     assert_eq!(
         fs::read_to_string(store.join(".gitignore")).expect("gitignore"),
-        "*\n!.gitignore\n!config-*.yaml\n"
+        "*\n!.gitignore\n!config-*.yaml\n!policy.md\n"
     );
 }
 

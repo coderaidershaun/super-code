@@ -32,7 +32,6 @@ fn a_command_that_needs_the_default_writes_it_first_and_says_so() {
     assert_eq!(
         purposes,
         [
-            "purpose=challenger",
             "purpose=code-clean-architecture",
             "purpose=code-clean-audit",
             "purpose=code-clean-commenting",
@@ -46,12 +45,12 @@ fn a_command_that_needs_the_default_writes_it_first_and_says_so() {
             "purpose=code-validation-bdd",
             "purpose=code-validation-tests",
             "purpose=code-writing",
-            "purpose=critic",
-            "purpose=freehand",
-            "purpose=freehand-hard",
             "purpose=prompt-improve",
             "purpose=system-1",
-            "purpose=worker",
+            "purpose=tier-frontier",
+            "purpose=tier-small",
+            "purpose=tier-standard",
+            "purpose=tier-strong",
         ]
     );
     assert!(
@@ -64,7 +63,7 @@ fn a_command_that_needs_the_default_writes_it_first_and_says_so() {
     // The folder keeps its configs in Git and nothing else.
     assert_eq!(
         fs::read_to_string(fake.work().join(".super-code/.gitignore")).expect("gitignore"),
-        "*\n!.gitignore\n!config-*.yaml\n"
+        "*\n!.gitignore\n!config-*.yaml\n!policy.md\n"
     );
 }
 
@@ -156,20 +155,32 @@ clean: { small_below: 50, small: code-writing, lenses: [], lens_timeout_s: 60 }
 ";
 
 #[test]
-fn config_check_reports_the_orchestration_table_that_names_a_missing_purpose() {
+fn config_check_reports_a_table_that_names_a_missing_purpose_and_a_policy_naming_no_command() {
     let fake = Fake::without_vendor();
     fake.install_super_skills();
     fake.write_config(
         "default",
-        "freehand: { vendor: claude, model: opus, effort: high }\n",
+        "code-writing: { vendor: claude, model: opus, effort: high }\n",
     );
+    fake.write_config(
+        "orchestration",
+        &ONE_ROLE_TABLE.replace("small: code-writing", "small: code-nothing"),
+    );
+    fs::write(
+        fake.work().join(".super-code/policy.md"),
+        "Start agents with `super-code run`, and judge with `super-code judge`.\n",
+    )
+    .expect("a policy");
 
     let assert = fake.super_code(&["config", "check"]).assert().code(1);
 
     let errors = stderr_of(assert.get_output());
-    assert!(errors.contains("the orchestration table"), "{errors}");
     assert!(
-        errors.contains("invalid config-orchestration.yaml: challenger.challenger names `challenger`, which no config holds;"),
+        errors.contains("invalid config-orchestration.yaml: clean.small names `code-nothing`, which no config holds"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("invalid policy.md: it names `super-code judge`, which is no command"),
         "{errors}"
     );
 }
@@ -202,14 +213,19 @@ fn config_check_reports_each_file_and_fails_when_one_is_invalid() {
 
     assert_eq!(
         valid,
-        "ok config-orchestration.yaml\nok config-cheap.yaml purposes=1\nok config-default.yaml purposes=1\n"
+        "ok config-orchestration.yaml\nok policy.md\nok config-cheap.yaml purposes=1\nok config-default.yaml purposes=1\n"
     );
     let output = assert.get_output();
     assert_eq!(
         String::from_utf8(output.stdout.clone()).expect("utf8 stdout"),
-        "ok config-orchestration.yaml\nok config-default.yaml purposes=1\n"
+        "ok config-orchestration.yaml\nok policy.md\nok config-default.yaml purposes=1\n"
     );
     let errors = stderr_of(output);
+    // The table is one written before the policy chose the pattern.
+    assert!(
+        errors.contains("note: config-orchestration.yaml still has questions, step_up, roles, which policy.md now decides; they are ignored\n"),
+        "{errors}"
+    );
     assert!(
         errors.contains(
             "invalid config-cheap.yaml: super-skills does not hold the skill `code-magic`"

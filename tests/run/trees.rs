@@ -38,14 +38,6 @@ pub fn started_job(validation: &str, files: &[(&str, &str)]) -> (Fake, Vec<(i64,
     start_in(confirmed(validation), files)
 }
 
-/// As [`started`], with system-1 answering yes to `yes` for each packet.
-pub fn started_deciding(yes: &[&str]) -> (Fake, Vec<(i64, PathBuf)>) {
-    let fake = crate::packets::written(VALIDATION);
-    fake.set("stdout", &crate::packets::answers(yes));
-    fake.stdout_of(&["packets", "ready", "1"]);
-    start_in(fake, &[])
-}
-
 fn start_in(fake: Fake, files: &[(&str, &str)]) -> (Fake, Vec<(i64, PathBuf)>) {
     for (name, text) in files {
         fs::write(fake.project_file(name), text).expect("a file of the base");
@@ -164,8 +156,9 @@ fn merge_and_verify_keep_the_work_off_the_persons_branch_until_the_end() {
 
     assert!(merged.starts_with("merged job=1 tree=") && merged.ends_with("packets=o1,o2\n"));
     assert!(
-        report
-            .contains("o1 \"Hello file\": done_with_shortfalls. Pattern freehand; workers: none."),
+        report.contains(
+            "o1 \"Hello file\": done_with_shortfalls. Pattern not recorded; workers: none."
+        ),
         "{report}"
     );
     assert!(
@@ -284,7 +277,7 @@ fn a_second_writer_in_one_worktree_is_refused() {
     let tree_text = tree.to_str().expect("utf8");
     let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("super-code"));
     let mut first = command
-        .args(["run", "--purpose", "freehand", "--cwd", tree_text, "work"])
+        .args(["run", "--tier", "strong", "--cwd", tree_text, "work"])
         .current_dir(fake.project_file(""))
         .env(
             "PATH",
@@ -301,7 +294,7 @@ fn a_second_writer_in_one_worktree_is_refused() {
     let started = std::time::Instant::now();
     while !fake
         .stdout_of(&["watch", "--once"])
-        .contains("purpose=freehand")
+        .contains("purpose=tier-strong")
     {
         assert!(
             started.elapsed().as_secs() < 300,
@@ -314,7 +307,7 @@ fn a_second_writer_in_one_worktree_is_refused() {
         &fake,
         "o1",
         *run,
-        &["run", "--purpose", "freehand", "--cwd", tree_text, "more"],
+        &["run", "--tier", "strong", "--cwd", tree_text, "more"],
     )
     .assert()
     .code(1);
@@ -400,7 +393,7 @@ fn wait_and_merge_wait_for_a_run_that_outlives_check_done() {
     let (run, tree) = &packets[0];
     fake.set("sleep", "900");
     let mut late = std::process::Command::new(assert_cmd::cargo::cargo_bin("super-code"))
-        .args(["run", "--purpose", "freehand", "--cwd"])
+        .args(["run", "--tier", "strong", "--cwd"])
         .arg(tree)
         .arg("late work")
         .current_dir(fake.project_file(""))
@@ -422,7 +415,7 @@ fn wait_and_merge_wait_for_a_run_that_outlives_check_done() {
     let started = std::time::Instant::now();
     while !fake
         .stdout_of(&["watch", "--once"])
-        .contains("purpose=freehand")
+        .contains("purpose=tier-strong")
     {
         assert!(started.elapsed().as_secs() < 300, "the late run never ran");
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -474,22 +467,6 @@ fn cache_output_of_a_worker_is_left_out_of_the_merge_and_listed() {
         report.contains(
             "New files: out.txt, tool.py.\nNew files left out: __pycache__/out.cpython-314.pyc.\n"
         ),
-        "{report}"
-    );
-}
-
-#[test]
-fn a_recommended_critic_that_never_ran_is_named_in_the_report_not_enforced() {
-    let (fake, packets) = started_deciding(&["hard_to_judge"]);
-    finish(&fake, "o1", &packets[0], "hello\n");
-    finish(&fake, "o2", &packets[1], "hello\n");
-    fake.stdout_of(&["packets", "merge", "1"]);
-    set_apply(&fake, "none");
-
-    let report = fake.stdout_of(&["packets", "verify", "1"]);
-
-    assert!(
-        report.contains("o1 \"Hello file\": done_with_shortfalls. Pattern freehand+critic; workers: none; not run: critic (purpose critic)."),
         "{report}"
     );
 }

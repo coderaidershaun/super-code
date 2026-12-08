@@ -52,7 +52,7 @@ esac
         "{report}"
     );
     assert!(!report.contains("Flaw not fixed: F1"), "{report}");
-    assert!(report.contains("audit-fix (freehand, run "), "{report}");
+    assert!(report.contains("audit-fix (tier-strong, run "), "{report}");
     assert!(
         report.contains("Flaw not fixed: F2"),
         "only the finding left is named"

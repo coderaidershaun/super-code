@@ -1,44 +1,13 @@
-# Which pattern each orchestrator's job gets, from yes/no facts about the job.
-# `super-code packets ready` asks system-1 each question below about the job and its
-# checks, then applies the rules in order. Every vendor, model and effort still comes from
-# a purpose of the purpose configs, so `--config <name>` changes the models of every pattern.
-# Seeded from the "Task shape" questions of the agent-orchestration skill.
+# The limits every job runs within. super-code holds these by program; no agent can
+# change them. How an orchestrator picks its pattern, agents, models and skills is in
+# policy.md beside this file.
 
-questions:
-  decomposable: Can the work be divided into parts that each finish without the output of the other parts?
-  sequential: Does each step of the work need the result of the step before it?
-  checkable: Can a program, such as tests or a command, judge whether the result is right?
-  irreversible: Can a mistake do damage that reverting the code does not undo, such as lost data, money, or a message sent?
-  hard_to_judge: Could the author of the work miss its own error, as in design, security or subtle logic?
-  too_big: Is the work too large for one agent to hold in its context with room to spare?
-  volume: Is the work many small jobs that are alike?
-  hard: Does the work need the strongest judgement, such as architecture, a large migration or refactor, or subtle logic?
-
-# The first pattern whose `when` holds wins; no match is freehand. Every item of `when`
-# must hold; `not x` holds when x is false.
-patterns:
-  - { pattern: harnessed, when: [volume, checkable, not hard] }
-  - { pattern: fan-out, when: [decomposable, not sequential] }
-
-# Every addition whose `when` holds is applied.
-adds:
-  - { add: challenger, when: [hard_to_judge, irreversible] }
-  - { add: critic, when: [hard_to_judge, not checkable, not irreversible] }
-
-# When any of these holds, each role starts on its step-up purpose.
-step_up: { when_any: [hard, too_big, irreversible] }
-
-# The purposes of each pattern's and each addition's roles.
-roles:
-  freehand: { worker: { purpose: freehand, step_up: freehand-hard } }
-  harnessed: { worker: { purpose: worker, step_up: freehand } }
-  fan-out: { worker: { purpose: worker, step_up: freehand } }
-  critic: { critic: { purpose: critic } }
-  challenger: { challenger: { purpose: challenger } }
+# The most skills one agent may be given: each skill costs tokens in every turn.
+skills_max: 3
 
 # The rounds of an orchestrator's loop. A round is a `check run` or `check done` with a
 # failure, on a tree that changed since the last round.
-# step_up_after: failed rounds in a row of one must before super-code says to step up.
+# step_up_after: failed rounds in a row of one must before super-code says to step up a tier.
 # block_after: failed rounds in a row of one must before super-code blocks it.
 # max_rounds: rounds with any failed must before super-code blocks the most failed one.
 # on_block: request, a blocked must stops every orchestrator of the request; or packet,
@@ -88,7 +57,7 @@ clean:
     - { lens: architecture, purpose: code-clean-architecture }
     - { lens: tests, purpose: code-clean-tests }
     - { lens: commenting, purpose: code-clean-commenting }
-  audit: { purpose: code-clean-audit, fix: freehand }
+  audit: { purpose: code-clean-audit, fix: tier-strong }
   lens_timeout_s: 1800
   tests:
     coverage:
