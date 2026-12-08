@@ -208,6 +208,9 @@ pub fn add_worktree(repo: &Path, path: &Path, branch: &str, commit: &str) -> Res
 /// # Errors
 /// [`GitError`].
 pub fn commit_all(dir: &Path, message: &str, never: &[String]) -> Result<NewFiles, GitError> {
+    // From the top of the worktree: git lists new files only below the
+    // folder it runs in, and `dir` may be a project inside the repository.
+    let dir = &top(dir)?;
     git(dir, &["add", "-u"])?;
     let files = stage_new(dir, never, &|_| true)?;
     if git(dir, &["diff", "--cached", "--quiet"]).is_ok() {

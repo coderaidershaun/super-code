@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::super::merge::project_in;
 use super::Cleanup;
 use super::record::{Done, Record, read_record, remove_old};
 use super::runs::{Turn, run_agent};
@@ -81,7 +82,8 @@ fn gate_failures(cleanup: &Cleanup<'_>, change: &LensChange) -> Result<Vec<Strin
         // A file that is gone already is what this wants.
         let _ = fs::remove_file(cleanup.tree.join(path));
     }
-    let mut failures = cleanup.gate.failures(cleanup.store, &cleanup.tree)?;
+    let project = project_in(&cleanup.tree, cleanup.place, &cleanup.top);
+    let mut failures = cleanup.gate.failures(cleanup.store, &project)?;
     if !failures.is_empty() && !change.refused.is_empty() {
         failures.push(format!(
             "super-code keeps no new file of this lens outside what it may add. These were \

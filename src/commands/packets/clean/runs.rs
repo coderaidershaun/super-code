@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use super::super::merge::project_in;
 use super::super::start::{recorded_run, this_binary};
 use super::Cleanup;
 use crate::error::Error;
@@ -48,6 +49,9 @@ pub(super) fn run_agent(
     let log = File::create(file("jsonl")).map_err(io(&file("jsonl")))?;
     let errors = File::create(file("stderr")).map_err(io(&file("stderr")))?;
     let (binary, path) = this_binary()?;
+    // The project's folder holds its configs, and is where the orchestrators
+    // worked: it is the worktree unless the project is inside a larger repository.
+    let project = project_in(&cleanup.tree, cleanup.place, &cleanup.top);
     let mut command = Command::new(&binary);
     command.arg("run");
     match turn {
@@ -57,7 +61,7 @@ pub(super) fn run_agent(
                 .args(["--purpose", purpose, "--config", cleanup.config])
                 .args(["--label", &label])
                 .arg("--cwd")
-                .arg(&cleanup.tree);
+                .arg(&project);
         }
         Turn::Resume(run) => {
             command.args(["--resume", &run.to_string()]);
@@ -68,7 +72,7 @@ pub(super) fn run_agent(
         .args(["--timeout", &cleanup.settings.lens_timeout_s.to_string()])
         .arg("--prompt-file")
         .arg(&prompt_path)
-        .current_dir(&cleanup.tree)
+        .current_dir(&project)
         .env("SUPER_CODE_JOB", &cleanup.place.job)
         .env("SUPER_CODE_STORE", store_folder)
         .env("SUPER_CODE_BASE", &cleanup.base)

@@ -12,6 +12,7 @@ mod discover;
 mod entry;
 mod fit;
 mod halt;
+mod nested;
 mod orchestration;
 mod packets;
 mod process;

@@ -30,6 +30,16 @@ pub(super) fn started(place: &JobPlace, store: &Store) -> Result<(JobRecord, Pat
     Ok((job, top))
 }
 
+/// The project's folder in the merged worktree: where the checks run, as
+/// they ran in each orchestrator's worktree. It is the worktree itself
+/// unless the project is a folder inside a larger repository.
+pub(super) fn project_in(merged: &Path, place: &JobPlace, top: &Path) -> PathBuf {
+    match place.project.strip_prefix(top) {
+        Ok(inside) => merged.join(inside),
+        Err(_) => merged.to_path_buf(),
+    }
+}
+
 pub(super) fn worktree_failed(store: &Store, error: &GitError) -> Error {
     halt::raise(store, "worktree-failed", &error.to_string())
 }
