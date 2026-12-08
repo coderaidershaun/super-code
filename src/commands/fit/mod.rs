@@ -72,6 +72,8 @@ pub(in crate::commands) struct Calls<'a> {
     pub(in crate::commands) cwd: &'a Path,
     pub(in crate::commands) store: &'a Store,
     pub(in crate::commands) config: &'a str,
+    /// The job the fitting is for, so that its runs show under the job.
+    pub(in crate::commands) job: Option<&'a str>,
 }
 
 /// The notes file and the notes for `receiver`.
@@ -159,6 +161,7 @@ fn try_improve(calls: &Calls<'_>, receiver: &Receiver, prompt: &str) -> Result<F
             schema: &text::check_schema(&notes),
             retries: 2,
             timeout_seconds: None,
+            job: calls.job,
         },
     )?;
     let reasons: Vec<&str> = checked.answer["reasons"]
@@ -222,6 +225,7 @@ fn try_improve(calls: &Calls<'_>, receiver: &Receiver, prompt: &str) -> Result<F
             schema: &text::improve_schema(),
             retries: 2,
             timeout_seconds: None,
+            job: calls.job,
         },
     )?;
     let runs = format!("runs {} and {}", checked.run, improved.run);

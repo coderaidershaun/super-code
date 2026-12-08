@@ -41,6 +41,9 @@ pub struct RunRecord {
     pub tokens_cache_read: Option<i64>,
     pub tokens_cache_write: Option<i64>,
     pub tokens_reasoning: Option<i64>,
+    /// `turns` while the counts are summed from each model call as the run
+    /// goes, `end` once they are the vendor's own total; `None` with no count.
+    pub tokens_from: Option<String>,
     pub cost_usd: Option<f64>,
     pub cwd: String,
     pub command: Vec<String>,
@@ -49,6 +52,8 @@ pub struct RunRecord {
     pub parent: Option<i64>,
     pub job: Option<String>,
     pub packet: Option<String>,
+    /// The skill files a tool call of the agent named, as `<skill>/<file>`.
+    pub skills_read: Vec<String>,
 }
 
 /// One line exactly as a vendor wrote it.
@@ -60,14 +65,23 @@ pub struct RawLine {
     pub line: String,
 }
 
-const RUN_COLUMNS: &str = "*, COALESCE(duration_ms, CAST((julianday('now') - \
-     julianday(started_at)) * 86400000 AS INTEGER)) AS elapsed_ms";
+/// A run's length when it is over, its age while it runs.
+macro_rules! elapsed_ms {
+    () => {
+        "COALESCE(duration_ms, CAST((julianday('now') - julianday(started_at)) * 86400000 \
+         AS INTEGER)) AS elapsed_ms"
+    };
+}
+const RUN_COLUMNS: &str = concat!("*, ", elapsed_ms!());
+/// How many characters of a final message a brief run keeps.
+const BRIEF_MESSAGE: usize = 400;
 
 fn run_of(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
-    // These three columns are written by `start_run` as JSON.
+    // These columns are written as JSON.
     let command: String = row.get("command")?;
     let skills: String = row.get("skills")?;
     let overridden: Option<String> = row.get("overridden")?;
+    let skills_read: Option<String> = row.get("skills_read")?;
     Ok(RunRecord {
         run: row.get("id")?,
         purpose: row.get("purpose")?,
@@ -95,6 +109,7 @@ fn run_of(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
         tokens_cache_read: row.get("tokens_cache_read")?,
         tokens_cache_write: row.get("tokens_cache_write")?,
         tokens_reasoning: row.get("tokens_reasoning")?,
+        tokens_from: row.get("tokens_from")?,
         cost_usd: row.get("cost_usd")?,
         cwd: row.get("cwd")?,
         command: serde_json::from_str(&command).unwrap_or_default(),
@@ -103,6 +118,9 @@ fn run_of(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
         parent: row.get("parent")?,
         job: row.get("job")?,
         packet: row.get("packet")?,
+        skills_read: skills_read
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -161,6 +179,30 @@ impl Store {
         );
         let runs = self.connection.prepare(&query).and_then(|mut statement| {
             let rows = statement.query_map(params![vendor, status, limit], run_of)?;
+            rows.collect::<rusqlite::Result<Vec<RunRecord>>>()
+        });
+        runs.map_err(|source| self.failure(source))
+    }
+
+    /// The newest runs first, at most `limit`, each without its prompt and
+    /// with only the start of its final message: what a view that reads the
+    /// store every few seconds needs, and no more.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn newest_runs_in_brief(&self, limit: u32) -> Result<Vec<RunRecord>, Error> {
+        let query = format!(
+            "SELECT id, purpose, label, status, vendor, model, effort, config, config_file, \
+             overridden, skills, skills_version, inexact, model_reported, session_id, \
+             resumed_from, exit_code, started_at, ended_at, duration_ms, tokens_input, \
+             tokens_output, tokens_cache_read, tokens_cache_write, tokens_reasoning, \
+             tokens_from, cost_usd, cwd, command, '' AS prompt, \
+             substr(final_message, 1, {BRIEF_MESSAGE}) AS final_message, parent, job, packet, \
+             skills_read, {} FROM run ORDER BY id DESC LIMIT ?1",
+            elapsed_ms!()
+        );
+        let runs = self.connection.prepare(&query).and_then(|mut statement| {
+            let rows = statement.query_map(params![limit], run_of)?;
             rows.collect::<rusqlite::Result<Vec<RunRecord>>>()
         });
         runs.map_err(|source| self.failure(source))

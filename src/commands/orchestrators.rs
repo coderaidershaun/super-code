@@ -86,6 +86,7 @@ pub fn run(cwd: &Path, options: &OrchestratorsOptions) -> Result<(), Error> {
     let brief = read_prompt(options.brief.as_deref(), options.brief_file.as_deref())?;
     let store = options.store.open(cwd)?;
     let text = format!("{INSTRUCTION}\n\n<brief>\n{}\n</brief>", brief.trim());
+    let job = job_folder(options.brief_file.as_deref()).and_then(|folder| job_of_dir(&folder));
     let decided = decide(
         cwd,
         &store,
@@ -97,6 +98,7 @@ pub fn run(cwd: &Path, options: &OrchestratorsOptions) -> Result<(), Error> {
             schema: &schema(),
             retries: 2,
             timeout_seconds: None,
+            job: job.as_deref(),
         },
     )?;
     let lines: String = decided.answer["orchestrators"]
@@ -110,13 +112,18 @@ pub fn run(cwd: &Path, options: &OrchestratorsOptions) -> Result<(), Error> {
     print_to_stdout(&lines)
 }
 
-/// A brief in a job folder gets the list beside it, so that `packets new`
-/// reads the very list the person was shown.
-fn save_in_job_folder(brief_file: Option<&Path>, lines: &str) -> Result<(), Error> {
+/// The job folder that holds the brief file, when it is in one.
+fn job_folder(brief_file: Option<&Path>) -> Option<PathBuf> {
     let folder = brief_file
         .and_then(|file| fs::canonicalize(file).ok())
         .and_then(|file| file.parent().map(Path::to_path_buf));
-    let Some(folder) = folder.filter(|folder| job_of_dir(folder).is_some()) else {
+    folder.filter(|folder| job_of_dir(folder).is_some())
+}
+
+/// A brief in a job folder gets the list beside it, so that `packets new`
+/// reads the very list the person was shown.
+fn save_in_job_folder(brief_file: Option<&Path>, lines: &str) -> Result<(), Error> {
+    let Some(folder) = job_folder(brief_file) else {
         return Ok(());
     };
     let path = folder.join(ORCHESTRATORS_FILE);

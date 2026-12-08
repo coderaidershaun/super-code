@@ -94,6 +94,7 @@ pub fn run(cwd: &Path, options: PromptOptions) -> Result<(), Error> {
         cwd,
         store: &store,
         config,
+        job: None,
     };
     let fitted = fit::improve(&calls, &receiver, prompt.trim_end());
     let mut stderr = std::io::stderr();
