@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 use crate::support::database::server;
-use crate::support::{Fake, stderr_of, test_git};
+use crate::support::{Fake, stderr_of, test_git, wait_until};
 
 /// A password the test server never asks for, so that a test can see it is
 /// never shown.
@@ -139,7 +139,9 @@ fn a_run_that_loses_its_database_stops_its_agent_and_the_loss_is_recorded_when_i
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("start super-code");
-    wait_until(|| stdout_in(&fake, &url, &["watch", "--once"]).contains("status=running"));
+    wait_until("the run is recorded as running", || {
+        stdout_in(&fake, &url, &["watch", "--once"]).contains("status=running")
+    });
 
     // The database refuses every connection, and the run's is cut.
     let mut admin = server.client("postgres");
@@ -188,15 +190,4 @@ fn stdout_in(fake: &Fake, url: &str, args: &[&str]) -> String {
         .assert()
         .success();
     String::from_utf8_lossy(&assert.get_output().stdout).into_owned()
-}
-
-fn wait_until(done: impl Fn() -> bool) {
-    let started = Instant::now();
-    while !done() {
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "never happened"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
