@@ -94,15 +94,17 @@ By tier: [S1, S6, S8]
 
 ## Skills
 
-A skill = rules from the super-skills library. Each costs tokens in every turn.
+A skill = rules from the super-skills library. Each costs tokens in every turn. Layer (`super-skills list`): atom, molecule or organism. Molecules and organisms are heavier.
+
+- [ ] No sub-agent receives more than 3 atom-level skills. Give a molecule or organism with at most one other skill. [S10]
+- [ ] IF a concern lists skills, THEN give them to the agents that do its work, split across agents as needed. Do not search. Leave one out only with a reason in the outcome.
+- [ ] ELSE give a skill only IF the work needs rules the agent would not otherwise follow. [S10]
+- [ ] Rules for code go to the agent that writes that code. [S10]
+- [ ] Do not paste skill text into a brief. Name the skill.
 
 1. Search: `super-skills list` gives each skill in one line. For a narrower match: `echo '{"requests":[{"id":"job","activity":"review","needs":["dead code","comments"]}]}' | super-skills call search`. Activity = one of build, fix, refactor, design, review, audit, test, document.
 2. Check one: `echo '{"skills":["<name>"]}' | super-skills call describe`.
 3. Give: `super-code run --tier <tier> --skills <name>,<name> ...`.
-
-- [ ] Give a skill only IF the job needs its rules. Fewer is better. [S10]
-- [ ] Rules for code go to the agent that writes that code. [S10]
-- [ ] Do not paste skill text into a brief. Name the skill.
 
 ## Judge
 

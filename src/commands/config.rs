@@ -131,11 +131,34 @@ fn list(configs: &Configs) -> Result<(), Error> {
     print_to_stdout(&lines)
 }
 
+/// Refuses a skill a concern lists that the library does not hold: the library
+/// is renamed and restructured apart from the table.
+fn concern_skills(table: &Table) -> Result<(), skills::SkillsError> {
+    let mut named: Vec<String> = table
+        .clean()
+        .concerns
+        .into_iter()
+        .flat_map(|concern| concern.skills)
+        .collect();
+    named.sort();
+    named.dedup();
+    skills::check_names(&named)
+}
+
 /// Checks each file by itself, so one wrong file does not hide the next.
 fn check(cwd: &Path, configs: &Configs) -> Result<(), Error> {
     let mut invalid = 0;
     let table = file_name(orchestration::NAME);
-    match orchestration_of(cwd) {
+    let read = orchestration_of(cwd).map(|(table_read, mut faults)| {
+        if faults.is_empty()
+            && let Err(error) = concern_skills(&table_read)
+        {
+            let text = format!("{:#}", anyhow::Error::new(error)).replace(['\r', '\n'], " ");
+            faults.push(format!("clean.concerns: {text}"));
+        }
+        (table_read, faults)
+    });
+    match read {
         Ok((table_read, faults)) if faults.is_empty() => {
             print_line_to_stdout(&format!("ok {table}"))?;
             let ignored = table_read.ignored_keys();

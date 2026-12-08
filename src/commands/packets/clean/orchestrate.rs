@@ -20,7 +20,11 @@ fn prompt(cleanup: &Cleanup<'_>) -> String {
         .iter()
         .map(|concern| {
             let description = concern.description.split_whitespace().collect::<Vec<_>>();
-            format!("- `{}`: {}\n", concern.title, description.join(" "))
+            let skills = match concern.skills.is_empty() {
+                true => " Skills: none listed.".to_owned(),
+                false => format!(" Skills: {}.", concern.skills.join(", ")),
+            };
+            format!("- `{}`: {}{skills}\n", concern.title, description.join(" "))
         })
         .collect();
     let files = cleanup.change.files.join(", ");
