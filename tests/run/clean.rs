@@ -131,7 +131,11 @@ fn each_lens_resolves_or_labels_inside_its_limits_and_the_branch_is_pushed() {
     has(
         "discarded: after one retry, still: o1 M1 (`grep -q hello out.txt`): exit 1 (expected 0); then labelled in ",
     );
-    has("Pushed: super-code/1/merged to origin as super-code/1, at ");
+    let base = git(&fake, &["rev-parse", "refs/super-code/1/base"])[..7].to_owned();
+    has(&format!(
+        "Pushed: super-code/1/merged to origin as super-code/1-{}, at ",
+        base.trim()
+    ));
 
     let log = git(&fake, &["log", "--format=%s", "super-code/1/merged"]);
     assert!(log.starts_with("super-code clean-up of job 1: audit-fix\nsuper-code clean-up of job 1: commenting\nsuper-code clean-up of job 1: ergonomics\nsuper-code clean-up of job 1: prune\nWrite out.txt.\n"), "{log}");
@@ -150,7 +154,7 @@ fn each_lens_resolves_or_labels_inside_its_limits_and_the_branch_is_pushed() {
     let kept = git(&fake, &["show", "super-code/1/merged:kept.txt"]);
     assert_eq!(kept, "kept\n", "a change outside the job is not kept");
     let pushed = crate::support::test_git()
-        .args(["rev-parse", "super-code/1"])
+        .args(["rev-parse", &format!("super-code/1-{}", base.trim())])
         .current_dir(&remote)
         .output()
         .expect("git");
