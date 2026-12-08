@@ -79,6 +79,7 @@ fn record_lines(run: &RunRecord) -> String {
         optional_field("tokens_cache_write", run.tokens_cache_write.as_ref()),
         optional_field("tokens_reasoning", run.tokens_reasoning.as_ref()),
         optional_field("cost_usd", run.cost_usd.as_ref()),
+        optional_field("tokens_from", run.tokens_from.as_ref()),
     ];
     let ending = [
         optional_field("exit_code", run.exit_code.as_ref()),
@@ -104,6 +105,7 @@ fn record_lines(run: &RunRecord) -> String {
         optional_field("overridden", overridden.as_ref()),
         field("skills", &list_or_dash(&run.skills)),
         optional_field("skills_version", run.skills_version.as_ref()),
+        field("skills_read", &list_or_dash(&run.skills_read)),
     ];
     let lines = [
         summary_line(run),

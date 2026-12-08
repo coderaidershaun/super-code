@@ -41,6 +41,9 @@ pub struct RunRecord {
     pub tokens_cache_read: Option<i64>,
     pub tokens_cache_write: Option<i64>,
     pub tokens_reasoning: Option<i64>,
+    /// `turns` while the counts are summed from each model call as the run
+    /// goes, `end` once they are the vendor's own total; `None` with no count.
+    pub tokens_from: Option<String>,
     pub cost_usd: Option<f64>,
     pub cwd: String,
     pub command: Vec<String>,
@@ -49,6 +52,8 @@ pub struct RunRecord {
     pub parent: Option<i64>,
     pub job: Option<String>,
     pub packet: Option<String>,
+    /// The skill files a tool call of the agent named, as `<skill>/<file>`.
+    pub skills_read: Vec<String>,
 }
 
 /// One line exactly as a vendor wrote it.
@@ -64,10 +69,11 @@ const RUN_COLUMNS: &str = "*, COALESCE(duration_ms, CAST((julianday('now') - \
      julianday(started_at)) * 86400000 AS INTEGER)) AS elapsed_ms";
 
 fn run_of(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
-    // These three columns are written by `start_run` as JSON.
+    // These columns are written as JSON.
     let command: String = row.get("command")?;
     let skills: String = row.get("skills")?;
     let overridden: Option<String> = row.get("overridden")?;
+    let skills_read: Option<String> = row.get("skills_read")?;
     Ok(RunRecord {
         run: row.get("id")?,
         purpose: row.get("purpose")?,
@@ -95,6 +101,7 @@ fn run_of(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
         tokens_cache_read: row.get("tokens_cache_read")?,
         tokens_cache_write: row.get("tokens_cache_write")?,
         tokens_reasoning: row.get("tokens_reasoning")?,
+        tokens_from: row.get("tokens_from")?,
         cost_usd: row.get("cost_usd")?,
         cwd: row.get("cwd")?,
         command: serde_json::from_str(&command).unwrap_or_default(),
@@ -103,6 +110,9 @@ fn run_of(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
         parent: row.get("parent")?,
         job: row.get("job")?,
         packet: row.get("packet")?,
+        skills_read: skills_read
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default(),
     })
 }
 

@@ -11,9 +11,10 @@ use serde_json::Value;
 
 use super::child::{Next, VendorProcess};
 use super::recorder::Recorder;
+use super::skill_reads::SkillReads;
 use crate::error::Error;
 use crate::store::OpenHalt;
-use crate::vendors::event::{Event, Normaliser, Outcome, Status, Stream};
+use crate::vendors::event::{Event, Normaliser, Outcome, Status, Stream, Usage};
 
 pub(super) struct Launch<'a> {
     pub(super) binary: &'static str,
@@ -26,6 +27,9 @@ pub(super) struct Launch<'a> {
     pub(super) timeout_seconds: Option<u64>,
     /// The folder of the packet the run works for, whose stop ends it.
     pub(super) packet: Option<&'a str>,
+    /// The skills the run was handed and the folder that holds them, so the
+    /// files its tool calls name are noted.
+    pub(super) skills: Option<(String, Vec<String>)>,
 }
 
 /// Why `super-code` itself ended the vendor.
@@ -50,6 +54,9 @@ struct Progress {
     last_text: Option<String>,
     last_error: Option<String>,
     stderr_tail: Vec<String>,
+    /// The tally of tokens last written to the run's row.
+    turns_written: Option<Usage>,
+    skill_reads: Option<SkillReads>,
 }
 
 const STDERR_TAIL_LINES: usize = 5;
@@ -77,6 +84,11 @@ pub(super) fn run_to_end(
         last_text: None,
         last_error: None,
         stderr_tail: Vec::new(),
+        turns_written: None,
+        skill_reads: launch
+            .skills
+            .as_ref()
+            .map(|(dir, skills)| SkillReads::new(dir, skills)),
     };
     let spawned = VendorProcess::spawn(
         launch.binary,
@@ -230,11 +242,41 @@ fn read_line(
         match &event {
             Event::Text { text } => progress.last_text = Some(text.clone()),
             Event::Error { message } => progress.last_error = Some(message.clone()),
+            Event::ToolCall { input, .. } => note_skill_read(progress, recorder, input)?,
             _ => {}
         }
         recorder.emit(&event)?;
     }
+    note_turns(progress, recorder)?;
     announce_session(progress, recorder)
+}
+
+/// Writes the tally of tokens to the run's row when it has grown, so a view
+/// shows what the run spends while it goes.
+fn note_turns(progress: &mut Progress, recorder: &Recorder<'_>) -> Result<(), Error> {
+    let Some(turns) = &progress.outcome.turns else {
+        return Ok(());
+    };
+    if progress.turns_written.as_ref() == Some(turns) {
+        return Ok(());
+    }
+    recorder.store.note_turns(recorder.run, turns)?;
+    progress.turns_written = Some(turns.clone());
+    Ok(())
+}
+
+fn note_skill_read(
+    progress: &mut Progress,
+    recorder: &Recorder<'_>,
+    input: &Value,
+) -> Result<(), Error> {
+    let Some(reads) = &mut progress.skill_reads else {
+        return Ok(());
+    };
+    if !reads.note(input) {
+        return Ok(());
+    }
+    recorder.store.note_skills_read(recorder.run, reads.read())
 }
 
 /// Stores and prints the session id the first time the vendor tells it, so a
