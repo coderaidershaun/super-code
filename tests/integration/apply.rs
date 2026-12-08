@@ -65,6 +65,10 @@ fn the_result_lands_on_the_persons_branch_and_the_message_names_first_what_is_no
         (1, String::new()),
         "nothing of the job is left in git"
     );
+    assert!(
+        !fake.path("work-super-code").exists(),
+        "the folder of the job's worktrees is gone with them"
+    );
     let again = fake.stdout_of(&["clean", "1"]);
     assert!(
         again.contains(
