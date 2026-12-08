@@ -3,6 +3,7 @@
 
 mod clean;
 mod halt;
+mod live;
 mod packets;
 mod read;
 
@@ -26,16 +27,23 @@ const SCHEMA: &str = include_str!("schema.sql");
 
 const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 /// The oldest store that can still be brought up to date.
 const OLDEST_UPGRADABLE: i64 = 2;
 /// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
 /// add: the new columns of old tables. New tables come from `schema.sql` itself.
-const UPGRADES: &[(i64, &str)] = &[(
-    3,
-    "ALTER TABLE run ADD COLUMN parent INTEGER; ALTER TABLE run ADD COLUMN job TEXT; \
-     ALTER TABLE run ADD COLUMN packet TEXT;",
-)];
+const UPGRADES: &[(i64, &str)] = &[
+    (
+        3,
+        "ALTER TABLE run ADD COLUMN parent INTEGER; ALTER TABLE run ADD COLUMN job TEXT; \
+         ALTER TABLE run ADD COLUMN packet TEXT;",
+    ),
+    (
+        6,
+        "ALTER TABLE run ADD COLUMN tokens_from TEXT; \
+         ALTER TABLE run ADD COLUMN skills_read TEXT;",
+    ),
+];
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 /// What is known about a run when it starts.
@@ -294,13 +302,23 @@ impl Store {
     ) -> Result<(), Error> {
         let usage = &outcome.usage;
         let duration_ms = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
+        // The vendor's own total, when it gave one, replaces the counts summed
+        // while the run went; when it gave none, those counts stay as they are.
+        let has_total = usage.has_any();
+        let counted = |column: &str, slot: usize| {
+            format!("{column} = CASE WHEN ?14 THEN ?{slot} ELSE {column} END")
+        };
         let finished = self.connection.execute(
             &format!(
                 "UPDATE run SET ended_at = {NOW}, status = ?2, exit_code = ?3, \
                  duration_ms = ?4, session_id = ?5, model_reported = ?6, final_message = ?7, \
-                 cost_usd = ?8, tokens_input = ?9, tokens_output = ?10, \
-                 tokens_cache_read = ?11, tokens_cache_write = ?12, tokens_reasoning = ?13 \
-                 WHERE id = ?1"
+                 cost_usd = ?8, {}, {}, {}, {}, {}, \
+                 tokens_from = CASE WHEN ?14 THEN 'end' ELSE tokens_from END WHERE id = ?1",
+                counted("tokens_input", 9),
+                counted("tokens_output", 10),
+                counted("tokens_cache_read", 11),
+                counted("tokens_cache_write", 12),
+                counted("tokens_reasoning", 13),
             ),
             params![
                 run,
@@ -316,6 +334,7 @@ impl Store {
                 stored_count(usage.cache_read_tokens),
                 stored_count(usage.cache_write_tokens),
                 stored_count(usage.reasoning_tokens),
+                has_total,
             ],
         );
         finished.map(|_| ()).map_err(|source| self.failure(source))
@@ -337,7 +356,8 @@ mod tests {
         old.execute_batch(
             "DROP TABLE halt; DROP TABLE validated_commit; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; \
              ALTER TABLE run DROP COLUMN parent; ALTER TABLE run DROP COLUMN job; \
-             ALTER TABLE run DROP COLUMN packet; PRAGMA user_version = 2; \
+             ALTER TABLE run DROP COLUMN packet; ALTER TABLE run DROP COLUMN tokens_from; \
+             ALTER TABLE run DROP COLUMN skills_read; PRAGMA user_version = 2; \
              INSERT INTO run (purpose, config, config_file, skills, vendor, model, effort, \
              prompt, cwd, command, recorder_pid, started_at, status) VALUES ('p', 'default', \
              'f', '[]', 'claude', 'haiku', 'low', 'x', '/', '[]', 1, 'now', 'completed')",

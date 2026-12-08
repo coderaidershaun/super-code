@@ -47,6 +47,12 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[error("cannot draw on the terminal or read its keys")]
+    Terminal {
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("run store failed at {}", path.display())]
     Store {
         path: PathBuf,

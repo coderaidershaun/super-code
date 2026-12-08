@@ -157,6 +157,8 @@ struct AgyStream {
     /// response in pieces, and one whole message is reported when it is done.
     responses: HashMap<u64, String>,
     started_tools: HashSet<u64>,
+    /// The steps whose usage is in the tally, so a step reported twice counts once.
+    counted_steps: HashSet<u64>,
 }
 
 impl Normaliser for AgyStream {
@@ -172,7 +174,10 @@ impl Normaliser for AgyStream {
             }
             Some("step_update") => line
                 .get("step_update")
-                .map(|step| self.step(step))
+                .map(|step| {
+                    self.count(step, outcome);
+                    self.step(step)
+                })
                 .unwrap_or_default(),
             Some("result") => line
                 .get("result")
@@ -184,6 +189,19 @@ impl Normaliser for AgyStream {
 }
 
 impl AgyStream {
+    /// Agy reports the usage of each model call on the step that made it,
+    /// once the step is done; the run's tally is their sum.
+    fn count(&mut self, step: &Value, outcome: &mut Outcome) {
+        let (Some(index), Some(usage)) = (count_at(step, "step_index"), step.get("usage")) else {
+            return;
+        };
+        if !self.counted_steps.insert(index) {
+            return;
+        }
+        let tally = outcome.turns.take().unwrap_or_default();
+        outcome.turns = Some(tally.plus(&usage_of(usage)));
+    }
+
     fn step(&mut self, step: &Value) -> Vec<Event> {
         let Some(index) = count_at(step, "step_index") else {
             return Vec::new();
@@ -244,6 +262,17 @@ impl AgyStream {
     }
 }
 
+/// One usage object of agy, on a step or on the result, in the common meaning.
+fn usage_of(usage: &Value) -> Usage {
+    Usage {
+        input_tokens: count_at(usage, "input_tokens"),
+        output_tokens: count_at(usage, "output_tokens"),
+        cache_read_tokens: count_at(usage, "cache_read_tokens"),
+        cache_write_tokens: None,
+        reasoning_tokens: count_at(usage, "thinking_tokens"),
+    }
+}
+
 fn result_events(result: &Value, outcome: &mut Outcome) -> Vec<Event> {
     if let Some(session_id) = string_at(result, "conversation_id").filter(|id| !id.is_empty()) {
         outcome.session_id = Some(session_id);
@@ -252,13 +281,7 @@ fn result_events(result: &Value, outcome: &mut Outcome) -> Vec<Event> {
         .map(|response| response.trim_end_matches('\n').to_owned())
         .filter(|response| !response.is_empty());
     if let Some(usage) = result.get("usage") {
-        outcome.usage = Usage {
-            input_tokens: count_at(usage, "input_tokens"),
-            output_tokens: count_at(usage, "output_tokens"),
-            cache_read_tokens: count_at(usage, "cache_read_tokens"),
-            cache_write_tokens: None,
-            reasoning_tokens: count_at(usage, "thinking_tokens"),
-        };
+        outcome.usage = usage_of(usage);
     }
     if result.get("status").and_then(Value::as_str) == Some("SUCCESS") {
         return Vec::new();

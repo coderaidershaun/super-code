@@ -11,7 +11,7 @@ use serde_json::{Deserializer, Value};
 
 use super::config::configs_of;
 use super::run::prompt::read_prompt;
-use super::run::{Execution, Finished, Plan, execute};
+use super::run::{Execution, Finished, JOB_VARIABLE, Plan, execute};
 use super::stdout::print_line_to_stdout;
 use super::store_options::StoreOptions;
 use crate::config::DEFAULT_NAME;
@@ -95,6 +95,7 @@ pub fn run(cwd: &Path, options: DecisionOptions) -> Result<(), Error> {
             schema: &schema,
             retries: options.retries,
             timeout_seconds: options.timeout,
+            job: None,
         },
     )?;
     print_line_to_stdout(&decided.answer.to_string())
@@ -110,6 +111,9 @@ pub(in crate::commands) struct Ask<'a> {
     pub(in crate::commands) schema: &'a Value,
     pub(in crate::commands) retries: u32,
     pub(in crate::commands) timeout_seconds: Option<u64>,
+    /// The job the decision is for, so that its runs show under the job;
+    /// `None` takes the job of the caller's environment, if any.
+    pub(in crate::commands) job: Option<&'a str>,
 }
 
 /// A fitting answer and the run that gave it.
@@ -153,6 +157,11 @@ pub(in crate::commands) fn decide(
     };
 
     let mut prompt = format!("{}{rule}", ask.text);
+    let job = ask.job.map(str::to_owned).or_else(|| {
+        std::env::var(JOB_VARIABLE)
+            .ok()
+            .filter(|job| !job.is_empty())
+    });
     let mut previous: Option<Finished> = None;
     for attempt in 0..=ask.retries {
         let label = match (attempt, ask.label) {
@@ -173,7 +182,7 @@ pub(in crate::commands) fn decide(
             skills_version: None,
             cwd: scratch.work.clone(),
             session: previous.as_ref().and_then(|run| run.session_id.clone()),
-            job: None,
+            job: job.clone(),
             packet: None,
         };
         let finished = execute(Execution {

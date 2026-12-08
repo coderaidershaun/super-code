@@ -7,6 +7,7 @@ mod plan;
 pub(in crate::commands) mod prompt;
 mod pump;
 mod recorder;
+mod skill_reads;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ use crate::store::{NewRun, Store};
 use crate::vendors::event::{Event, Status};
 use crate::vendors::probe::find_on_path;
 use crate::vendors::{AnswerSchema, Effort, PROMPT_SLOT, PromptVia, Request, VendorName};
-pub(in crate::commands) use plan::Plan;
+pub(in crate::commands) use plan::{JOB_VARIABLE, Plan};
 pub(in crate::commands) use pump::Finished;
 use recorder::Recorder;
 
@@ -203,6 +204,7 @@ fn fit_prompt(
                 cwd,
                 store,
                 config: &plan.config,
+                job: plan.job.as_deref(),
             };
             let fitted = fit::improve(&calls, &receiver, prompt);
             // The record holds the same; stderr tells the caller now.
@@ -285,6 +287,9 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         Some(ingested) => ingested.preface() + &prompt,
         None => prompt,
     };
+    let skill_files = ingested
+        .as_ref()
+        .map(|ingested| (ingested.dir.display().to_string(), ingested.skills.clone()));
     let skills_version = ingested
         .map(|ingested| ingested.version)
         .or(plan.skills_version.clone());
@@ -356,6 +361,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         env_set: environment(store, run, &plan),
         timeout_seconds: execution.timeout_seconds,
         packet: plan.packet.as_deref(),
+        skills: skill_files,
     };
     let finished = pump::run_to_end(&launch, plan.vendor.normaliser(), &recorder)?;
     match finished.halted {

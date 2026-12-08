@@ -107,6 +107,7 @@ pub(super) fn decide_packets(
                 schema: &schema(&table),
                 retries: 2,
                 timeout_seconds: None,
+                job: Some(&packet.job),
             },
         );
         let decided = match asked {

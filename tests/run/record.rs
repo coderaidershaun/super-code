@@ -50,7 +50,7 @@ fn show_prints_the_record_with_summary_and_final_message_first() {
     );
     assert_eq!(
         lines[4],
-        "config=default config_file=config-default.yaml overridden=- skills=- skills_version=-"
+        "config=default config_file=config-default.yaml overridden=- skills=- skills_version=- skills_read=-"
     );
     assert_eq!(lines[5], "inexact=-");
     assert_eq!(lines[6], format!("cwd={}", fake.work().display()));

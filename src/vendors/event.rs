@@ -127,13 +127,51 @@ pub struct Usage {
     pub reasoning_tokens: Option<u64>,
 }
 
+impl Usage {
+    /// True when the vendor gave at least one count.
+    #[must_use]
+    pub fn has_any(&self) -> bool {
+        [
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+            self.reasoning_tokens,
+        ]
+        .iter()
+        .any(Option::is_some)
+    }
+
+    /// Each count of `self` plus the same count of `other`; a count neither
+    /// gave stays unknown.
+    #[must_use]
+    pub fn plus(&self, other: &Usage) -> Usage {
+        let add = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+        };
+        Usage {
+            input_tokens: add(self.input_tokens, other.input_tokens),
+            output_tokens: add(self.output_tokens, other.output_tokens),
+            cache_read_tokens: add(self.cache_read_tokens, other.cache_read_tokens),
+            cache_write_tokens: add(self.cache_write_tokens, other.cache_write_tokens),
+            reasoning_tokens: add(self.reasoning_tokens, other.reasoning_tokens),
+        }
+    }
+}
+
 /// What a run's stream has told so far about how the run ends.
 #[derive(Debug, Default)]
 pub struct Outcome {
     pub session_id: Option<String>,
     pub model: Option<String>,
     pub final_message: Option<String>,
+    /// The vendor's own total for the run, from its report at the end.
     pub usage: Usage,
+    /// The counts summed from the vendor's report of each model call so far,
+    /// for a vendor that reports them as the run goes; `None` for one that
+    /// does not. A view shows them while the run goes, marked as a tally.
+    pub turns: Option<Usage>,
     pub cost_usd: Option<f64>,
     /// The vendor reported a failure in its stream, whatever its exit code.
     pub failed: bool,

@@ -283,6 +283,12 @@ fn watch_lists_each_run_in_progress_with_purpose_and_label_first() {
     );
 }
 
+/// A Claude stream whose agent reads one of the two skill files it was given.
+const SKILL_READING_STREAM: &str = r#"{"type":"system","subtype":"init","session_id":"00000000-0000-4000-8000-000000000201","model":"claude-opus-5-5"}
+{"type":"assistant","message":{"id":"msg_fixture_01","content":[{"type":"tool_use","id":"toolu_fixture_01","name":"Read","input":{"file_path":"/skills-store/abc123def456/code-tdd/SKILL.md"}}]},"session_id":"00000000-0000-4000-8000-000000000201"}
+{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"00000000-0000-4000-8000-000000000201"}
+"#;
+
 #[test]
 fn skills_are_fetched_through_super_skills_and_named_by_path_before_the_prompt() {
     let fake = project();
@@ -291,6 +297,7 @@ fn skills_are_fetched_through_super_skills_and_named_by_path_before_the_prompt()
         "default",
         "code-writing: { vendor: claude, model: opus, effort: high, skills: [code-essentials, code-tdd] }\n",
     );
+    fake.set("stdout", SKILL_READING_STREAM);
 
     let stream = fake.stdout_of(&["run", "--purpose", "code-writing", "the task itself"]);
 
@@ -308,9 +315,11 @@ fn skills_are_fetched_through_super_skills_and_named_by_path_before_the_prompt()
     assert_eq!(started["skills_version"], "sha256:abc123def4567890");
     let record = fake.stdout_of(&["show"]);
     assert!(
-        record
-            .contains(" skills=code-essentials,code-tdd skills_version=sha256:abc123def4567890\n"),
-        "{record}"
+        record.contains(
+            " skills=code-essentials,code-tdd skills_version=sha256:abc123def4567890 \
+             skills_read=code-tdd/SKILL.md\n"
+        ),
+        "{record} names the one skill file the agent read"
     );
     // One `head` to check the names, then every file of each skill by itself.
     let root = fake.work().display().to_string();
