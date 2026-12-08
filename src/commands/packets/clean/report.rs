@@ -12,11 +12,18 @@ pub(in crate::commands::packets) fn minutes(ms: i64) -> String {
     format!("{}m{:02}s", seconds / 60, seconds % 60)
 }
 
-fn cost(runs: &[RunRecord]) -> f64 {
+/// What `runs` cost, as `$0.14`; `at least $0.14` when some run gave no cost,
+/// as a vendor that reports none or a run that was killed does not; and
+/// `cost not reported` when none gave one.
+pub(in crate::commands::packets) fn spend(runs: &[RunRecord]) -> String {
+    let costs: Vec<f64> = runs.iter().filter_map(|run| run.cost_usd).collect();
     // A sum of no values is -0.0, which would print as $-0.00.
-    runs.iter()
-        .filter_map(|run| run.cost_usd)
-        .fold(0.0, |sum, cost| sum + cost)
+    let known = costs.iter().fold(0.0, |sum, cost| sum + cost);
+    match costs.len() {
+        0 if !runs.is_empty() => "cost not reported".to_owned(),
+        all if all == runs.len() => format!("${known:.2}"),
+        _ => format!("at least ${known:.2}"),
+    }
 }
 
 /// The runs of a step as `run 12 claude/haiku/low` or `runs 12, 13 claude/haiku/low`.
@@ -88,11 +95,11 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
                     runs.extend(below(store, *run)?);
                 }
                 let line = format!(
-                    "orchestrator ({}, {}, {}, ${:.2}): {}; it started {} agent run(s)",
+                    "orchestrator ({}, {}, {}, {}): {}; it started {} agent run(s)",
                     super::CLEAN_ORCHESTRATION,
                     runs_text(&runs[..runs.len().min(1)]),
                     minutes(wall),
-                    cost(&runs),
+                    spend(&runs),
                     step.detail,
                     runs.len().saturating_sub(1),
                 );
@@ -124,9 +131,9 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
     }
     text.push_str(&ends);
     text.push_str(&format!(
-        "Clean-up: {} and ${:.2} over {} run(s).\n",
+        "Clean-up: {} and {} over {} run(s).\n",
         minutes(wall),
-        cost(&all_runs),
+        spend(&all_runs),
         all_runs.len()
     ));
     Ok(text)

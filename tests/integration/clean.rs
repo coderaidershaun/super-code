@@ -61,6 +61,7 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     let report = fake.stdout_of(&["packets", "verify", "1"]);
 
     let has = |text: &str| assert!(report.contains(text), "no `{text}` in:\n{report}");
+    has(" and cost not reported over 2 run(s).\n");
     assert!(report.starts_with("NOT DONE: 7 thing(s)"), "{report}");
     has("  - Concern not done: tests. Reason: no outcome recorded\n");
     has("  - Concern not done: smells. Reason: the flagged code must stay\n");

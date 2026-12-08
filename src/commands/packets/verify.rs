@@ -50,11 +50,7 @@ fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
         })
         .collect();
     let time = super::clean::minutes(runs.iter().map(|run| run.elapsed_ms).max().unwrap_or(0));
-    // A sum of no values is -0.0, which would print as $-0.00.
-    let cost = runs
-        .iter()
-        .filter_map(|run| run.cost_usd)
-        .fold(0.0, |sum, cost| sum + cost);
+    let cost = super::clean::spend(runs);
     let decision = packet.decision.as_ref();
     let pattern = decision
         .and_then(super::super::orchestration::pattern_tag)
@@ -64,7 +60,7 @@ fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
     } else {
         workers.join(", ")
     };
-    format!("Pattern {pattern}; workers: {workers}. {time}, ${cost:.2}.")
+    format!("Pattern {pattern}; workers: {workers}. {time}, {cost}.")
 }
 
 /// Each orchestrator run's use of its vendor's own sub-agent tool, and the
