@@ -99,7 +99,7 @@ fn record_lines(run: &RunRecord) -> String {
             });
             pairs.collect::<Vec<String>>().join(",")
         });
-    let chosen_by = [
+    let mut chosen_by = vec![
         field("config", &run.config),
         field("config_file", &run.config_file),
         optional_field("overridden", overridden.as_ref()),
@@ -107,6 +107,10 @@ fn record_lines(run: &RunRecord) -> String {
         optional_field("skills_version", run.skills_version.as_ref()),
         field("skills_read", &list_or_dash(&run.skills_read)),
     ];
+    // Only a decision has a step; the other runs' records stay as they were.
+    if let Some(step) = &run.step {
+        chosen_by.push(field("step", step));
+    }
     let lines = [
         summary_line(run),
         optional_field("final_message", run.final_message.as_ref()),

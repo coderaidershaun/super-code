@@ -25,6 +25,8 @@ use crate::store::{JobField, PacketField, PacketRecord, Store};
 
 /// The prompt each orchestrator is started with, kept in its packet.
 pub(super) const PROMPT_FILE: &str = "prompt.md";
+/// The branch checked out when the job started, kept in the job folder.
+pub(super) const START_BRANCH_FILE: &str = "start-branch.txt";
 /// What the detached run prints, kept in its packet.
 const LOG_FILE: &str = "run.jsonl";
 const ERROR_FILE: &str = "run.stderr";
@@ -186,6 +188,12 @@ pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         None => {
             let message = format!("super-code: the base of job {}", place.job);
             let base = git::snapshot(&top, &message).map_err(worktree_failed)?;
+            // The branch the result is committed onto at the end; none when
+            // the person had no branch checked out.
+            let branch =
+                git::git(&place.project, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
+            let path = place.dir.join(START_BRANCH_FILE);
+            fs::write(&path, format!("{branch}\n")).map_err(|source| Error::Io { path, source })?;
             let base_ref = format!("refs/super-code/{}/base", place.job);
             git::git(&top, &["update-ref", &base_ref, &base]).map_err(worktree_failed)?;
             store.set_job(&place.job, JobField::Base, &base)?;

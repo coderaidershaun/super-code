@@ -4,6 +4,7 @@
 //! also pruned, readable and well commented so that no agent decides whether the
 //! clean-up runs or whether its work is kept.
 
+mod apply;
 mod audit;
 mod gate;
 mod lens;
@@ -12,6 +13,7 @@ mod record;
 mod report;
 mod runs;
 mod testing;
+mod undone;
 
 use std::fs;
 use std::path::PathBuf;
@@ -21,7 +23,7 @@ use super::super::stdout::print_to_stdout;
 use super::super::store_options::StoreOptions;
 use super::merge::{started, worktree_failed};
 use super::{JobPlace, job_error, packets_of};
-use crate::config::orchestration::Clean;
+use crate::config::orchestration::{Apply, Clean};
 use crate::error::Error;
 use crate::halt;
 use crate::packets::git::{self, GitError};
@@ -45,8 +47,16 @@ lens's work is committed on super-code/<N>/merged; when one fails, the lens is r
 once with the failure, then its work is discarded. A clean-up never undoes the validated
 commit.
 
+Every finding of the audit goes to one fix run, which fixes each or leaves it with a
+reason, and is gated like a lens.
+
 At the end the branch is pushed to the remote as super-code/<N>, never by force. With no
-remote, or when the push is refused, the report says so and the branch stays local.")]
+remote, or when the push is refused, the report says so and the branch stays local. Then
+its commits are brought onto the branch the person had checked out when the job started
+(apply: in config-orchestration.yaml): replayed in a scratch worktree, a conflict resolved
+by one gated agent, then fast-forwarded where git can do it without touching an
+uncommitted change. When that cannot be done, nothing of the person's is changed, and
+running this command again tries once more. The message starts with everything not done.")]
 pub struct CleanOptions {
     /// The job number, the name of its folder under .super-code/jobs/
     job: String,
@@ -86,6 +96,7 @@ enum Step {
     Audit { purpose: String },
     Fix { purpose: String },
     Push,
+    Apply,
 }
 
 /// # Errors
@@ -97,8 +108,8 @@ pub fn run(cwd: &std::path::Path, options: &CleanOptions) -> Result<(), Error> {
         .config
         .as_deref()
         .unwrap_or(crate::config::DEFAULT_NAME);
-    let text = clean(&place, &store, config)?;
-    print_to_stdout(&text)
+    let cleaned = clean(&place, &store, config)?;
+    print_to_stdout(&(cleaned.undone + &cleaned.report))
 }
 
 /// The steps for a change of `lines` changed lines, by the table's clean-up.
@@ -132,6 +143,7 @@ fn steps(settings: &Clean, lines: u64) -> Vec<(String, Step)> {
         }
     }
     steps.push(("push".to_owned(), Step::Push));
+    steps.push(("apply".to_owned(), Step::Apply));
     steps
 }
 
@@ -141,7 +153,7 @@ fn steps(settings: &Clean, lines: u64) -> Vec<(String, Step)> {
 /// [`Error::Job`] before the validated commit; the halts `worktree-failed`,
 /// `clean-run-failed`, `check-cannot-run` and `config-orchestration-invalid`;
 /// and the errors of the store.
-pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<String, Error> {
+pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cleaned, Error> {
     halt::refuse_if_open(store)?;
     let (job, top) = started(place, store)?;
     let Some(validated) = store.validated_commit(&place.job)? else {
@@ -197,7 +209,9 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Str
     let steps = steps(&cleanup.settings, cleanup.change.lines);
     for (position, (name, step)) in steps.iter().enumerate() {
         let earlier = recorded.iter().find(|done| &done.step == name);
-        if earlier.is_some_and(|done| done.status != "not_pushed") {
+        if earlier
+            .is_some_and(|done| !["not_pushed", "not_applied"].contains(&done.status.as_str()))
+        {
             continue;
         }
         let (purpose, done) = match step {
@@ -233,21 +247,15 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Str
             }
             Step::Audit { purpose } => (Some(purpose), audit::audit(&cleanup, purpose)?),
             Step::Fix { purpose } => {
-                let blocking: Vec<String> = audit::findings(&cleanup)
-                    .map(|(kept, _)| kept)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|(blocking, _)| *blocking)
-                    .map(|(_, finding)| finding)
-                    .collect();
-                if blocking.is_empty() {
+                let findings = audit::listed(&cleanup);
+                if findings.is_empty() {
                     continue;
                 }
                 let record = lens::record_path(&cleanup, name);
                 let lens = Lens {
                     step: name,
                     purpose,
-                    prompt: prompts::fix(&cleanup, &blocking, &record),
+                    prompt: prompts::fix(&cleanup, &findings, &record),
                     moves: false,
                     architecture: false,
                     tests: false,
@@ -255,6 +263,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Str
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
             Step::Push => (None, push(&cleanup)?),
+            Step::Apply => (None, apply_step(&cleanup, table.apply)?),
         };
         store.set_clean_step(&NewCleanStep {
             job: &place.job,
@@ -268,7 +277,32 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Str
         })?;
     }
     store.set_job(&place.job, JobField::Status, &"finished")?;
-    report::report(&cleanup)
+    Ok(Cleaned {
+        undone: undone::section(&cleanup)?,
+        report: report::report(&cleanup)?,
+    })
+}
+
+/// What a clean-up prints: the things not done, which come first in the
+/// final message, and the report of each step.
+pub(super) struct Cleaned {
+    pub(super) undone: String,
+    pub(super) report: String,
+}
+
+/// The apply step, or the note that the table keeps the result on the job's branch.
+fn apply_step(cleanup: &Cleanup<'_>, switch: Apply) -> Result<Done, Error> {
+    match switch {
+        Apply::Commit => apply::apply(cleanup),
+        Apply::Branch => {
+            let job = &cleanup.place.job;
+            let detail = format!(
+                "Not applied: config-orchestration.yaml says `apply: none`, so the result stays \
+                 on the branch super-code/{job}/merged."
+            );
+            Ok(Done::new("left_on_branch", &[], detail))
+        }
+    }
 }
 
 /// Pushes the job's branch to the remote, never by force. No remote and a

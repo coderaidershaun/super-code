@@ -52,6 +52,14 @@ loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }
 #   "Build it" and the lead runs `super-code packets confirm`.
 confirm: none
 
+# What happens to the result when the clean-up ends.
+# commit: super-code brings the job's commits onto the branch you had checked out when the
+#   job started, leaving your uncommitted work uncommitted; when it cannot, the job's branch
+#   stands and the final message says why and how to apply it. A table written before this
+#   key existed behaves as commit.
+# none: the result stays on the job's branch, super-code/<N>/merged.
+apply: commit
+
 # The clean-up of a job, which super-code runs after the validated commit. Each lens is one
 # freehand agent of its purpose, run in this order on the job's branch. A lens may change
 # only the files the job changed, and its work is kept only when every must still passes.

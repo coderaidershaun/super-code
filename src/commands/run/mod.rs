@@ -120,7 +120,7 @@ pub struct RunOptions {
 /// The most characters a label may have: it must fit one line of `super-code watch`.
 pub const LABEL_LIMIT: usize = 40;
 
-fn short_label(text: &str) -> Result<String, String> {
+pub(in crate::commands) fn short_label(text: &str) -> Result<String, String> {
     let length = text.chars().count();
     if length > LABEL_LIMIT {
         return Err(format!(
@@ -205,6 +205,8 @@ fn fit_prompt(
                 store,
                 config: &plan.config,
                 job: plan.job.as_deref(),
+                step: super::decision::step::FIT_PROMPT,
+                subject: "the prompt",
             };
             let fitted = fit::improve(&calls, &receiver, prompt);
             // The record holds the same; stderr tells the caller now.
@@ -318,6 +320,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         parent: halt::calling_run(),
         job: plan.job.as_deref(),
         packet: plan.packet.as_deref(),
+        step: plan.step.as_deref(),
     })?;
     let recorder = Recorder {
         store,

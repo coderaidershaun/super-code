@@ -58,7 +58,11 @@ CREATE TABLE IF NOT EXISTS run (
     final_message  TEXT,
     -- The skill files, as a JSON array of `<skill>/<file>`, that a tool call
     -- of the agent named: the skills it was given and opened. NULL = none.
-    skills_read    TEXT
+    skills_read    TEXT,
+    -- The step of the workflow a decision of super-code's own belongs to,
+    -- such as 'fit-request' or 'choose-pattern'; 'ask' for an agent's own
+    -- `super-code decision`. NULL = not a decision, or an older run.
+    step           TEXT
 );
 
 -- The normalised stream of a run: each row is one printed JSON line.

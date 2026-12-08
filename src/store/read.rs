@@ -54,6 +54,8 @@ pub struct RunRecord {
     pub packet: Option<String>,
     /// The skill files a tool call of the agent named, as `<skill>/<file>`.
     pub skills_read: Vec<String>,
+    /// The step of the workflow a decision belongs to.
+    pub step: Option<String>,
 }
 
 /// One line exactly as a vendor wrote it.
@@ -118,6 +120,7 @@ fn run_of(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
         parent: row.get("parent")?,
         job: row.get("job")?,
         packet: row.get("packet")?,
+        step: row.get("step")?,
         skills_read: skills_read
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default(),
@@ -198,7 +201,7 @@ impl Store {
              tokens_output, tokens_cache_read, tokens_cache_write, tokens_reasoning, \
              tokens_from, cost_usd, cwd, command, '' AS prompt, \
              substr(final_message, 1, {BRIEF_MESSAGE}) AS final_message, parent, job, packet, \
-             skills_read, {} FROM run ORDER BY id DESC LIMIT ?1",
+             skills_read, step, {} FROM run ORDER BY id DESC LIMIT ?1",
             elapsed_ms!()
         );
         let runs = self.connection.prepare(&query).and_then(|mut statement| {

@@ -38,6 +38,20 @@ pub(super) fn run_agent(
     turn: Turn<'_>,
     prompt: &str,
 ) -> Result<Ran, Error> {
+    run_agent_in(cleanup, &cleanup.tree, name, turn, prompt)
+}
+
+/// As [`run_agent`], in the worktree `tree` instead of the job's merged one.
+///
+/// # Errors
+/// As [`run_agent`].
+pub(super) fn run_agent_in(
+    cleanup: &Cleanup<'_>,
+    tree: &Path,
+    name: &str,
+    turn: Turn<'_>,
+    prompt: &str,
+) -> Result<Ran, Error> {
     halt::refuse_if_open(cleanup.store)?;
     let file = |extension: &str| cleanup.folder.join(format!("{name}.{extension}"));
     let io = |path: &Path| {
@@ -51,7 +65,7 @@ pub(super) fn run_agent(
     let (binary, path) = this_binary()?;
     // The project's folder holds its configs, and is where the orchestrators
     // worked: it is the worktree unless the project is inside a larger repository.
-    let project = project_in(&cleanup.tree, cleanup.place, &cleanup.top);
+    let project = project_in(tree, cleanup.place, &cleanup.top);
     let mut command = Command::new(&binary);
     command.arg("run");
     match turn {

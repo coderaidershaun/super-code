@@ -94,13 +94,17 @@ pub(super) fn decide_packets(
             refresh_agents(store, &configs, config, packet, decision)?;
             continue;
         }
-        let label = format!("pattern of {} {}", packet.job, packet.id);
+        let label = super::decision::cut_label(
+            &format!("which pattern for {} {}?", packet.id, packet.label),
+            super::run::LABEL_LIMIT,
+        );
         let asked = decide(
             &place.project,
             store,
             &Ask {
                 purpose: PURPOSE,
                 label: Some(&label),
+                step: Some(super::decision::step::CHOOSE_PATTERN),
                 config,
                 text: &request(&table, &job, &validation),
                 schema: &schema(&table),

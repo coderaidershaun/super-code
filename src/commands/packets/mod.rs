@@ -32,8 +32,10 @@ chooses `Build it`. Either way start refuses files, decisions or models changed 
 start prints one JSON line per packet, with its packet, run and tree. A must that
 cannot be met stops the whole request (loop.on_block in config-orchestration.yaml); wait
 then prints why, for the lead to tell the person. Then merge, then verify, which commits
-the validated work, runs the clean-up (`super-code clean`) and pushes the job's branch.
-apply copies the result into the person's working tree, only at their word. remove
+the validated work, runs the clean-up (`super-code clean`), pushes the job's branch, and
+commits the result onto the branch the person started on (apply: in the table). Its
+message lists first everything not done; the lead shows it and asks nothing. apply copies
+the result into the working tree uncommitted, for a job kept on its branch. remove
 removes the job's worktrees and local branches.
 
 Each orchestrator works in its own worktree, beside the repository in <repo>-super-code/<N>/
@@ -105,7 +107,7 @@ enum Action {
         #[arg(long, value_name = "NAME")]
         config: Option<String>,
     },
-    /// Copy the job's result into the person's working tree, uncommitted; only after the person says yes
+    /// Copy the job's result into the person's working tree, uncommitted, when it was not committed onto their branch
     Apply { job: String },
     /// Remove the job's worktrees, local branches and base
     Remove { job: String },

@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use super::switches::{Apply, Confirm};
 use super::{ConfigError, FOLDER, ensure_folder, file_name};
 
 /// The name of the table among the configs; no purpose config may take it.
 pub const NAME: &str = "orchestration";
 /// The pattern when no rule matches.
 pub const FREEHAND: &str = "freehand";
-const DEFAULT_TEXT: &str = include_str!("orchestration.yaml");
+pub(super) const DEFAULT_TEXT: &str = include_str!("orchestration.yaml");
 
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
@@ -36,20 +37,10 @@ pub struct Table {
     /// Who approves the build; a table written before it existed asks no one.
     #[serde(default)]
     pub confirm: Confirm,
-}
-
-/// Who approves a job's build after `packets ready` shows its screen.
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Confirm {
-    /// No one: the screen is shown as the build starts. The owner finds
-    /// approving what they have just described annoying, and stopping the
-    /// build is one command away.
-    #[default]
-    #[serde(rename = "none")]
-    Nobody,
-    /// The person picks "Build it" and the lead runs `packets confirm`.
-    #[serde(rename = "person")]
-    Person,
+    /// Whether the result is committed onto the person's branch; a table
+    /// written before it existed commits it.
+    #[serde(default)]
+    pub apply: Apply,
 }
 
 /// Which new files are never committed.
@@ -448,16 +439,6 @@ mod tests {
         let clean = table.clean().expect("clean");
         let lenses: Vec<&str> = clean.lenses.iter().map(|lens| lens.lens.as_str()).collect();
         assert_eq!(lenses, LENSES);
-    }
-
-    #[test]
-    fn a_table_without_confirm_asks_no_one_and_person_asks_the_person() {
-        let text = DEFAULT_TEXT.replace("confirm: none", "");
-        let table: Table = serde_yaml_ng::from_str(&text).expect("old table");
-        assert_eq!(table.confirm, Confirm::Nobody);
-        let text = DEFAULT_TEXT.replace("confirm: none", "confirm: person");
-        let table: Table = serde_yaml_ng::from_str(&text).expect("table");
-        assert_eq!(table.confirm, Confirm::Person);
     }
 
     #[test]

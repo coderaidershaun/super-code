@@ -27,7 +27,7 @@ const SCHEMA: &str = include_str!("schema.sql");
 
 const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 /// The oldest store that can still be brought up to date.
 const OLDEST_UPGRADABLE: i64 = 2;
 /// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
@@ -43,6 +43,7 @@ const UPGRADES: &[(i64, &str)] = &[
         "ALTER TABLE run ADD COLUMN tokens_from TEXT; \
          ALTER TABLE run ADD COLUMN skills_read TEXT;",
     ),
+    (8, "ALTER TABLE run ADD COLUMN step TEXT;"),
 ];
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
@@ -66,6 +67,8 @@ pub struct NewRun<'a> {
     pub resumed_from: Option<i64>,
     /// The run whose agent started this one.
     pub parent: Option<i64>,
+    /// The step of the workflow a decision belongs to.
+    pub step: Option<&'a str>,
     /// The job and packet the run works for.
     pub job: Option<&'a str>,
     pub packet: Option<&'a str>,
@@ -213,9 +216,9 @@ impl Store {
             &format!(
                 "INSERT INTO run (purpose, label, config, config_file, overridden, skills, \
                  skills_version, vendor, model, effort, inexact, prompt, cwd, command, \
-                 resumed_from, recorder_pid, parent, job, packet, started_at, status) \
+                 resumed_from, recorder_pid, parent, job, packet, step, started_at, status) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-                 ?16, ?17, ?18, ?19, {NOW}, 'running')"
+                 ?16, ?17, ?18, ?19, ?20, {NOW}, 'running')"
             ),
             params![
                 run.purpose,
@@ -237,6 +240,7 @@ impl Store {
                 run.parent,
                 run.job,
                 run.packet,
+                run.step,
             ],
         );
         inserted
@@ -357,7 +361,7 @@ mod tests {
             "DROP TABLE halt; DROP TABLE validated_commit; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; \
              ALTER TABLE run DROP COLUMN parent; ALTER TABLE run DROP COLUMN job; \
              ALTER TABLE run DROP COLUMN packet; ALTER TABLE run DROP COLUMN tokens_from; \
-             ALTER TABLE run DROP COLUMN skills_read; PRAGMA user_version = 2; \
+             ALTER TABLE run DROP COLUMN skills_read; ALTER TABLE run DROP COLUMN step; PRAGMA user_version = 2; \
              INSERT INTO run (purpose, config, config_file, skills, vendor, model, effort, \
              prompt, cwd, command, recorder_pid, started_at, status) VALUES ('p', 'default', \
              'f', '[]', 'claude', 'haiku', 'low', 'x', '/', '[]', 1, 'now', 'completed')",

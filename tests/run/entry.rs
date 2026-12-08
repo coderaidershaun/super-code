@@ -49,11 +49,20 @@ fn install_writes_one_file_for_claude_and_one_that_codex_and_agy_share() {
         assert!(text.contains("super-code orchestrators --brief-file <job folder>/brief.md"));
         assert!(text.contains("give them a choice they answer with one keystroke"));
         assert!(text.contains("Claude Code: AskUserQuestion; Codex: request_user_input"));
-        assert!(text.contains("Do not ask the person to approve the brief or the build"));
+        assert!(
+            text.contains("Do not ask the person to approve the brief, the build, or the result")
+        );
         assert!(text.contains(
             "When the screen ends with \"To start:\", run `super-code packets start <N>`"
         ));
         assert!(!text.contains("has confirmed it"));
+        assert!(text.contains(
+            "Ask nothing after it: super-code commits the result onto their branch itself"
+        ));
+        assert!(text.contains(
+            "The one time you come back to the person with a choice is a stopped request"
+        ));
+        assert!(!text.contains("whether to apply"));
     }
     assert_eq!(
         fake.stdout_of(&["install", "--vendor", "agy"]),
@@ -139,7 +148,7 @@ fn start_in_a_claude_session_fits_the_request_and_prints_skills_job_and_task() {
     assert!(!job.join("improved.md").exists());
     let check: serde_json::Value =
         serde_json::from_str(&fake.stdout_of(&["show", "1", "--json"])).expect("json");
-    assert_eq!(check["label"], "prompt check");
+    assert_eq!(check["label"], "does the request need rewriting?");
     assert_eq!(
         check["job"], "1",
         "the check of a job's request shows under the job"

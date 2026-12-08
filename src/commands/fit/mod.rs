@@ -10,7 +10,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::config::prompt_notes_of;
-use super::decision::{Ask, PURPOSE as CHECK_PURPOSE, decide};
+use super::decision::{Ask, PURPOSE as CHECK_PURPOSE, cut_label, decide};
+use super::run::LABEL_LIMIT;
 use crate::config::prompt::{Check, Notes, PromptNotes, Receiver, Severity};
 use crate::error::Error;
 use crate::store::Store;
@@ -74,6 +75,10 @@ pub(in crate::commands) struct Calls<'a> {
     pub(in crate::commands) config: &'a str,
     /// The job the fitting is for, so that its runs show under the job.
     pub(in crate::commands) job: Option<&'a str>,
+    /// The step of the workflow, from [`super::decision::step`].
+    pub(in crate::commands) step: &'a str,
+    /// What is fitted, for the labels: `the request`, `o1 Billing export`.
+    pub(in crate::commands) subject: &'a str,
 }
 
 /// The notes file and the notes for `receiver`.
@@ -150,12 +155,25 @@ fn try_improve(calls: &Calls<'_>, receiver: &Receiver, prompt: &str) -> Result<F
         return Ok(Fitted::unchanged(prompt, record, note));
     }
 
+    let check_label = cut_label(
+        &format!("does {} need rewriting?", calls.subject),
+        LABEL_LIMIT,
+    );
+    let model = receiver
+        .model
+        .clone()
+        .unwrap_or_else(|| receiver.vendor.as_str().to_owned());
+    let improve_label = cut_label(
+        &format!("rewrite {} for {model}", calls.subject),
+        LABEL_LIMIT,
+    );
     let checked = decide(
         calls.cwd,
         calls.store,
         &Ask {
             purpose: CHECK_PURPOSE,
-            label: Some("prompt check"),
+            label: Some(&check_label),
+            step: Some(calls.step),
             config: calls.config,
             text: &text::check_request(&notes, prompt, receiver.attended),
             schema: &text::check_schema(&notes),
@@ -219,7 +237,8 @@ fn try_improve(calls: &Calls<'_>, receiver: &Receiver, prompt: &str) -> Result<F
         calls.store,
         &Ask {
             purpose: IMPROVE_PURPOSE,
-            label: Some("prompt improve"),
+            label: Some(&improve_label),
+            step: Some(calls.step),
             config: calls.config,
             text: &text::improve_request(&notes, &majors, prompt, receiver.attended),
             schema: &text::improve_schema(),

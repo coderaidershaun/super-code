@@ -105,13 +105,16 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         effort: Some(agent.effort),
         attended: false,
     };
-    let calls = Calls {
-        cwd: &place.project,
-        store,
-        config,
-        job: Some(&place.job),
-    };
     for packet in &packets {
+        let subject = format!("{} {}", packet.id, packet.label);
+        let calls = Calls {
+            cwd: &place.project,
+            store,
+            config,
+            job: Some(&place.job),
+            step: super::super::decision::step::FIT_JOB,
+            subject: &subject,
+        };
         fit_packet(store, &calls, &receiver, packet)?;
     }
     super::super::orchestration::decide_packets(place, store, config, &packets)?;

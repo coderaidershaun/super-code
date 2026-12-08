@@ -63,9 +63,14 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
     }
     let mut all_runs = Vec::new();
     let mut pushed = String::new();
+    let mut applied = String::new();
     for step in store.clean_steps(job)? {
         if step.step == "push" {
             pushed = step.detail;
+            continue;
+        }
+        if step.step == "apply" {
+            applied = step.detail;
             continue;
         }
         let runs = step
@@ -87,6 +92,10 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
     }
     text.push_str(&pushed);
     text.push('\n');
+    if !applied.is_empty() {
+        text.push_str(&applied);
+        text.push('\n');
+    }
     let elapsed: i64 = all_runs.iter().map(|run| run.elapsed_ms).sum();
     text.push_str(&format!(
         "Clean-up: {} and ${:.2} over {} run(s).\n",

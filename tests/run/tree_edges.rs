@@ -60,7 +60,7 @@ fn merge_is_refused_once_the_validated_commit_exists() {
     let tip = git(&fake, &["rev-parse", "super-code/1/merged"]);
 
     let again = fake.super_code(&["packets", "merge", "1"]).assert().code(1);
-    let applied = fake.stdout_of(&["packets", "apply", "1"]);
+    let applied = fake.super_code(&["packets", "apply", "1"]).assert().code(1);
 
     assert!(
         stderr_of(again.get_output()).contains("it is verified and committed already"),
@@ -68,7 +68,11 @@ fn merge_is_refused_once_the_validated_commit_exists() {
         stderr_of(again.get_output())
     );
     assert_eq!(git(&fake, &["rev-parse", "super-code/1/merged"]), tip);
-    assert_eq!(applied, "applied job=1 files=1\n");
+    assert!(
+        stderr_of(applied.get_output()).contains("its result is committed on your branch already"),
+        "{}",
+        stderr_of(applied.get_output())
+    );
 }
 
 #[test]

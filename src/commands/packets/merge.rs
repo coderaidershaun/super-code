@@ -203,6 +203,19 @@ pub(super) fn apply(place: &JobPlace, store: &Store) -> Result<(), Error> {
             ),
         ));
     }
+    let applied = store.clean_steps(&place.job)?;
+    if let Some(step) = applied
+        .iter()
+        .find(|step| step.step == "apply" && step.status == "applied")
+    {
+        return Err(job_error(
+            &place.job,
+            &format!(
+                "its result is committed on your branch already: {}",
+                step.detail
+            ),
+        ));
+    }
     let failed = |error: GitError| worktree_failed(store, &error);
     let base = job.base.unwrap_or_default();
     let branch = format!("super-code/{}/merged", place.job);

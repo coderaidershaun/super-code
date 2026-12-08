@@ -59,6 +59,18 @@ pub fn started_job(validation: &str, files: &[(&str, &str)]) -> (Fake, Vec<(i64,
     (fake, packets)
 }
 
+/// Sets `apply:` in the project's orchestration table.
+pub fn set_apply(fake: &Fake, to: &str) {
+    let path = fake.config_path("orchestration");
+    let table = fs::read_to_string(&path).expect("table");
+    assert!(table.contains("apply: commit"), "{table}");
+    fs::write(
+        &path,
+        table.replace("apply: commit", &format!("apply: {to}")),
+    )
+    .expect("table");
+}
+
 /// `super-code` as the orchestrator of packet `packet`, run `run`.
 pub fn as_orchestrator(fake: &Fake, packet: &str, run: i64, args: &[&str]) -> assert_cmd::Command {
     let mut command = fake.super_code(args);
@@ -120,6 +132,7 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
     finish(&fake, "o2", &packets[1], "hello\n");
 
     let merged = fake.stdout_of(&["packets", "merge", "1"]);
+    set_apply(&fake, "none");
     let report = fake.stdout_of(&["packets", "verify", "1"]);
     let before = fake.project_file("out.txt").exists();
     let message = git(&fake, &["log", "-1", "--format=%B", "super-code/1/merged"]);
@@ -151,8 +164,8 @@ fn merge_verify_and_apply_bring_the_work_to_the_person_only_at_the_end() {
         "{report}"
     );
     assert!(
-        report.ends_with(
-            "To try the result in your working tree, uncommitted: super-code packets apply 1\n"
+        report.contains(
+            "Not applied: config-orchestration.yaml says `apply: none`, so the result stays on the branch super-code/1/merged.\n"
         ),
         "{report}"
     );

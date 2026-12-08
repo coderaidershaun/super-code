@@ -93,6 +93,8 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
         store: &store,
         config,
         job: job.file_name().and_then(|name| name.to_str()),
+        step: super::decision::step::FIT_REQUEST,
+        subject: "the request",
     };
     let fitted = fit::improve(&calls, &receiver, request);
     warn(&format!("note: {}", fitted.note));
