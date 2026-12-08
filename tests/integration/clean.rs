@@ -99,9 +99,9 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     );
     let message = git(&fake, &["log", "-1", "--format=%B", "HEAD"]);
     assert!(
-        message.contains(
-            "\n\nsuper-code clean-up of job 1, concern ergonomics.\nFiles: kept.txt. Lines: +1 \
-             -1.\nOutside the job's diff: kept.txt.\n"
+        message.starts_with(
+            "Say it plainly.\n\nsuper-code clean-up of job 1, concern ergonomics.\nFiles: \
+             kept.txt. Lines: +1 -1.\nOutside the job's diff: kept.txt.\n"
         ),
         "{message}"
     );
