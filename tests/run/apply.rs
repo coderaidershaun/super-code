@@ -241,3 +241,45 @@ fn the_switch_keeps_the_result_on_the_jobs_branch() {
         .expect("apply");
     assert!(refused.status.success(), "{}", stderr_of(&refused));
 }
+
+#[test]
+fn a_fix_that_removes_a_test_after_the_tests_lens_is_discarded_and_named_first() {
+    let (fake, packets) = started();
+    fs::create_dir_all(packets[0].1.join("tests")).expect("tests");
+    fs::write(
+        packets[0].1.join("tests/out.bats"),
+        "@test \"says_hello\" grep -q hello out.txt\n@test \"one_line\" wc -l out.txt\n",
+    )
+    .expect("the job's tests");
+    finish(&fake, "o1", &packets[0], "hello\n");
+    finish(&fake, "o2", &packets[1], "hello\n");
+    fake.stdout_of(&["packets", "merge", "1"]);
+    let record = r#"record=$(printf '%s\n' "$prompt" | sed -n 's/^When you end, write to \(.*\):$/\1/p' | head -1)"#;
+    let act = r#"
+case "$prompt" in
+  *"Your task: the audit"*)
+    path=$(printf '%s\n' "$prompt" | sed -n 's/^Write your findings as JSON to \(.*\):$/\1/p')
+    echo '{"findings":[{"severity":"note","file":"tests/out.bats","line":2,"claim":"one_line checks nothing.","evidence":"line 2"}]}' > "$path" ;;
+  *"Decide for each one"*|*"super-code checked your work"*)
+    printf '@test "says_hello" grep -q hello out.txt\n' > tests/out.bats
+    echo '{"resolved":["F1 tests/out.bats:2 removed the empty test"],"left":[]}' > "$record" ;;
+esac
+"#;
+    fake.set("act", &format!("prompt=$(cat)\n{record}\n{act}"));
+    let table = fake.config_path("orchestration");
+    let text = fs::read_to_string(&table).expect("table");
+    fs::write(&table, text.replace("small_below: 50", "small_below: 1")).expect("table");
+
+    let report = verify(&fake);
+
+    assert!(report.starts_with("NOT DONE: "), "{report}");
+    assert!(
+        report.contains("  - Flaw not fixed: F1 note tests/out.bats:2 one_line checks nothing. Reason: the fix was not kept: discarded: after one retry, still: removes the test tests/out.bats::one_line; this step may change a test that is wrong, never remove one"),
+        "{report}"
+    );
+    assert_eq!(
+        tracked(&fake, "tests/out.bats"),
+        "@test \"says_hello\" grep -q hello out.txt\n@test \"one_line\" wc -l out.txt\n",
+        "both tests reach the person's branch"
+    );
+}

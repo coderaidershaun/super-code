@@ -235,7 +235,8 @@ pub(super) fn fix(cleanup: &Cleanup<'_>, findings: &[String], record: &Path) -> 
         "## Your task\n\n{}\n\nAn audit of the cleaned-up result reported these findings. \
          Decide for each one: fix it, or leave it. Fix it when it is a real defect and the fix \
          is safe here; leave it when it is not a defect, or the fix is too large or too risky \
-         for this change. Change nothing else. No person is asked: your decision stands, and \
+         for this change. Change nothing else. A test that is wrong may be changed, never \
+         removed: super-code counts the tests and fails a fix that drops one. No person is asked: your decision stands, and \
          every finding you leave is shown to the person at the end with your reason.\n{findings}\n\
          When you end, write to {}:\n\
          {{\"resolved\": [\"F1 file:line what you fixed\"], \"left\": [{{\"finding\": \"F2\", \

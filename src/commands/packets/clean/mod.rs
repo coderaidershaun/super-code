@@ -7,6 +7,7 @@
 mod apply;
 mod audit;
 mod gate;
+mod kept;
 mod lens;
 mod prompts;
 mod record;
@@ -214,6 +215,8 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
         {
             continue;
         }
+        // A writer after the tests lens may change a test, never remove one.
+        let after_tests = steps[..position].iter().any(|(name, _)| name == "tests");
         let (purpose, done) = match step {
             Step::Writer { lens, purpose } => {
                 let record = lens::record_path(&cleanup, name);
@@ -229,6 +232,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
                     moves: lens == "ergonomics",
                     architecture: false,
                     tests,
+                    keeps_tests: after_tests,
                 };
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
@@ -242,6 +246,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
                     moves: true,
                     architecture: true,
                     tests: false,
+                    keeps_tests: after_tests,
                 };
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
@@ -259,6 +264,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
                     moves: false,
                     architecture: false,
                     tests: false,
+                    keeps_tests: after_tests,
                 };
                 (Some(purpose), lens::writer(&cleanup, &lens)?)
             }
