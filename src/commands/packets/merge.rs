@@ -266,5 +266,11 @@ pub(super) fn remove_artefacts(
     git::git(top, &["worktree", "prune"]).map_err(failed)?;
     // An empty folder left behind harms nothing; a full one is the person's.
     let _ = fs::remove_dir(&folder);
+    // The folder beside the repository goes with its last job, unless the person chose it.
+    if std::env::var_os("SUPER_CODE_TREES").is_none_or(|root| root.is_empty())
+        && let Some(root) = folder.parent()
+    {
+        let _ = fs::remove_dir(root);
+    }
     Ok((removed, deleted))
 }
