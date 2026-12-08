@@ -98,29 +98,28 @@ fn is_exact(word: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Kept as a unit test: the guard compares the paths, identifiers, numbers,
+    /// dates and commands of two texts, and each case below is one rule of that
+    /// comparison that no command-line test reaches without a model call per case.
     #[test]
-    fn a_rewrite_that_keeps_every_name_passes() {
+    fn a_rewrite_passes_only_when_it_keeps_every_name_and_adds_none() {
         let original = "Fix the panic in src/main.rs when `--limit 0` is given; see issue 42.";
         let improved = "Goal: no panic in src/main.rs for `--limit 0` (issue 42). Done when \
                         the command no longer panics.";
-        assert_eq!(fault(original, improved, &[]), None);
-    }
+        assert_eq!(fault(original, improved, &[]), None, "every name is kept");
 
-    #[test]
-    fn a_rewrite_that_drops_a_path_or_number_fails() {
         let original = "Speed up parse.rs by 30 percent.";
         assert_eq!(
             fault(original, "Speed up the parser by 30 percent.", &[]),
-            Some("it drops `parse.rs`".to_owned())
+            Some("it drops `parse.rs`".to_owned()),
+            "a path is dropped"
         );
         assert_eq!(
             fault(original, "Speed up parse.rs a lot.", &[]),
-            Some("it drops `30`".to_owned())
+            Some("it drops `30`".to_owned()),
+            "a number is dropped"
         );
-    }
 
-    #[test]
-    fn a_rewrite_that_invents_a_command_or_a_date_fails() {
         let original = "Let list sort by due date.";
         assert_eq!(
             fault(
@@ -128,7 +127,8 @@ mod tests {
                 "Sort list by due date; 2027-01-15 comes first.",
                 &[]
             ),
-            Some("it adds `2027-01-15`".to_owned())
+            Some("it adds `2027-01-15`".to_owned()),
+            "a date is invented"
         );
         assert!(
             fault(
@@ -136,24 +136,28 @@ mod tests {
                 "Sort list by due date. Done when `make test` passes.",
                 &[]
             )
-            .is_some()
+            .is_some(),
+            "a command is invented"
         );
-    }
 
-    #[test]
-    fn numbering_the_persons_points_is_not_an_invented_number() {
         let original = "Let list sort by due date, and add a way to mark items done.";
-        let improved =
+        let numbered =
             "Make two changes:\n\n1. Let list sort by due date.\n2) Add a way to mark items done.";
-        assert_eq!(fault(original, improved, &[]), None);
-    }
+        assert_eq!(
+            fault(original, numbered, &[]),
+            None,
+            "numbering the points invents nothing"
+        );
 
-    #[test]
-    fn a_rewrite_that_balloons_or_holds_a_fixed_text_fails() {
-        let long = "word ".repeat(200);
-        assert!(fault("Tidy it.", &long, &[]).is_some());
+        assert!(
+            fault("Tidy it.", &"word ".repeat(200), &[]).is_some(),
+            "a rewrite that balloons"
+        );
         let fixed = "Check your work one time. Do not start extra rounds.";
         let improved = "Tidy it. Check your work one time. Then stop.";
-        assert!(fault("Tidy it.", improved, &[fixed]).is_some());
+        assert!(
+            fault("Tidy it.", improved, &[fixed]).is_some(),
+            "a rewrite that holds a fixed text"
+        );
     }
 }

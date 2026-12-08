@@ -369,3 +369,7 @@ pub fn on_key(nav: &Nav, key: Key, data: &WatchData) -> (Nav, Action) {
 #[cfg(test)]
 #[path = "nav_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "draw_tests.rs"]
+mod draw_tests;

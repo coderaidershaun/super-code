@@ -1,25 +1,15 @@
-//! Integration tests of `super-code codebase` on source files in many languages: the
-//! sentence `--with-context` reads, and what `--only` keeps.
+//! Provides the test of the sentence `super-code codebase --with-context` reads from
+//! the opening comment of a file in each language it knows, to support a map of the
+//! code an agent reads before it looks so that each file is named by what its own
+//! comment says, and a file whose comment it cannot use is listed bare.
 
 use std::fs;
-use std::path::Path;
 
 use assert_cmd::Command;
-use tempfile::{TempDir, tempdir};
+use tempfile::tempdir;
 
-/// Writes each `(path, contents)` pair into a new temp dir.
-fn write_tree(files: &[(&str, &[u8])]) -> TempDir {
-    let dir = tempdir().expect("create tempdir");
-    for (path, contents) in files {
-        let file = dir.path().join(path);
-        fs::create_dir_all(file.parent().expect("fixture has a parent")).expect("create dirs");
-        fs::write(file, contents).expect("write fixture");
-    }
-    dir
-}
-
-/// Runs `super-code codebase` with `args` in `dir` and returns what it printed.
-fn codebase_stdout(dir: &Path, args: &[&str]) -> String {
+/// What `super-code codebase <args>` printed in `dir`.
+pub fn codebase(dir: &std::path::Path, args: &[&str]) -> String {
     let assert = Command::cargo_bin("super-code")
         .expect("find super-code binary")
         .arg("codebase")
@@ -33,7 +23,7 @@ fn codebase_stdout(dir: &Path, args: &[&str]) -> String {
 // Each row is one file and the sentence that `--with-context` must print
 // beside it, or `None` when the file must be listed bare.
 #[test]
-fn codebase_with_context_reads_the_opening_comment_of_each_language() {
+fn with_context_reads_the_opening_comment_of_each_language() {
     type Row = (&'static str, &'static [u8], Option<&'static str>);
     let rows: &[Row] = &[
         // One row for each language.
@@ -156,7 +146,7 @@ fn codebase_with_context_reads_the_opening_comment_of_each_language() {
     fs::write(dir.path().join("cap_one_long_line.rs"), &long_line).expect("write long line");
     fs::write(dir.path().join("cap_many_doc_lines.rs"), &many_lines).expect("write many lines");
 
-    let stdout = codebase_stdout(dir.path(), &["--with-context"]);
+    let stdout = codebase(dir.path(), &["--with-context"]);
 
     let mut printed = std::collections::BTreeMap::new();
     for line in stdout.lines() {
@@ -185,52 +175,4 @@ fn codebase_with_context_reads_the_opening_comment_of_each_language() {
         printed["cap_many_doc_lines.rs"]
     );
     assert_eq!(printed.len(), rows.len() + 2, "no file is missing or extra");
-}
-
-// Each case is the arguments of one run and the tree it must print.
-#[test]
-fn codebase_only_code_lists_source_files_and_their_dirs() {
-    let dir = write_tree(&[
-        ("Makefile", b"all:\n"),
-        ("a/b/x.txt", b"text\n"),
-        ("a/c/y.go", b"package c\n"),
-        ("a/c/y.rs", b"//! Reads y. More.\n"),
-        ("a/z.py", b"import os\n"),
-        ("a/z.rs", b"fn z() {}\n"),
-        ("docs/n.md", b"notes\n"),
-        ("feed.c", b"int a;\n"),
-        ("feed.cpp", b"int b;\n"),
-        ("feed.h", b"int c;\n"),
-        ("feed.m", b"int d;\n"),
-        ("lib/x.go", b"package lib\n"),
-        ("m.rs", b"fn m() {}\n"),
-        ("upper.RS", b"fn main() {}\n"),
-        ("web/app.TSX", b"export {};\n"),
-    ]);
-
-    let rust = "a/\n  c/\n    y.rs\n  z.rs\nm.rs\nupper.RS\n";
-    let cases: &[(&[&str], &str)] = &[
-        (
-            &["--only", "code"],
-            "a/\n  c/\n    y.go\n    y.rs\n  z.py\n  z.rs\nfeed.c\nfeed.cpp\nfeed.h\nfeed.m\n\
-             lib/\n  x.go\nm.rs\nupper.RS\nweb/\n  app.TSX\n",
-        ),
-        (&["--only", "rust"], rust),
-        (&["--only", "go"], "a/\n  c/\n    y.go\nlib/\n  x.go\n"),
-        (&["--only", "cpp"], "feed.cpp\nfeed.h\n"),
-        (&["--only", "c"], "feed.c\nfeed.h\n"),
-        (&["--only", "objc"], "feed.h\nfeed.m\n"),
-        (&["--only", "python"], "a/\n  z.py\n"),
-        (
-            &["--only", "rust", "--with-context"],
-            "a/\n  c/\n    y.rs - Reads y.\n  z.rs\nm.rs\nupper.RS\n",
-        ),
-    ];
-    for (args, expected) in cases {
-        assert_eq!(
-            codebase_stdout(dir.path(), args),
-            *expected,
-            "args {args:?}"
-        );
-    }
 }

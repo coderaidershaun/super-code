@@ -1,0 +1,213 @@
+//! Provides the tests of setting a project up — `install` writes the entry points
+//! of each vendor and `init` writes what is missing and checks it — to support a
+//! first command a person runs once so that it never overwrites a person's file and
+//! says what it found.
+
+use std::fs;
+
+use crate::support::{Fake, stderr_of, test_git};
+
+const CLAUDE_ENTRY: &str = ".claude/commands/super-code.md";
+const AGENTS_ENTRY: &str = ".agents/skills/super-code/SKILL.md";
+
+/// `text` with macOS's `/private` prefix of temporary folders taken out, as
+/// the tests name a folder by the path they made and super-code by its real one.
+fn real(text: &str) -> String {
+    text.replace("/private/var/", "/var/")
+}
+
+#[test]
+fn install_and_init_set_a_project_up_once_and_never_overwrite_a_persons_file() {
+    // `install` writes one file for Claude and one that Codex and Antigravity share.
+    let fake = Fake::without_vendor();
+    assert_eq!(
+        fake.stdout_of(&["install"]),
+        "wrote path=.claude/commands/super-code.md vendors=claude\n\
+         wrote path=.agents/skills/super-code/SKILL.md vendors=codex,agy\n",
+        "install writes both entry points"
+    );
+    let claude = fs::read_to_string(fake.project_file(CLAUDE_ENTRY)).expect("claude file");
+    let agents = fs::read_to_string(fake.project_file(AGENTS_ENTRY)).expect("skill file");
+    assert!(
+        claude.contains("```!\nsuper-code start --vendor claude <<'SUPER_CODE_REQUEST'\n$ARGUMENTS\nSUPER_CODE_REQUEST\n```")
+            && claude.contains("SUPER_CODE_REQUEST\n```\n\nYou are the orchestrator"),
+        "claude's command starts super-code with the request:\n{claude}"
+    );
+    assert!(
+        agents.starts_with("---\nname: super-code\n")
+            && agents.contains("outside the sandbox.\n\nYou are the orchestrator"),
+        "the shared skill:\n{agents}"
+    );
+    for (name, text) in [("claude", &claude), ("agents", &agents)] {
+        for said in [
+            "super-code orchestrators --brief-file <job folder>/brief.md",
+            "give them a choice they answer with one keystroke",
+            "Claude Code: AskUserQuestion; Codex: request_user_input",
+            "Do not ask the person to approve the brief, the build, or the result",
+            "When the screen ends with \"To start:\", run `super-code packets start <N>`",
+            "Ask nothing after it: super-code commits the result onto their branch itself",
+            "The one time you come back to the person with a choice is a stopped request",
+        ] {
+            assert!(text.contains(said), "the {name} entry lacks `{said}`");
+        }
+        for unsaid in ["has confirmed it", "whether to apply"] {
+            assert!(!text.contains(unsaid), "the {name} entry says `{unsaid}`");
+        }
+    }
+    assert_eq!(
+        fake.stdout_of(&["install", "--vendor", "agy"]),
+        "unchanged path=.agents/skills/super-code/SKILL.md vendors=agy\n",
+        "a second install changes nothing"
+    );
+
+    // A changed file is left unless forced; a vendor with no entry point is refused.
+    let path = fake.project_file(CLAUDE_ENTRY);
+    fs::write(&path, "my own command\n").expect("edit");
+    fs::remove_file(fake.project_file(AGENTS_ENTRY)).expect("remove");
+    let output = fake.super_code(&["install"]).output().expect("install");
+    assert!(
+        !output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                == "wrote path=.agents/skills/super-code/SKILL.md vendors=codex,agy\n"
+            && stderr_of(&output)
+                .contains("may hold your changes: .claude/commands/super-code.md; pass --force"),
+        "install leaves a changed file: {}",
+        stderr_of(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(&path).expect("kept"),
+        "my own command\n",
+        "the person's file is kept"
+    );
+    assert_eq!(
+        fake.stdout_of(&["install", "--vendor", "claude", "--force"]),
+        "replaced path=.claude/commands/super-code.md vendors=claude\n",
+        "install --force replaces it"
+    );
+    assert!(
+        fs::read_to_string(&path)
+            .expect("replaced")
+            .contains("super-code start"),
+        "the replaced file"
+    );
+    let cursor = fake.refused(&["install", "--vendor", "cursor"], 1);
+    assert!(
+        cursor.contains("no /super-code entry point for cursor"),
+        "install for cursor: {cursor}"
+    );
+
+    // `init` writes what is missing, then checks, and is safe to run again.
+    let fake = Fake::without_vendor();
+    fake.install_super_skills();
+    fake.write_config(
+        "default",
+        "code-lens: { vendor: claude, model: opus, effort: high, skills: [code-tdd] }\n",
+    );
+    fake.write_config(
+        "orchestration",
+        "questions: { hard: Is it hard? }\n\
+         step_up: { when_any: [hard] }\n\
+         roles: { freehand: { worker: { purpose: code-lens } } }\n\
+         loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }\n\
+         clean: { small_below: 50, small: code-lens, lenses: [], lens_timeout_s: 60 }\n",
+    );
+    fs::remove_file(fake.config_path("prompt")).expect("remove the prompt notes");
+    let first = fake.stdout_of(&["init"]);
+    let lines: Vec<&str> = first.lines().collect();
+    assert!(
+        lines[0].starts_with("unchanged ")
+            && lines[0].ends_with("config-default.yaml")
+            && lines[1].starts_with("wrote ")
+            && lines[1].ends_with("config-prompt.yaml")
+            && lines[2].starts_with("unchanged ")
+            && lines[2].ends_with("config-orchestration.yaml"),
+        "init writes only the missing notes:\n{first}"
+    );
+    assert_eq!(
+        lines[3..7],
+        [
+            format!("wrote path={CLAUDE_ENTRY} vendors=claude").as_str(),
+            &format!("wrote path={AGENTS_ENTRY} vendors=codex,agy"),
+            "ok config-orchestration.yaml",
+            "ok config-default.yaml purposes=1",
+        ],
+        "init installs the entry points and checks the configs"
+    );
+    let config = fake.config_path("default").display().to_string();
+    assert_eq!(lines[7], "", "a blank line before the statement");
+    assert_eq!(
+        real(lines[8]),
+        format!("Config file: {}", real(&config)),
+        "the statement names the config"
+    );
+    assert_eq!(
+        lines[9], "It was there already, and differs from the example super-code writes.",
+        "the statement says the config is the person's"
+    );
+    assert!(
+        lines[10].starts_with("It gives each kind of work a vendor, a model and an effort. Check that you are happy with them before your first job"),
+        "the statement says to check the models: {}",
+        lines[10]
+    );
+    let second = fake.stdout_of(&["init"]);
+    assert!(
+        !second.contains("wrote ")
+            && second.contains(&format!("unchanged path={CLAUDE_ENTRY} vendors=claude")),
+        "a second init writes nothing:\n{second}"
+    );
+
+    // `init` of a project with no config says it made the example; a config
+    // that names a missing skill is reported after the files are written.
+    let fake = Fake::without_vendor();
+    fs::remove_file(fake.config_path("default")).expect("remove");
+    let init = || {
+        let output = fake.super_code(&["init"]).output().expect("run init");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr_of(&output),
+        )
+    };
+    let (code, first, errors) = init();
+    let config = real(&fake.config_path("default").display().to_string());
+    assert!(
+        real(&first).contains(&format!(
+            "\nConfig file: {config}\nsuper-code init created it just now; its models are examples.\n"
+        )),
+        "init says it created the config:\n{first}"
+    );
+    assert!(
+        code == Some(1) && errors.contains("invalid config-default.yaml"),
+        "the example names skills and there is no super-skills: {errors}"
+    );
+    assert!(
+        fake.project_file(CLAUDE_ENTRY).is_file(),
+        "the files are written all the same"
+    );
+    let (_, second, _) = init();
+    assert!(
+        second.contains("It was there already, and is still the example super-code writes: its models are examples.\n"),
+        "init says the config is still the example:\n{second}"
+    );
+
+    // A repository named by the environment does not replace the folder given.
+    let fake = Fake::without_vendor();
+    fake.install_super_skills();
+    let elsewhere = fake.path("elsewhere.git");
+    let made = test_git()
+        .args(["init", "-q", "--bare"])
+        .arg(&elsewhere)
+        .status()
+        .expect("git");
+    assert!(made.success(), "a bare repository elsewhere");
+    let output = fake
+        .super_code(&["init"])
+        .env("GIT_DIR", &elsewhere)
+        .output()
+        .expect("run init");
+    assert!(
+        stderr_of(&output).contains("not in a git repository"),
+        "init under a hook looks at its own folder: {}",
+        stderr_of(&output)
+    );
+}

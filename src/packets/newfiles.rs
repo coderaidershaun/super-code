@@ -96,39 +96,3 @@ pub fn stage_new(
     }
     Ok(files)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn never() -> Vec<String> {
-        [
-            "__pycache__/",
-            "*.pyc",
-            "node_modules/",
-            "*.egg-info/",
-            ".DS_Store",
-        ]
-        .map(str::to_owned)
-        .to_vec()
-    }
-
-    #[test]
-    fn caches_and_build_output_are_never_new_work() {
-        assert!(is_never("__pycache__/calc.cpython-314.pyc", &never()));
-        assert!(is_never("src/__pycache__/a.txt", &never()));
-        assert!(is_never("web/node_modules/x/index.js", &never()));
-        assert!(is_never("calc.egg-info/PKG-INFO", &never()));
-        assert!(is_never("docs/.DS_Store", &never()));
-        assert!(!is_never("stats.py", &never()));
-        assert!(!is_never("src/pycache.rs", &never()));
-    }
-
-    #[test]
-    fn a_star_matches_any_run() {
-        assert!(glob("*.pyc", "a.pyc"));
-        assert!(glob("a*b*c", "aXbYc"));
-        assert!(!glob("*.pyc", "a.py"));
-        assert!(glob("target", "target"));
-    }
-}

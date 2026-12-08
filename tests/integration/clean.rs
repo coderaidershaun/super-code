@@ -1,15 +1,13 @@
-//! Tests the clean-up after the validated commit: each lens resolves what it can and
-//! labels the rest; its work is committed only when it keeps to its scope and flags and
-//! every must still passes; architecture may move code and update callers outside the
-//! job; a small change gets one run; and the job's branch is pushed at the end.
+//! Provides the tests of the clean-up after the validated commit — each lens resolves
+//! or labels inside its scope and flags, architecture may move code and its callers, a
+//! small change gets one run, the tests lens keeps the fewest tests that still catch,
+//! and the branch is pushed — to support a result that is cleaner than the work that
+//! made it so that no clean-up is kept that breaks a must or strays from the job.
 
 use std::fs;
 
-use crate::support::{Fake, stderr_of};
-use crate::trees::{finish, git, started_with};
-
-/// The record path a lens's prompt names, for the acts below.
-const RECORD: &str = r#"record=$(printf '%s\n' "$prompt" | sed -n 's/^When you end, write to \(.*\):$/\1/p' | head -1)"#;
+use crate::support::job::{VALIDATION, act, edit_table, finish, git, started, with_remote};
+use crate::support::{Fake, stderr_of, test_git};
 
 /// The work of each fake agent, chosen by its prompt.
 const ACT: &str = r#"
@@ -43,13 +41,13 @@ unused() { echo never; }
 
 /// A job merged and ready for `verify`, with lib.sh added by o1, and `act`
 /// as the agents' work.
-fn merged_with(base: &[(&str, &str)], act: &str) -> Fake {
-    let (fake, packets) = started_with(base);
+fn merged_with(base: &[(&str, &str)], script: &str) -> Fake {
+    let (fake, packets) = started(VALIDATION, base);
     fs::write(packets[0].1.join("lib.sh"), LIB).expect("lib");
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");
     fake.stdout_of(&["packets", "merge", "1"]);
-    fake.set("act", &format!("prompt=$(cat)\n{RECORD}\n{act}"));
+    act(&fake, script);
     fake
 }
 
@@ -57,19 +55,8 @@ fn merged() -> Fake {
     merged_with(&[], ACT)
 }
 
-/// Rewrites the project's orchestration table.
-fn edit_table(fake: &Fake, edits: &[(&str, &str)]) {
-    let table = fake.config_path("orchestration");
-    let mut text = fs::read_to_string(&table).expect("table");
-    for (from, to) in edits {
-        assert!(text.contains(from), "the table has no `{from}`");
-        text = text.replace(from, to);
-    }
-    fs::write(&table, text).expect("table");
-}
-
 /// The table with only the architecture lens and no audit, for every change.
-const ONLY_ARCHITECTURE: [(&str, &str); 5] = [
+pub const ONLY_ARCHITECTURE: [(&str, &str); 5] = [
     ("small_below: 50", "small_below: 1"),
     ("    - { lens: prune, purpose: code-clean-prune }\n", ""),
     (
@@ -86,22 +73,6 @@ const ONLY_ARCHITECTURE: [(&str, &str); 5] = [
     ),
 ];
 
-/// A bare repository beside the project, as its `origin`.
-fn with_remote(fake: &Fake) -> std::path::PathBuf {
-    let remote = fake.path("remote.git");
-    let made = crate::support::test_git()
-        .args(["init", "-q", "--bare"])
-        .arg(&remote)
-        .status()
-        .expect("git");
-    assert!(made.success());
-    git(
-        fake,
-        &["remote", "add", "origin", remote.to_str().expect("utf8")],
-    );
-    remote
-}
-
 #[test]
 fn each_lens_resolves_or_labels_inside_its_limits_and_the_branch_is_pushed() {
     let fake = merged();
@@ -110,7 +81,12 @@ fn each_lens_resolves_or_labels_inside_its_limits_and_the_branch_is_pushed() {
 
     let report = fake.stdout_of(&["packets", "verify", "1"]);
 
-    let has = |text: &str| assert!(report.contains(text), "no `{text}` in:\n{report}");
+    let has = |text: &str| {
+        assert!(
+            report.contains(text),
+            "each lens: no `{text}` in:\n{report}"
+        )
+    };
     has("the change has 8 changed lines, so each lens ran.\n");
     has(
         "after all 2 gating checks passed: lib.sh; +0 -1\n  resolved 1 (its word); labelled 0 (from the diff)\n",
@@ -134,29 +110,33 @@ fn each_lens_resolves_or_labels_inside_its_limits_and_the_branch_is_pushed() {
     has("Pushed: super-code/1/merged to origin as super-code/1, at ");
 
     let log = git(&fake, &["log", "--format=%s", "super-code/1/merged"]);
-    assert!(log.starts_with("super-code clean-up of job 1: audit-fix\nsuper-code clean-up of job 1: commenting\nsuper-code clean-up of job 1: ergonomics\nsuper-code clean-up of job 1: prune\nWrite out.txt.\n"), "{log}");
+    assert!(log.starts_with("super-code clean-up of job 1: audit-fix\nsuper-code clean-up of job 1: commenting\nsuper-code clean-up of job 1: ergonomics\nsuper-code clean-up of job 1: prune\nWrite out.txt.\n"), "a commit for each lens kept: {log}");
     let message = git(
         &fake,
         &["log", "-1", "--format=%B", "super-code/1/merged~3"],
     );
     assert!(
         message.contains("Files: lib.sh.\nLines: +0 -1.\nLabels: 0.\n"),
-        "{message}"
+        "prune's commit message: {message}"
     );
     let lib = git(&fake, &["show", "super-code/1/merged:lib.sh"]);
-    assert!(lib.contains("# SMELL: reads a global") && !lib.contains("unused"));
+    assert!(
+        lib.contains("# SMELL: reads a global") && !lib.contains("unused"),
+        "prune's work is kept, the flag too"
+    );
     let out = git(&fake, &["show", "super-code/1/merged:out.txt"]);
     assert_eq!(out, "hello\n", "the broken fix is not kept");
     let kept = git(&fake, &["show", "super-code/1/merged:kept.txt"]);
     assert_eq!(kept, "kept\n", "a change outside the job is not kept");
-    let pushed = crate::support::test_git()
+    let pushed = test_git()
         .args(["rev-parse", "super-code/1"])
         .current_dir(&remote)
         .output()
         .expect("git");
     assert_eq!(
         String::from_utf8_lossy(&pushed.stdout),
-        git(&fake, &["rev-parse", "super-code/1/merged"])
+        git(&fake, &["rev-parse", "super-code/1/merged"]),
+        "the branch is pushed"
     );
     // The person's branch gets the same commits, after its own.
     assert_eq!(
@@ -168,10 +148,18 @@ fn each_lens_resolves_or_labels_inside_its_limits_and_the_branch_is_pushed() {
                 "--format=%s",
                 "super-code/1/merged~5..super-code/1/merged"
             ]
-        )
+        ),
+        "the person's branch gets the same commits"
     );
-    assert_eq!(git(&fake, &["log", "--format=%s", "HEAD~5"]), "base\n");
-    assert!(report.starts_with("NOT DONE: "), "{report}");
+    assert_eq!(
+        git(&fake, &["log", "--format=%s", "HEAD~5"]),
+        "base\n",
+        "the person's branch under the commits"
+    );
+    assert!(
+        report.starts_with("NOT DONE: "),
+        "each lens: what is not done comes first:\n{report}"
+    );
     has(
         "  - Flaw not fixed: F1 blocking lib.sh:2 greet says hello. Reason: the fix was not kept: discarded: after one retry",
     );
@@ -181,7 +169,7 @@ fn each_lens_resolves_or_labels_inside_its_limits_and_the_branch_is_pushed() {
 }
 
 #[test]
-fn architecture_moves_code_updates_a_caller_outside_the_job_and_adds_a_file() {
+fn architecture_moves_code_and_updates_its_callers_or_labels_the_change_and_writes_its_brief() {
     let act = r#"
 case "$prompt" in
   *"Answer one question"*)
@@ -196,7 +184,7 @@ esac
 
     let report = fake.stdout_of(&["packets", "verify", "1"]);
 
-    let has = |text: &str| assert!(report.contains(text), "no `{text}` in:\n{report}");
+    let has = |text: &str| assert!(report.contains(text), "a move: no `{text}` in:\n{report}");
     has("architecture (code-clean-architecture, run ");
     has("yes, and made. greet is a concern of its own.\n  committed ");
     has(
@@ -205,16 +193,15 @@ esac
     let message = git(&fake, &["log", "-1", "--format=%B", "super-code/1/merged"]);
     assert!(
         message.contains("Outside the job's diff: caller.txt (moves: lib.sh -> greet.sh).\nNew files: greet.sh.\n"),
-        "{message}"
+        "the commit names the move: {message}"
     );
     assert_eq!(
         git(&fake, &["show", "super-code/1/merged:caller.txt"]),
-        "source greet.sh\n"
+        "source greet.sh\n",
+        "the caller outside the job is updated"
     );
-}
 
-#[test]
-fn architecture_labels_a_change_not_worth_making_and_writes_the_brief() {
+    // A change not worth making is labelled, and its brief written.
     let act = r#"
 case "$prompt" in
   *"Answer one question"*)
@@ -228,21 +215,30 @@ esac
 
     let report = fake.stdout_of(&["packets", "verify", "1"]);
 
-    let has = |text: &str| assert!(report.contains(text), "no `{text}` in:\n{report}");
+    let has = |text: &str| {
+        assert!(
+            report.contains(text),
+            "a labelled change: no `{text}` in:\n{report}"
+        )
+    };
     has("yes. lib.sh holds two concerns.\n  Labelled, not made: the design brief is ");
     has("architecture-brief.md. Start it as a new `/super-code` job with that brief.\n");
     has("labelled 1 (from the diff)\n    lib.sh:8 # SMELL: greet and shout belong apart;");
     assert!(
         fake.project_file(".super-code/jobs/1/clean/architecture-brief.md")
-            .is_file()
+            .is_file(),
+        "the brief is written"
     );
 }
 
 #[test]
-fn a_small_change_gets_one_run_and_a_second_clean_runs_nothing_again() {
+fn a_small_change_gets_one_run_and_a_lens_is_kept_only_when_its_commit_keeps_the_rules() {
     let fake = merged();
     let early = fake.super_code(&["clean", "1"]).assert().code(1);
-    assert!(stderr_of(early.get_output()).contains("it has no validated commit"));
+    assert!(
+        stderr_of(early.get_output()).contains("it has no validated commit"),
+        "clean before verify"
+    );
 
     let report = fake.stdout_of(&["packets", "verify", "1"]);
     let calls = fake.calls();
@@ -254,23 +250,27 @@ fn a_small_change_gets_one_run_and_a_second_clean_runs_nothing_again() {
 
     assert!(
         report.contains("fewer than 50, so one run of code-clean-small took the place"),
-        "{report}"
+        "a small change: {report}"
     );
     assert!(
         report.contains("changed nothing; new files left out: new.txt\n  resolved: not recorded"),
-        "{report}"
+        "a small change: {report}"
     );
     assert!(
         report.contains("Not pushed: the repository has no remote."),
-        "{report}"
+        "a small change: {report}"
     );
     assert_eq!(fake.calls(), calls, "a recorded step is not run again");
-    assert!(again.contains("\n\nClean-up of job 1"), "{again}");
-    assert!(stderr_of(twice.get_output()).contains("run `super-code clean 1` to resume"));
-}
+    assert!(
+        again.contains("\n\nClean-up of job 1"),
+        "a second clean reports again: {again}"
+    );
+    assert!(
+        stderr_of(twice.get_output()).contains("run `super-code clean 1` to resume"),
+        "verify twice"
+    );
 
-#[test]
-fn a_lens_that_breaks_a_must_is_resumed_once_with_the_failure() {
+    // A lens that breaks a must is resumed once with the failure.
     let act = r#"
 case "$prompt" in
   *"super-code checked your work"*) echo hello > out.txt ;;
@@ -281,22 +281,27 @@ esac
 
     let report = fake.stdout_of(&["packets", "verify", "1"]);
 
-    assert!(report.contains("after one retry, committed "), "{report}");
+    assert!(
+        report.contains("after one retry, committed "),
+        "a resumed lens: {report}"
+    );
     let retry = fs::read_to_string(fake.project_file(".super-code/jobs/1/clean/small-retry.md"))
         .expect("the retry's prompt");
     assert!(
         retry.contains("o1 M1 (`grep -q hello out.txt`): exit 1 (expected 0)"),
-        "{retry}"
+        "a lens that breaks a must is resumed once with the failure: {retry}"
     );
     assert_eq!(
         git(&fake, &["show", "super-code/1/merged:out.txt"]),
-        "hello\n"
+        "hello\n",
+        "the retry's fix is kept"
     );
-    assert!(!git(&fake, &["show", "super-code/1/merged:lib.sh"]).contains("unused"));
-}
+    assert!(
+        !git(&fake, &["show", "super-code/1/merged:lib.sh"]).contains("unused"),
+        "the retried lens's work is kept"
+    );
 
-#[test]
-fn the_gate_judges_what_is_committed_not_a_new_file_the_lens_may_not_add() {
+    // The gate judges what is committed, not a new file the lens may not add.
     // out.txt becomes a link to a new file, which this lens may not add: the
     // must passes only while that file is in the tree.
     let act = r#"
@@ -310,141 +315,75 @@ esac
 
     assert!(
         report.contains("discarded: after one retry, still: o1 M1 (`grep -q hello out.txt`)"),
-        "{report}"
+        "must passes only while that file is in the tree: {report}"
     );
     let retry = fs::read_to_string(fake.project_file(".super-code/jobs/1/clean/small-retry.md"))
         .expect("the retry's prompt");
     assert!(
         retry.contains("removed before the checks ran: real.txt"),
-        "{retry}"
+        "must passes only while that file is in the tree: {retry}"
     );
     assert_eq!(
         git(&fake, &["show", "super-code/1/merged:out.txt"]),
         "hello\n",
         "a change that needs a file left out of the commit is not kept"
     );
-}
 
-/// A runner of `name fn a b = want` tests in tests/**/*.bats, with an optional
-/// name filter that passes when nothing matches, as many real runners do. It
-/// writes LCOV of calc.sh to `$SUPER_CODE_COVERAGE`: a function's line is run
-/// when a test calls it.
-const COVER: &str = r#"[ -f calc.sh ] && . ./calc.sh
-status=0; ran=""
-for file in tests/*.bats tests/*/*.bats; do
-  [ -f "$file" ] || continue
-  while read -r mark name fn a b eq want; do
-    [ "$mark" = "@test" ] || continue
-    [ -z "$1" ] || [ "$name" = "\"$1\"" ] || continue
-    got=$($fn "$a" "$b")
-    [ "$got" = "$want" ] || { echo "FAIL $name: $fn $a $b gave $got"; status=1; }
-    ran="$ran $fn"
-  done < "$file"
-done
-{ echo "SF:calc.sh"; n=0
-  while IFS= read -r line; do
-    n=$((n+1)); case " $ran " in *" ${line%%(*} "*) echo "DA:$n,1" ;; *) echo "DA:$n,0" ;; esac
-  done < calc.sh; echo end_of_record; } > "${SUPER_CODE_COVERAGE:-/dev/null}"
-exit $status
-"#;
-
-#[test]
-fn the_tests_lens_keeps_the_fewest_tests_that_still_cover_and_catch_what_they_did() {
-    let validation = crate::packets::VALIDATION.replace(
-        "negotiable:",
-        "  - id: M2\n    check: \"sub subtracts.\"\n    run: sh cover.sh subtracts\nnegotiable:",
-    );
-    let (fake, packets) = crate::trees::started_job(&validation, &[("cover.sh", COVER)]);
-    let tree = &packets[0].1;
-    fs::write(
-        tree.join("calc.sh"),
-        "add() { echo $(($1 + $2)); }\nsub() { echo $(($1 - $2)); }\n",
-    )
-    .expect("calc");
-    fs::create_dir_all(tree.join("tests")).expect("tests");
-    fs::write(
-        tree.join("tests/calc.bats"),
-        "@test \"adds\" add 1 2 = 3\n@test \"adds_again\" add 2 2 = 4\n@test \"subtracts\" sub 5 3 = 2\n",
-    )
-    .expect("tests");
-    finish(&fake, "o1", &packets[0], "hello\n");
-    finish(&fake, "o2", &packets[1], "hello\n");
-    fake.stdout_of(&["packets", "merge", "1"]);
-    let record = fake.project_file(".super-code/jobs/1/clean/tests.json");
-    // The first try drops the only test of sub, which a must names; the retry
-    // keeps it, and merges the two tests of add into one fitness test.
-    let act = format!(
-        r#"
+    // A lens may delete a file the job added, but not change or add one outside the job.
+    let act = r#"
 case "$prompt" in
-  *"super-code checked your work"*)
-    mkdir -p tests/fitness
-    printf '@test "sums_hold" add 1 2 = 3\n' > tests/fitness/sums.bats
-    printf '@test "subtracts" sub 5 3 = 2\n' > tests/calc.bats
-    echo '{{"removed":[{{"tests":["tests/calc.bats::adds","tests/calc.bats::adds_again"],"caught_by":"tests/fitness/sums.bats::sums_hold","break":{{"file":"calc.sh","line":1,"to":"add() {{ echo 0; }}"}}}}],"kept_unit":[{{"test":"tests/calc.bats::subtracts","why":"only it runs sub"}}],"left":["tests/old.bats::older repeats sums_hold"]}}' > '{record}' ;;
-  *"Your lens is tests"*)
-    printf '@test "adds" add 1 2 = 3\n' > tests/calc.bats
-    echo '{{"removed":[{{"tests":["adds_again","subtracts"],"break":{{"file":"calc.sh","line":1,"to":"add() {{ echo 0; }}"}}}}]}}' > '{record}' ;;
+  *"Your lens is pruning"*|*"super-code checked your work"*)
+    rm -f lib.sh; echo changed >> kept.txt; echo x > extra.txt; git add extra.txt ;;
 esac
-"#,
-        record = record.display()
-    );
-    fake.set("act", &format!("prompt=$(cat)\n{act}"));
+"#;
+    let fake = merged_with(&[], act);
     edit_table(
         &fake,
         &[
-            ONLY_ARCHITECTURE[0],
-            ONLY_ARCHITECTURE[1],
-            ONLY_ARCHITECTURE[2],
-            ONLY_ARCHITECTURE[3],
-            ONLY_ARCHITECTURE[4],
+            ("small_below: 50", "small_below: 1"),
+            (
+                "    - { lens: ergonomics, purpose: code-clean-ergonomics }\n",
+                "",
+            ),
             (
                 "    - { lens: architecture, purpose: code-clean-architecture }\n",
                 "",
             ),
+            ("    - { lens: tests, purpose: code-clean-tests }\n", ""),
             (
-                "      - { when: package.json,",
-                "      - { when: cover.sh, run: 'sh cover.sh' }\n      - { when: package.json,",
+                "    - { lens: commenting, purpose: code-clean-commenting }\n",
+                "",
+            ),
+            (
+                "  audit: { purpose: code-clean-audit, fix: freehand }\n",
+                "",
             ),
         ],
     );
-
     let report = fake.stdout_of(&["packets", "verify", "1"]);
-
-    let retry = fs::read_to_string(fake.project_file(".super-code/jobs/1/clean/tests-retry.md"))
+    let retry = fs::read_to_string(fake.project_file(".super-code/jobs/1/clean/prune-retry.md"))
         .expect("the retry's prompt");
     for fault in [
-        "removes or renames tests/calc.bats::subtracts, which a must's command names",
-        "1 line(s) a test ran before are run by no test now: calc.sh:2",
+        "changes kept.txt, which the job did not change",
+        "adds extra.txt, a file the job did not make",
     ] {
-        assert!(retry.contains(fault), "no `{fault}` in:\n{retry}");
+        assert!(
+            retry.contains(fault),
+            "a lens out of its scope: no `{fault}` in:\n{retry}"
+        );
     }
-    let has = |text: &str| assert!(report.contains(text), "no `{text}` in:\n{report}");
-    has("after one retry, committed ");
-    has(
-        "tests in the files of the job and the lens (counted): 3 -> 2; before: integration 0, contract 0, fitness 0, unit 0, other 3; after: integration 0, contract 0, fitness 1, unit 0, other 1\n",
-    );
-    has(
-        "coverage by `sh cover.sh`, lines outside test files: 2 of 2 before, 2 of 2 after; lines run before and not after: 0\n",
-    );
-    has(
-        "breaks run by super-code, each caught: calc.sh:1 (for tests/calc.bats::adds, tests/calc.bats::adds_again; caught by tests/fitness/sums.bats::sums_hold)\n",
-    );
-    has("unit test kept (its word): tests/calc.bats::subtracts: only it runs sub\n");
-    has("left, though it should go (its word): tests/old.bats::older repeats sums_hold");
-    assert!(report.starts_with("NOT DONE: "), "{report}");
-    has(
-        "  - The tests lens left a test that should go (its word): tests/old.bats::older repeats sums_hold\n",
-    );
-    assert_eq!(
-        git(&fake, &["show", "super-code/1/merged:calc.sh"]),
-        "add() { echo $(($1 + $2)); }\nsub() { echo $(($1 - $2)); }\n",
-        "the break is put back"
-    );
-    assert_eq!(
-        git(
-            &fake,
-            &["show", "super-code/1/merged:tests/fitness/sums.bats"]
+    assert!(
+        report.contains(
+            "The prune clean-up's work was not kept: discarded: after one retry, still: "
         ),
-        "@test \"sums_hold\" add 1 2 = 3\n"
+        "a lens out of its scope is discarded:\n{report}"
+    );
+    assert!(
+        !report.contains("deletes lib.sh"),
+        "a lens may delete a file the job added:\n{report}"
+    );
+    assert!(
+        git(&fake, &["show", "super-code/1/merged:lib.sh"]).contains("greet"),
+        "the lens's work out of scope is not kept"
     );
 }

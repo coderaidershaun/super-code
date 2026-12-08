@@ -31,25 +31,3 @@ pub enum Apply {
     #[serde(rename = "none")]
     Branch,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::orchestration::{DEFAULT_TEXT, Table};
-
-    #[test]
-    fn a_table_without_the_switches_asks_no_one_and_commits_the_result() {
-        let text = DEFAULT_TEXT.replace("confirm: none", "");
-        let table: Table = serde_yaml_ng::from_str(&text).expect("old table");
-        assert_eq!(table.confirm, Confirm::Nobody);
-        let text = DEFAULT_TEXT.replace("confirm: none", "confirm: person");
-        let table: Table = serde_yaml_ng::from_str(&text).expect("table");
-        assert_eq!(table.confirm, Confirm::Person);
-        let text = DEFAULT_TEXT.replace("apply: commit", "");
-        let table: Table = serde_yaml_ng::from_str(&text).expect("old table");
-        assert_eq!(table.apply, Apply::Commit);
-        let text = DEFAULT_TEXT.replace("apply: commit", "apply: none");
-        let table: Table = serde_yaml_ng::from_str(&text).expect("table");
-        assert_eq!(table.apply, Apply::Branch);
-    }
-}

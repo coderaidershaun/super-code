@@ -1,5 +1,10 @@
-//! A fake vendor CLI on `PATH` and a private run store, so a test sees exactly
-//! what `super-code` passed to the vendor and what it made of the vendor's output.
+//! Provides a fake vendor CLI on `PATH`, a private run store and the helpers every
+//! test target shares, to support tests that drive the built binary with no real
+//! vendor and no network so that a test sees exactly what `super-code` passed to
+//! the vendor and what it made of the vendor's output.
+
+pub mod job;
+pub mod streams;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -255,13 +260,24 @@ impl Fake {
     /// Starts `super-code` as [`Fake::super_code`] does and returns at once, so
     /// a test can act while the run is live.
     pub fn spawn_super_code(&self, args: &[&str]) -> std::process::Child {
+        self.spawn_with(args, &[])
+    }
+
+    /// As [`Fake::spawn_super_code`], with more variables, such as the packet
+    /// and run of an orchestrator.
+    pub fn spawn_with(&self, args: &[&str], variables: &[(&str, &str)]) -> std::process::Child {
         let path = format!("{}:/usr/bin:/bin", self.dir.path().join("bin").display());
-        std::process::Command::new(assert_cmd::cargo::cargo_bin("super-code"))
+        let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("super-code"));
+        for variable in HARNESS_VARIABLES.iter().chain(&GIT_REPOSITORY_VARIABLES) {
+            command.env_remove(variable);
+        }
+        command
             .args(args)
             .current_dir(self.dir.path().join("work"))
             .env("PATH", path)
             .env("FAKE_STATE", self.dir.path().join("state"))
             .env("SUPER_CODE_STORE", self.dir.path().join("store"))
+            .envs(variables.iter().copied())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -269,19 +285,38 @@ impl Fake {
             .expect("start super-code")
     }
 
+    /// Lets every fake vendor that waits on the `hold` file end.
+    pub fn release(&self) {
+        let _ = fs::remove_file(self.dir.path().join("state/hold"));
+    }
+
     /// Waits until no run of the store is live: the orchestrators that
     /// `packets start` left running have ended, however slowly the machine
     /// started them. A test that goes on before that races them.
     pub fn wait_for_runs_to_end(&self) {
-        let started = std::time::Instant::now();
-        loop {
-            let runs = self.stdout_of(&["watch", "--once"]);
-            if !runs.contains("status=running") {
-                return;
-            }
-            assert!(started.elapsed().as_secs() < 300, "still running: {runs}");
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        wait_until("every run of the store ends", || {
+            !self
+                .stdout_of(&["watch", "--once"])
+                .contains("status=running")
+        });
+    }
+
+    /// The record of run `run`, as `super-code show <run> --json` prints it.
+    pub fn record(&self, run: &str) -> Value {
+        serde_json::from_str(&self.stdout_of(&["show", run, "--json"])).expect("a JSON record")
+    }
+
+    /// Runs `super-code` with `args`, expects it to exit with `code`, and
+    /// returns its stderr.
+    pub fn refused(&self, args: &[&str], code: i32) -> String {
+        let output = self.super_code(args).output().expect("super-code runs");
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "super-code {args:?}: {stderr}"
+        );
+        stderr
     }
 
     /// Runs `super-code` with `args`, expects success, and returns its stdout.
@@ -318,9 +353,23 @@ pub fn timed_out(
     attempt.expect("an attempt was made")
 }
 
+/// Asks `done` every 100 ms until it holds, and fails naming `what` when it
+/// has not after 300 s: a loaded machine starts a fake vendor slowly, so a
+/// test waits for what it needs, never for a guessed time.
+pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !done() {
+        assert!(
+            started.elapsed().as_secs() < 300,
+            "waited 300 s, and still not: {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 pub fn fixture_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/run/fixtures")
+        .join("tests/fixtures")
         .join(name)
 }
 
