@@ -54,9 +54,48 @@ pub fn run(cwd: &Path, options: &WatchOptions) -> Result<(), Error> {
     }
     loop {
         let lines = view(&store, &mut watched)?;
-        print_to_stdout(&format!("{CLEAR_SCREEN}{lines}"))?;
+        let header = header(&store, &lines)?;
+        print_to_stdout(&format!("{CLEAR_SCREEN}{header}{lines}"))?;
         thread::sleep(REDRAW_INTERVAL);
     }
+}
+
+/// How many ended runs the header of an idle view lists.
+const RECENT_RUNS: usize = 5;
+
+/// What a person sees above the runs, on a terminal only: which store is
+/// watched, and, when nothing is in progress, why the view is empty and what
+/// was last recorded. Without it an idle view is a blank screen, which reads
+/// as a fault, and a view opened in the wrong folder cannot be told from one.
+fn header(store: &Store, lines: &str) -> Result<String, Error> {
+    let recorded = store.runs(None, None, NEWEST_RUNS)?;
+    let running = recorded.iter().filter(|run| run.status == "running");
+    let mut header = format!(
+        "super-code watch  store={}  runs_recorded={}  in_progress={}\n",
+        store.path().display(),
+        recorded.len(),
+        running.count()
+    );
+    for job in store.jobs()? {
+        header.push_str(&format!("job={} status={}\n", job.id, job.status));
+    }
+    if !lines.is_empty() {
+        return Ok(header + "\n");
+    }
+    header.push_str(match recorded.is_empty() {
+        true => {
+            "\nThis store holds no run. Runs are recorded in the folder where super-code \
+             was started, so watch from the root of the project that runs the job.\n"
+        }
+        false => {
+            "\nNo run is in progress. A line shows here while an agent that super-code \
+             started is at work; the session you talk to is not such a run.\n"
+        }
+    });
+    for run in recorded.iter().take(RECENT_RUNS) {
+        header.push_str(&format!("ended {}\n", identity_fields(run)));
+    }
+    Ok(header)
 }
 
 /// The lines of the runs in progress, and of the runs in `watched` that have
@@ -155,4 +194,25 @@ fn watch_line(store: &Store, run: &RunRecord) -> Result<String, Error> {
         optional_field("cost_usd", run.cost_usd.as_ref()),
     ]);
     Ok(fields.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_idle_view_says_which_store_it_watches_and_why_it_is_empty() {
+        let folder = tempfile::tempdir().expect("create tempdir");
+        let store = Store::open(folder.path()).expect("open store");
+
+        let idle = header(&store, "").expect("header");
+        let busy = header(&store, "purpose=code-writing run=1\n").expect("header");
+
+        let first = idle.lines().next().expect("a first line");
+        assert!(first.starts_with("super-code watch  store="));
+        assert!(first.contains(&store.path().display().to_string()));
+        assert!(first.ends_with("runs_recorded=0  in_progress=0"));
+        assert!(idle.contains("This store holds no run."));
+        assert!(!busy.contains("holds no run"));
+    }
 }
