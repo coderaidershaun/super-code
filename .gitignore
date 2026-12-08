@@ -1,1 +1,3 @@
 /target
+# Reports that agents leave at the top while they work; never part of the repository.
+/.scratch-*.md
