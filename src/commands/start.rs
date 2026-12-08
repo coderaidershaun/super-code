@@ -1,5 +1,5 @@
 //! Provides `super-code start`, the first step of a job typed as `/super-code <request>`,
-//! to support an orchestrator in any vendor's session so that it receives the request
+//! to support a lead in any vendor's session so that it receives the request
 //! fitted to its model, its skill files and a job folder before it does anything.
 
 use std::fs;
@@ -21,11 +21,11 @@ use crate::vendors::{Effort, VendorName, harness_of_environment};
 /// The purpose of the agent that receives a person's request: the lead.
 pub const LEAD: &str = "code-lead";
 
-/// Start a job from a person's request: fit it to the orchestrator's model, make a job folder, and print the orchestrator's task with its skill files.
+/// Start a job from a person's request: fit it to the lead's model, make a job folder, and print the lead's task with its skill files.
 #[derive(clap::Args)]
 #[command(after_help = "\
 This is what `/super-code <request>` runs; `super-code init` writes that command for each
-vendor. The orchestrator is the agent of the session the command runs in.
+vendor. The lead is the agent of the session the command runs in.
 
 Its vendor is --vendor, else the vendor whose session runs this command (found from the
 environment). Its model and effort are --model and --effort, else what the session exposes
@@ -34,21 +34,21 @@ the same vendor. What is still unknown takes the vendor's notes in config-prompt
 
 The request is checked by system-1 and, on yes, rewritten by prompt-improve with the notes of
 config-prompt.yaml. The job folder .super-code/jobs/<N>/ holds prompt.md, the request as typed, and
-improved.md when it was rewritten; the orchestrator saves the brief there as brief.md.
+improved.md when it was rewritten; the lead saves the brief there as brief.md.
 
 stdout: the note that names the skill files of code-lead, the job folder, and the
 task. Notes on stderr. A check or improver that fails, or skills that cannot be fetched, are
 reported on stderr and do not stop the job.")]
 pub struct StartOptions {
-    /// The vendor of the orchestrator's session [default: found from the environment]
+    /// The vendor of the lead's session [default: found from the environment]
     #[arg(long, value_enum)]
     vendor: Option<VendorName>,
 
-    /// The orchestrator's model, in the vendor's own naming
+    /// The lead's model, in the vendor's own naming
     #[arg(long)]
     model: Option<String>,
 
-    /// The orchestrator's effort
+    /// The lead's effort
     #[arg(long, value_enum)]
     effort: Option<Effort>,
 
@@ -116,15 +116,13 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
             Ok(ingested) => ingested.map(|ingested| ingested.preface()),
             Err(error) => {
                 warn(&format!(
-                    "warning: the orchestrator's skills were not fetched: {error}"
+                    "warning: the lead's skills were not fetched: {error}"
                 ));
                 None
             }
         },
         Err(error) => {
-            warn(&format!(
-                "warning: {error}; the orchestrator gets no skills"
-            ));
+            warn(&format!("warning: {error}; the lead gets no skills"));
             None
         }
     };
@@ -141,12 +139,12 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
 }
 
 /// A line on stderr. stdout is the task, so stderr is where the person and
-/// the orchestrator learn what was done; it cannot carry an error further.
+/// the lead learn what was done; it cannot carry an error further.
 fn warn(line: &str) {
     let _ = writeln!(std::io::stderr(), "{}", line.replace(['\r', '\n'], " "));
 }
 
-/// The orchestrator as far as it is known. The config's model and effort are
+/// The lead as far as it is known. The config's model and effort are
 /// used only when the config names the vendor of this session.
 fn receiver(options: &StartOptions, orchestration: Option<&Resolved>) -> Result<Receiver, Error> {
     let vendor = options

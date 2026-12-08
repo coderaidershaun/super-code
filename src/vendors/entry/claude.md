@@ -1,7 +1,7 @@
 ---
-description: Start a super-code job - fit your request to the orchestrator, agree a brief, and size the work
+description: Run a super-code job - agree the work, then build it, check it, clean it up and commit it
 argument-hint: <what you want done>
-allowed-tools: Bash(super-code start:*), Bash(super-code orchestrators:*)
+allowed-tools: Bash(super-code start:*), Bash(super-code orchestrators:*), Bash(super-code packets:*)
 ---
 
 ```!

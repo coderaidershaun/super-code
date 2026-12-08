@@ -32,12 +32,12 @@ fn init_sets_a_project_up_once_and_never_overwrites_a_persons_file() {
     let agents = fs::read_to_string(fake.project_file(AGENTS_ENTRY)).expect("skill file");
     assert!(
         claude.contains("```!\nsuper-code start --vendor claude <<'SUPER_CODE_REQUEST'\n$ARGUMENTS\nSUPER_CODE_REQUEST\n```")
-            && claude.contains("SUPER_CODE_REQUEST\n```\n\nYou are the orchestrator"),
+            && claude.contains("SUPER_CODE_REQUEST\n```\n\nYou are the lead"),
         "claude's command starts super-code with the request:\n{claude}"
     );
     assert!(
         agents.starts_with("---\nname: super-code\n")
-            && agents.contains("outside the sandbox.\n\nYou are the orchestrator"),
+            && agents.contains("outside the sandbox.\n\nYou are the lead"),
         "the shared skill:\n{agents}"
     );
     for (name, text) in [("claude", &claude), ("agents", &agents)] {

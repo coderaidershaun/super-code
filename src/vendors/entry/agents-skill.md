@@ -1,6 +1,6 @@
 ---
 name: super-code
-description: Start a super-code job from the person's request - fit the request to the orchestrator, agree a brief, and size the work. Use when the person types /super-code or $super-code with a request.
+description: Run a super-code job from the person's request - agree the work, then build it, check it, clean it up and commit it. Use when the person types /super-code or $super-code with a request.
 ---
 
 First run `super-code start` with the person's request on stdin, exactly as they wrote it after the command name:
