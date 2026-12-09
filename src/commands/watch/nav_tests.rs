@@ -84,13 +84,13 @@ fn counted(mut run: RunRecord, output: i64, from: &str, status: &str) -> RunReco
 /// started a helper, and a clean-up. Run 7 started on its own, outside any job.
 pub(super) fn sample() -> WatchData {
     let mut worker = run(4, "freehand", Some(3), Some("1"));
-    worker.skills = ["code-essentials", "code-tdd", "code-philosophy"]
+    worker.skills = ["code-essentials-kit", "test-tdd", "code-simplicity"]
         .map(str::to_owned)
         .to_vec();
-    worker.skills_read = vec!["code-tdd/SKILL.md".to_owned()];
+    worker.skills_read = vec!["test-tdd/SKILL.md".to_owned()];
     let mut clean = run(6, "code-clean-orchestration", None, Some("1"));
-    clean.skills = vec!["code-smells".to_owned()];
-    clean.skills_read = vec!["code-smells/SKILL.md".to_owned()];
+    clean.skills = vec!["audit-smells-kit".to_owned()];
+    clean.skills_read = vec!["audit-smells-kit/SKILL.md".to_owned()];
     let runs = vec![
         run(7, "freehand", None, None),
         clean,
@@ -212,9 +212,9 @@ fn the_tree_hangs_names_and_counts_each_run_and_the_keys_move_through_it() {
     assert_eq!(
         worker.skills,
         [
-            opened("code-essentials", false),
-            opened("code-tdd", true),
-            opened("code-philosophy", false)
+            opened("code-essentials-kit", false),
+            opened("test-tdd", true),
+            opened("code-simplicity", false)
         ],
         "the worker's skills, the opened one marked"
     );

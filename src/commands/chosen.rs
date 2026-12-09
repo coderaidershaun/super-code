@@ -49,7 +49,7 @@ pub(super) fn chosen_from(run: &RunRecord) -> String {
     text
 }
 
-/// `code-smells, from a concern`, or `none, from the config`.
+/// `audit-smells-kit, from a concern`, or `none, from the config`.
 pub(super) fn skills_text(run: &RunRecord) -> String {
     let skills = match run.skills.is_empty() {
         true => "none".to_owned(),

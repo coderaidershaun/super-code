@@ -293,7 +293,7 @@ The feature orchestrator itself, on the same kind of job, cost $0.35 on its defa
 
 ### Skills
 
-A skill is a folder of Markdown rules, such as `code-tdd`. Skills come from [super-skills](https://github.com/coderaidershaun/super-skills). A config lists the skills for each purpose by name. When a run starts, `super-code` fetches those skills and tells the agent where to read them. This works the same way for every vendor. While the run goes, it notes each skill file that a tool call of the agent names, so `show` and `watch` tell the skills given from the skills opened.
+A skill is a folder of Markdown rules, such as `test-tdd`. Skills come from [super-skills](https://github.com/coderaidershaun/super-skills). A config lists the skills for each purpose by name. When a run starts, `super-code` fetches those skills and tells the agent where to read them. This works the same way for every vendor. While the run goes, it notes each skill file that a tool call of the agent names, so `show` and `watch` tell the skills given from the skills opened.
 
 ## What happens when a run starts
 

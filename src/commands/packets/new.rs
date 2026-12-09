@@ -17,7 +17,7 @@ use crate::store::Store;
 const AUTHORING: &str = "\
 Write one packet for each orchestrator, in its folder below.
 - job.md: the clear prompt for the part of the brief that this orchestrator owns.
-- validation.yaml: what correct output of that part looks like, by the prompt-validation skill; its format, its place and its rules are those in the comments of the file, not the skill's.
+- validation.yaml: what correct output of that part looks like, by the agent-prompt-validation skill; its format, its place and its rules are those in the comments of the file, not the skill's.
 Then run `super-code packets ready <job>`. Show its output to the person, unchanged, and run the line it ends with; only when it ends with a choice, ask the person that choice, as options to pick from.";
 
 /// # Errors

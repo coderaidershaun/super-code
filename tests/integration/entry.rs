@@ -15,7 +15,7 @@ use crate::support::{Fake, events, fitted_run, only, stderr_of};
 const CONFIG: &str = "\
 system-1: { vendor: claude, model: haiku, effort: low }
 prompt-improve: { vendor: claude, model: sonnet, effort: medium }
-code-lead: { vendor: claude, model: opus, effort: high, skills: [code-essentials] }
+code-lead: { vendor: claude, model: opus, effort: high, skills: [code-essentials-kit] }
 ask-claude: { vendor: claude, model: haiku, effort: low }
 freehand: { vendor: claude, model: haiku, effort: low }
 ";
@@ -248,14 +248,14 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
     fake.install_super_skills();
     fake.write_config(
         "default",
-        "tier-small: { vendor: claude, model: haiku, effort: low, skills: [code-essentials] }\n",
+        "tier-small: { vendor: claude, model: haiku, effort: low, skills: [code-essentials-kit] }\n",
     );
     let stream = fake.stdout_of(&[
         "run",
         "--tier",
         "small",
         "--skills",
-        "code-tdd",
+        "test-tdd",
         "Add a test.",
     ]);
     let started = only(&events(&stream), "started").clone();
@@ -264,7 +264,7 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
         (
             &serde_json::json!("tier-small"),
             &serde_json::json!("haiku"),
-            &serde_json::json!(["code-tdd"])
+            &serde_json::json!(["test-tdd"])
         ),
         "a tier runs its model with the skills given in place of the purpose's"
     );
@@ -284,7 +284,7 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
     );
     fake.write_config(
         "default",
-        "tier-small: { vendor: claude, model: haiku, effort: low, skills: [code-essentials] }\n\
+        "tier-small: { vendor: claude, model: haiku, effort: low, skills: [code-essentials-kit] }\n\
          tier-challenger: { vendor: claude, model: opus, effort: high }\n",
     );
     assert_eq!(
@@ -378,7 +378,7 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.starts_with("Before you start, read each of these skill files")
-            && stdout.contains("/skills-store/abc123def456/code-essentials/SKILL.md")
+            && stdout.contains("/skills-store/abc123def456/code-essentials-kit/SKILL.md")
             && stdout.ends_with("Job folder: .super-code/jobs/1\n\nAdd a --json flag to show.\n"),
         "start prints the skills, the job folder and the request:\n{stdout}\n{}",
         stderr_of(&output)
@@ -439,7 +439,7 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
     // A lead whose skills cannot be had starts no job, and the error names the fix.
     fake.write_config(
         "default",
-        &CONFIG.replace("[code-essentials]", "[code-magic]"),
+        &CONFIG.replace("[code-essentials-kit]", "[code-magic]"),
     );
     let refused = fake.refused(&["start", "--vendor", "claude", "next"], 1);
     assert!(

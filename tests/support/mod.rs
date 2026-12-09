@@ -85,7 +85,7 @@ input=$(cat)
 printf '%s\n' "$input" >> "$FAKE_STATE/skills-calls"
 version="sha256:abc123def4567890"
 case "$2" in
-  head) echo "{\"version\":\"$version\",\"names\":[\"design-grill-me\",\"prompt-validation\",\"code-essentials\",\"code-tdd\",\"code-smells\",\"code-ergonomics\",\"code-philosophy\",\"code-improve-codebase-architecture\",\"code-tests-unit-testing\",\"code-tests-fitness-functions\",\"code-tests-contract-seams\",\"code-tests-integration-testing\",\"code-commenting\"]}" ;;
+  head) echo "{\"version\":\"$version\",\"names\":[\"design-grill-me\",\"agent-prompt-validation\",\"code-essentials-kit\",\"test-tdd\",\"audit-smells-kit\",\"code-names-and-types\",\"code-simplicity\",\"audit-architecture-kit\",\"test-kinds\",\"code-comments\"]}" ;;
   ingest) echo "{\"version\":\"$version\",\"dir\":\"/skills-store/abc123def456\",\"files\":[]}" ;;
   *) echo '{"code":"unknown_tool","message":"no such tool"}'; exit 1 ;;
 esac
