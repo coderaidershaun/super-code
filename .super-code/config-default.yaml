@@ -19,25 +19,40 @@ code-lead:
 
 # One orchestrator for each feature, started by `super-code packets start`. It manages and
 # judges by policy.md: it starts agents, reads their work, and records the checks. It never
-# writes the work, so it need not out-rank its workers.
+# writes the work. It runs on the strong tier's model at medium, judgement: it reads and
+# applies the whole policy, and Anthropic measured a strong orchestrator of cheaper workers
+# at a third less cost for the same score, and a frontier one at more cost for the same.
+# Cost: an Opus turn costs about twice a Sonnet turn, at a lower effort.
 code-orchestration:
   vendor: claude
-  model: sonnet
-  effort: high
+  model: opus
+  effort: medium
   skills: []
 
 # The clean-up after the validated commit: one orchestrator that plans the concerns of
 # config-orchestration.yaml by policy.md, starts agents on tiers, and keeps their work only
-# through `super-code clean keep`. It never writes the work.
+# through `super-code clean keep`. It never writes the work. Model and effort as above.
 code-clean-orchestration:
   vendor: claude
-  model: sonnet
-  effort: high
+  model: opus
+  effort: medium
   skills: []
 
 # The tiers an orchestrator starts agents on, `super-code run --tier <tier>`; policy.md says
-# which work each is for. Map each to the vendor and model you want; the effort is the
-# tier's default, and the orchestrator may set another with --effort.
+# which work each is for. Map each to the vendor and model you want. The effort is where the
+# tier starts: the policy's ladder raises it one level after a failure, so start where the
+# vendor says its model does agentic coding, not at its top. Each vendor's current models,
+# from its own docs (docs/policy-evidence.md), and the effort to start each at:
+#
+#   tier      claude        codex, copilot (GPT)   agy, copilot (Gemini)
+#   frontier  fable  medium gpt-6.2-astra medium   gemini-4-carbon   medium (high is its top)
+#   strong    opus   medium gpt-6.2-sol   medium   gemini-4-neon     high
+#   standard  sonnet medium gpt-6.1-terra medium   gemini-4-hydrogen high
+#   small     haiku  medium gpt-6-luna    high     gemini-4-hydrogen low (judgement: none smaller in agy)
+#
+# Gemini has no max, and Carbon no xhigh: a vendor refuses a level its model lacks, and the
+# policy then skips that rung. `super-code vendors <vendor>` lists the models and levels the
+# installed CLI offers; Codex's catalog may lag the docs.
 tier-small:
   vendor: claude
   model: haiku
@@ -59,8 +74,12 @@ tier-strong:
 tier-frontier:
   vendor: claude
   model: fable
-  effort: high
+  effort: medium
   skills: []
+
+# The policy's `challenger` runs on `--tier challenger`: tier-challenger when a config names
+# it, else tier-frontier. Name it as a top model of another family, for example:
+# tier-challenger: { vendor: codex, model: gpt-6.2-astra, effort: medium, skills: [] }
 
 # Rewrites a prompt that system-1 found needs improving for its model (`run --fit-prompt improve`).
 prompt-improve:

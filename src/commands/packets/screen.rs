@@ -9,7 +9,7 @@ use super::super::config::configs_of;
 use super::super::run::{CLEAN_ORCHESTRATION, ORCHESTRATION};
 use super::super::stdout::print_to_stdout;
 use super::{JobPlace, packets_of};
-use crate::config::{TIERS, policy, tier_purpose};
+use crate::config::{CHALLENGER, TIERS, policy, tier_purpose};
 use crate::error::Error;
 use crate::packets::validation::{Check, Level, Validation};
 use crate::packets::{FITTED_FILE, JOB_FILE, VALIDATION_FILE, read_validation, sha256};
@@ -41,6 +41,13 @@ pub(super) fn setup_lines(project: &Path, config: &str) -> Result<Vec<String>, E
     for tier in TIERS {
         tiers.push(format!("{tier} {}", triple(&tier_purpose(tier))?));
     }
+    let challenger = configs.resolve_tier(config, CHALLENGER)?.agent;
+    tiers.push(format!(
+        "{CHALLENGER} {}/{}/{}",
+        challenger.vendor.as_str(),
+        challenger.model,
+        challenger.effort.as_str()
+    ));
     Ok(vec![
         format!(
             "Orchestrators: {}, and the clean-up {}, by .super-code/{} (sha {}).",

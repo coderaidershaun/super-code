@@ -34,7 +34,8 @@ use recorder::Recorder;
 The config file .super-code/config-<CONFIG>.yaml gives the purpose its vendor, model, effort
 and skills; a purpose it leaves out comes from config-default.yaml. `super-code config list`
 shows the purposes. --tier <tier> runs the purpose tier-<tier>: small, standard, strong or
-frontier, as policy.md describes them. The caller does not choose the model; --vendor,
+frontier, as policy.md describes them, or challenger: tier-challenger when a config names it
+(a top model of another family), else tier-frontier. The caller does not choose the model; --vendor,
 --model and --effort override one field each and are recorded as overrides. --skills
 replaces the purpose's skills, at most skills_max of config-orchestration.yaml; a skill
 the library does not hold refuses the run.
@@ -61,7 +62,7 @@ pub struct RunOptions {
     #[arg(long, required_unless_present_any = ["resume", "tier"], value_parser = purpose_name)]
     purpose: Option<String>,
 
-    /// The tier of model to run: small, standard, strong or frontier
+    /// The tier of model to run: small, standard, strong, frontier or challenger
     #[arg(long, conflicts_with_all = ["purpose", "resume"], value_parser = tier_name)]
     tier: Option<String>,
 
@@ -147,12 +148,13 @@ pub(in crate::commands) fn short_label(text: &str) -> Result<String, String> {
 }
 
 fn tier_name(text: &str) -> Result<String, String> {
-    if crate::config::TIERS.contains(&text) {
+    if crate::config::TIERS.contains(&text) || text == crate::config::CHALLENGER {
         return Ok(text.to_owned());
     }
     Err(format!(
-        "a tier is one of: {}",
-        crate::config::TIERS.join(", ")
+        "a tier is one of: {}, {}",
+        crate::config::TIERS.join(", "),
+        crate::config::CHALLENGER
     ))
 }
 

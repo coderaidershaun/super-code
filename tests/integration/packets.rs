@@ -186,7 +186,8 @@ fn a_job_is_made_ready_only_when_every_packet_keeps_the_rules_and_its_screen_is_
              claude/sonnet/high, by .super-code/policy.md (sha "
         ) && screen.contains(
             "Tiers they start agents on: small claude/haiku/low, standard claude/sonnet/medium, \
-             strong claude/opus/high, frontier claude/fable/high.\no1 \"Hello file\"\n"
+             strong claude/opus/high, frontier claude/fable/high, challenger claude/fable/high.\n\
+             o1 \"Hello file\"\n"
         ) && screen
             .contains("   M1 `out.txt` holds the word hello.\n      run: grep -q hello out.txt\n")
             && screen.contains("   + 1 negotiable (super-code packets show 1 --all)"),
