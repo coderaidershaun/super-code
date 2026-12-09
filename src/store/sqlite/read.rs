@@ -62,6 +62,7 @@ fn run_of(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
         job: row.get("job")?,
         packet: row.get("packet")?,
         step: row.get("step")?,
+        skills_from: row.get("skills_from")?,
         skills_read: skills_read
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default(),
@@ -126,7 +127,8 @@ impl Sqlite {
              tokens_output, tokens_cache_read, tokens_cache_write, tokens_reasoning, \
              tokens_from, cost_usd, cwd, command, '' AS prompt, \
              substr(final_message, 1, {BRIEF_MESSAGE}) AS final_message, parent, \
-             recorder_pid, job, packet, skills_read, step, {} FROM run ORDER BY id DESC LIMIT ?1",
+             recorder_pid, job, packet, skills_read, step, skills_from, {} FROM run \
+             ORDER BY id DESC LIMIT ?1",
             elapsed_ms!()
         );
         let runs = self.connection.prepare(&query).and_then(|mut statement| {

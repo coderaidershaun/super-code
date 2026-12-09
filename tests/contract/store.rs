@@ -57,7 +57,7 @@ fn a_run_is_recorded_once_and_every_command_reads_it_the_same_way() {
     assert_eq!(
         lines[4..],
         [
-            "config=default config_file=config-default.yaml overridden=- skills=- skills_version=- skills_read=-",
+            "config=default config_file=config-default.yaml overridden=- skills=- skills_version=- skills_read=- skills_from=config",
             "inexact=-",
             &format!("cwd={}", fake.work().display()),
             "command=\"claude -p --output-format stream-json --verbose \
@@ -404,7 +404,7 @@ fn a_store_of_an_older_version_keeps_its_runs_and_one_of_another_version_is_refu
     let version: i64 = upgraded
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 11, "the store is of the current version");
+    assert_eq!(version, 12, "the store is of the current version");
     let unread: i64 = upgraded
         .query_row(
             "SELECT count(*) FROM pragma_table_info('clean_step') WHERE name = 'commit_hash'",

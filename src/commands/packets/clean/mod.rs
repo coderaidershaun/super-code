@@ -154,6 +154,8 @@ pub(super) struct Done {
     pub(super) status: &'static str,
     pub(super) runs: Vec<i64>,
     pub(super) detail: String,
+    /// The lines a change added and removed, for a step that offered one.
+    pub(super) lines: Option<(i64, i64)>,
 }
 
 impl Done {
@@ -162,6 +164,7 @@ impl Done {
             status,
             runs: runs.to_vec(),
             detail,
+            lines: None,
         }
     }
 }
@@ -293,6 +296,8 @@ impl<'a> Cleanup<'a> {
             purpose: concern,
             runs: &done.runs,
             detail: &done.detail,
+            added: done.lines.map(|(added, _)| added),
+            removed: done.lines.map(|(_, removed)| removed),
         })
     }
 }

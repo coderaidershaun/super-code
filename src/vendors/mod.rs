@@ -202,6 +202,9 @@ pub struct Facts {
     pub subagent_tools: &'static [&'static str],
     /// How [`Request::no_subagents`] is applied, or why it cannot be.
     pub subagent_switch: &'static str,
+    /// True when a resumed session reports the cost of the whole session so
+    /// far, not of the resumed turn alone.
+    pub cost_is_session_total: bool,
 }
 
 /// What a vendor's interactive session tells a shell command it runs, and the

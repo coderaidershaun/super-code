@@ -93,6 +93,29 @@ pub(super) fn outcome(
     Ok(format!("{concern} {} recorded\n", outcome.as_str()))
 }
 
+/// The runs below the clean-up orchestrator that have ended and that no
+/// earlier keep names: the agents whose work this change holds.
+fn runs_since_last_keep(
+    cleanup: &Cleanup<'_>,
+    kept: &[crate::store::CleanStep],
+) -> Result<Vec<i64>, Error> {
+    let Some(orchestrator) = halt::calling_run() else {
+        return Ok(Vec::new());
+    };
+    let earlier: Vec<i64> = kept
+        .iter()
+        .filter(|step| step.step.starts_with("keep-"))
+        .flat_map(|step| step.runs.iter().copied())
+        .collect();
+    let mut runs: Vec<i64> = super::report::below(cleanup.store, orchestrator)?
+        .iter()
+        .filter(|run| run.status != "running" && !earlier.contains(&run.run))
+        .map(|run| run.run)
+        .collect();
+    runs.sort_unstable();
+    Ok(runs)
+}
+
 /// A new file that may be kept: in a folder of a file of the job's change,
 /// or below one, or named with `--outside`.
 fn may_add(cleanup: &Cleanup<'_>, outside: &[String], path: &str) -> bool {
@@ -187,6 +210,11 @@ pub(super) fn keep(
         + 1;
     let step = format!("keep-{number}");
     let at = position::KEEP + i64::try_from(number).unwrap_or(0);
+    let runs = runs_since_last_keep(cleanup, &kept)?;
+    let lines = Some((
+        i64::try_from(change.added).unwrap_or(i64::MAX),
+        i64::try_from(change.removed).unwrap_or(i64::MAX),
+    ));
     let files: Vec<&str> = change.files.iter().map(|(_, path)| path.as_str()).collect();
     if problems.is_empty() {
         // The subject says what changed, as a person reads it in `git log`;
@@ -221,7 +249,10 @@ pub(super) fn keep(
                 git::discard(tree).map_err(failed)?;
                 let short = &hash[..hash.len().min(10)];
                 let detail = format!("{short}: {subject}");
-                let done = Done::new("committed", &[], detail);
+                let done = Done {
+                    lines,
+                    ..Done::new("committed", &runs, detail)
+                };
                 cleanup.record(&step, at, Some(concern), &done)?;
                 return Ok(format!(
                     "kept {short}: every must passed and the change keeps to the limits\n"
@@ -240,12 +271,11 @@ pub(super) fn keep(
         .map(|problem| problem.lines().next().unwrap_or_default())
         .collect::<Vec<_>>()
         .join("; ");
-    cleanup.record(
-        &step,
-        at,
-        Some(concern),
-        &Done::new("discarded", &[], detail),
-    )?;
+    let done = Done {
+        lines,
+        ..Done::new("discarded", &runs, detail)
+    };
+    cleanup.record(&step, at, Some(concern), &done)?;
     Err(refused(format!(
         "super-code discarded the change, and the worktree is back at HEAD:\n{}",
         problems.join("\n")

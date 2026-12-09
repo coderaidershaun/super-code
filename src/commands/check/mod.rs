@@ -225,8 +225,26 @@ impl PacketPlace {
             source,
             phase,
             by_run: self.caller,
+            after_run: self.judged_run()?,
             tree_hash: None,
         })
+    }
+
+    /// The packet's newest agent that has ended: the run whose work a check
+    /// recorded now judges. The orchestrator and decisions do no work.
+    fn judged_run(&self) -> Result<Option<i64>, Error> {
+        let runs = self
+            .store
+            .runs_of_packet(&self.packet.job, &self.packet.id)?;
+        Ok(runs
+            .iter()
+            .rev()
+            .find(|run| {
+                run.status != "running"
+                    && run.step.is_none()
+                    && run.purpose != super::run::ORCHESTRATION
+            })
+            .map(|run| run.run))
     }
 
     pub(super) fn set_status(&self, status: &str) -> Result<(), Error> {

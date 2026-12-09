@@ -49,6 +49,7 @@ pub(super) fn run(id: i64, purpose: &str, parent: Option<i64>, job: Option<&str>
         packet: None,
         skills_read: Vec::new(),
         step: None,
+        skills_from: None,
     }
 }
 

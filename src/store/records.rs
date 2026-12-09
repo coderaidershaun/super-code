@@ -54,8 +54,11 @@ pub struct RunRecord {
     pub packet: Option<String>,
     /// The skill files a tool call of the agent named, as `<skill>/<file>`.
     pub skills_read: Vec<String>,
-    /// The step of the workflow a decision belongs to.
+    /// The step of the workflow a decision belongs to, or of an agent
+    /// super-code starts itself, such as `mend`.
     pub step: Option<String>,
+    /// Where the skills came from: `config`, `concern` or `caller`.
+    pub skills_from: Option<String>,
 }
 
 /// One line exactly as a vendor wrote it.
@@ -89,6 +92,9 @@ pub struct CleanStep {
     pub purpose: Option<String>,
     pub runs: Vec<i64>,
     pub detail: String,
+    /// The lines a kept change added and removed.
+    pub added: Option<i64>,
+    pub removed: Option<i64>,
 }
 
 /// A step to record.
@@ -100,6 +106,8 @@ pub struct NewCleanStep<'a> {
     pub purpose: Option<&'a str>,
     pub runs: &'a [i64],
     pub detail: &'a str,
+    pub added: Option<i64>,
+    pub removed: Option<i64>,
 }
 
 /// One request of a person, from its job folder on.
@@ -133,7 +141,18 @@ pub struct PacketRecord {
     pub run_id: Option<i64>,
     pub tree: Option<String>,
     pub branch: Option<String>,
-    pub step_up_told: bool,
+}
+
+/// A step-up super-code told an orchestrator, and the run that took it.
+#[derive(Serialize, Debug, Clone)]
+pub struct StepUp {
+    /// The round that was counted when it was told, and the must that failed;
+    /// `None` for one an older store recorded only as told.
+    pub round: Option<i64>,
+    pub check_id: Option<String>,
+    pub told_at: String,
+    /// The first agent of the packet started after it was told.
+    pub taken_by: Option<i64>,
 }
 
 /// One result of one check.
@@ -146,6 +165,9 @@ pub struct CheckRecord {
     pub source: String,
     pub phase: String,
     pub by_run: Option<i64>,
+    /// The packet's newest agent that had ended when the check was recorded:
+    /// the run whose work it judged.
+    pub after_run: Option<i64>,
     pub tree_hash: Option<String>,
     /// The round of the loop this result counted in; 0 when it did not count.
     pub counted: i64,
@@ -162,6 +184,7 @@ pub struct NewCheck<'a> {
     pub source: &'a str,
     pub phase: &'a str,
     pub by_run: Option<i64>,
+    pub after_run: Option<i64>,
     pub tree_hash: Option<&'a str>,
 }
 
@@ -173,7 +196,6 @@ pub enum PacketField {
     RunId,
     Tree,
     Branch,
-    StepUpTold,
 }
 
 /// A column of `job` that a command sets on its own.
@@ -209,6 +231,8 @@ pub struct NewRun<'a> {
     pub parent: Option<i64>,
     /// The step of the workflow a decision belongs to.
     pub step: Option<&'a str>,
+    /// Where the skills came from: `config`, `concern` or `caller`.
+    pub skills_from: &'a str,
     /// The job and packet the run works for: the packet's id, as `o1`.
     pub job: Option<&'a str>,
     pub packet: Option<&'a str>,
@@ -251,6 +275,43 @@ pub fn now_utc() -> String {
         of_day % 60,
         since.subsec_millis()
     )
+}
+
+/// Milliseconds since 1970 of a time as the stores write it; `None` for
+/// another form.
+#[must_use]
+pub fn millis_of(time: &str) -> Option<i64> {
+    let number = |range: std::ops::Range<usize>| time.get(range)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    let millis = number(20..23).unwrap_or(0);
+    // The count of days since 1970-01-01 of a civil date (Howard Hinnant's method).
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some(((days * 24 + hour) * 60 + minute) * 60_000 + second * 1_000 + millis)
+}
+
+/// The time from the first start of `runs` to the last end, or to now for one
+/// still at work: the time they took together, not the longest of them.
+#[must_use]
+pub fn wall_ms(runs: &[RunRecord]) -> i64 {
+    let spans: Vec<(i64, i64)> = runs
+        .iter()
+        .filter_map(|run| {
+            let start = millis_of(&run.started_at)?;
+            Some((start, start + run.elapsed_ms))
+        })
+        .collect();
+    let first = spans.iter().map(|(start, _)| *start).min();
+    let last = spans.iter().map(|(_, end)| *end).max();
+    match (first, last) {
+        (Some(first), Some(last)) => last - first,
+        _ => runs.iter().map(|run| run.elapsed_ms).max().unwrap_or(0),
+    }
 }
 
 /// A count too large for a signed 64-bit integer is stored as the largest.

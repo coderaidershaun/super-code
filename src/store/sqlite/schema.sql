@@ -62,8 +62,12 @@ CREATE TABLE IF NOT EXISTS run (
     skills_read    TEXT,
     -- The step of the workflow a decision of super-code's own belongs to,
     -- such as 'fit-request' or 'count-orchestrators'; 'ask' for an agent's own
-    -- `super-code decision`. NULL = not a decision, or an older run.
-    step           TEXT
+    -- `super-code decision`; 'mend' or 'resolve' for an agent super-code starts
+    -- itself at a job's end. NULL = an agent started by another, or an older run.
+    step           TEXT,
+    -- Where the skills came from: 'config' (the purpose's own), 'concern' (all
+    -- listed by a clean-up concern) or 'caller' (named by --skills otherwise).
+    skills_from    TEXT
 );
 
 -- The normalised stream of a run: each row is one printed JSON line.
@@ -154,7 +158,6 @@ CREATE TABLE IF NOT EXISTS packet (
     run_id          INTEGER,
     tree            TEXT,
     branch          TEXT,
-    step_up_told    INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (job, id)
 ) WITHOUT ROWID;
 
@@ -171,11 +174,27 @@ CREATE TABLE IF NOT EXISTS check_record (
     -- work: while the work goes on; done: at `check done`; verify: on the merged tree.
     phase     TEXT    NOT NULL CHECK (phase IN ('work', 'done', 'verify')),
     by_run    INTEGER,
+    -- The packet's newest agent that had ended when this was recorded: the run
+    -- whose work the check judged.
+    after_run INTEGER,
     -- The tree the check ran on, from `git write-tree`, when known.
     tree_hash TEXT,
     -- The round of the loop this record ended; 0 when it ended none.
     counted   INTEGER NOT NULL DEFAULT 0,
     at        TEXT    NOT NULL
+);
+
+-- Each step-up super-code told an orchestrator: when a must failed
+-- loop.step_up_after counted rounds in a row; and the packet's first agent
+-- started after it, which took it.
+CREATE TABLE IF NOT EXISTS step_up (
+    id       INTEGER NOT NULL PRIMARY KEY,
+    job      TEXT    NOT NULL,
+    packet   TEXT    NOT NULL,
+    round    INTEGER,
+    check_id TEXT,
+    told_at  TEXT    NOT NULL,
+    taken_by INTEGER
 );
 
 -- Each step of a job's clean-up, in order: the plan, each change kept or discarded,
@@ -192,6 +211,9 @@ CREATE TABLE IF NOT EXISTS clean_step (
     runs     TEXT    NOT NULL,
     -- What the report says of the step.
     detail   TEXT    NOT NULL,
+    -- The lines a kept change added and removed.
+    added    INTEGER,
+    removed  INTEGER,
     at       TEXT    NOT NULL,
     PRIMARY KEY (job, step)
 ) WITHOUT ROWID;

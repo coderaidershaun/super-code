@@ -133,7 +133,7 @@ impl<'a> Mending<'a> {
             &setting,
             self.merged,
             (&name, &label),
-            purpose,
+            (purpose, Some(crate::commands::run::MEND)),
             &prompt,
             self.seconds,
         )?;
@@ -145,12 +145,8 @@ impl<'a> Mending<'a> {
             // Half a change from a run that did not end is nobody's work.
             git::discard(self.merged).map_err(failed)?;
         }
-        let recorded = self.store.runs(None, 50)?;
-        let recorded: Vec<_> = recorded
-            .into_iter()
-            .filter(|run| run.run == ran.run)
-            .collect();
-        let time = recorded.first().map_or(0, |run| run.elapsed_ms);
+        let recorded = vec![self.store.run(Some(ran.run))?];
+        let time = recorded[0].elapsed_ms;
         Ok(format!(
             "Fix {number} on the merged tree: run {} ({purpose}) was given {names}; it ended {} \
              ({}, {}).\n",

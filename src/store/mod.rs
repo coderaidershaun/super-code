@@ -25,7 +25,7 @@ pub use self::sqlite::DATABASE_FILE;
 
 pub use self::records::{
     CheckRecord, CleanStep, FieldValue, JobField, JobRecord, NewCheck, NewCleanStep, NewRun,
-    OpenHalt, PacketField, PacketRecord, RawLine, RunRecord, now_utc,
+    OpenHalt, PacketField, PacketRecord, RawLine, RunRecord, StepUp, millis_of, now_utc, wall_ms,
 };
 
 /// The back end that holds the records: the only thing a [`Store`] chooses.
@@ -152,6 +152,12 @@ operations! {
     fn mark_counted(&self, record: i64, round: i64, tree_hash: Option<&str>) -> Result<(), Error>;
     /// Why the packet whose folder is `dir` must stop, if it must.
     fn packet_stop(&self, dir: &str, grace_s: u64) -> Result<Option<String>, Error>;
+    /// Records a step-up told to a packet's orchestrator at `round`, for `check_id`.
+    fn add_step_up(&self, job: &str, packet: &str, round: i64, check_id: &str) -> Result<(), Error>;
+    /// Gives the oldest step-up of a packet not yet taken to `run`; false when none waits.
+    fn take_step_up(&self, job: &str, packet: &str, run: i64) -> Result<bool, Error>;
+    /// The step-ups of a packet, oldest first.
+    fn step_ups(&self, job: &str, packet: &str) -> Result<Vec<StepUp>, Error>;
     /// Every result of the checks of a packet, oldest first.
     fn checks(&self, job: &str, packet: &str) -> Result<Vec<CheckRecord>, Error>;
 }

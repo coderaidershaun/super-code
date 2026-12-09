@@ -37,6 +37,7 @@ static FACTS: Facts = Facts {
     }),
     subagent_tools: &[],
     subagent_switch: "none: agy has no option for it",
+    cost_is_session_total: false,
 };
 
 /// The effort a model id ends in, as `agy models` writes its ids.

@@ -143,6 +143,17 @@ fn claude_and_codex_are_started_headless_and_their_streams_become_the_same_event
             && follows(&resume, "--model", "haiku"),
         "claude resumes its session with the same model: {resume:?}"
     );
+    // Claude reports the whole session's cost on each turn; the fake reports the
+    // same total again, so the resumed turn itself cost nothing.
+    let store = rusqlite::Connection::open(fake.path("store/runs.db")).expect("store");
+    let costs: (f64, f64) = store
+        .query_row(
+            "SELECT (SELECT cost_usd FROM run WHERE id = 1), (SELECT cost_usd FROM run WHERE id = 2)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the costs");
+    assert_eq!(costs, (0.00428915, 0.0), "each run holds its own cost");
     let other = fake.refused(&["run", "--vendor", "codex", "--resume", "1", "x"], 1);
     assert!(
         other.contains("run 1 was made with claude"),

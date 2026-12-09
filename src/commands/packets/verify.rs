@@ -50,7 +50,7 @@ fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
             )
         })
         .collect();
-    let time = super::clean::minutes(runs.iter().map(|run| run.elapsed_ms).max().unwrap_or(0));
+    let time = super::clean::minutes(crate::store::wall_ms(runs));
     let cost = super::clean::spend(runs);
     let decision = packet.decision.as_ref();
     let pattern = decision
@@ -224,6 +224,7 @@ fn check_all(
                 source: "cli",
                 phase: "verify",
                 by_run: None,
+                after_run: None,
                 tree_hash: None,
             })?;
             let line = match (outcome.passed, own.map(|record| record.result.as_str())) {

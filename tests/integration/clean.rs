@@ -33,6 +33,7 @@ fn merged_with(base: &[(&str, &str)]) -> Fake {
 #[test]
 fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept() {
     let fake = merged_with(&[("kept.txt", "kept\n")]);
+    fake.install_super_skills();
     let log = fake.path("keeps.log");
     let orchestrator = format!(
         r#"
@@ -40,7 +41,7 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     super-code clean plan "prune, ergonomics, smells, tests; freehand; prune by one tier-small agent"
     super-code run --tier small --label lingers "Linger." > /dev/null 2>&1 &
     until super-code watch --once | grep -q 'label=lingers .*status=running'; do sleep 0.2; done
-    super-code run --tier small "Remove the unused function of lib.sh." > /dev/null
+    super-code run --tier small --skills code-smells "Remove the unused function of lib.sh." > /dev/null
     keep --concern prune --message "Remove the unused function."
     super-code clean outcome prune done
     echo changed > kept.txt
@@ -138,6 +139,25 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
         "{lib}"
     );
     assert_eq!(git(&fake, &["show", "HEAD:out.txt"]), "hello\n");
+    // A kept change names the runs whose work it holds and its lines; a skill a
+    // concern lists is recorded as the concern's.
+    let store = rusqlite::Connection::open(fake.path("store/runs.db")).expect("store");
+    let keep: (String, i64, i64, String) = store
+        .query_row(
+            "SELECT runs, added, removed, (SELECT skills_from FROM run WHERE id = \
+             json_extract(runs, '$[0]')) FROM clean_step WHERE step = 'keep-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("the first keep");
+    assert!(
+        keep.0.starts_with('[')
+            && keep.0.matches(',').count() == 0
+            && keep.1 == 0
+            && keep.2 == 1
+            && keep.3 == "concern",
+        "keep-1: runs, lines and where its agent's skills came from: {keep:?}"
+    );
 
     // A job whose files all sit in app/: a change that adds a file elsewhere is
     // discarded whole, not committed without the file its must was checked with.

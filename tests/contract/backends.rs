@@ -43,7 +43,7 @@ fn the_sqlite_and_the_postgres_store_give_back_the_same_records_of_one_job() {
     assert!(
         on_file.contains("round 1")
             && on_file.contains("Pattern freehand")
-            && on_file.contains("o1 Some(\"freehand\") Some(6) [] 1 0 0 1 0 0 "),
+            && on_file.contains("o1 freehand 6 [] 1 0 0 0 1 0 0 "),
         "{on_file}"
     );
 }
@@ -104,59 +104,64 @@ fn told(url: Option<&str>) -> String {
         .join("\n")
 }
 
-/// The view of each packet's outcome, one line for each, as either store gives it.
+/// What either store holds that no command prints whole: the view of each
+/// packet's outcome, the run each check judged, and the lines of each clean-up
+/// step; one line for each row, `-` for nothing.
 fn outcomes(fake: &Fake, url: Option<&str>) -> String {
-    let columns = "packet, pattern, step, adds, rounds, first_pass, step_up_told, \
-                   orchestrators, agents, resumes, cost_known, policy_hash, table_hash";
-    let line = |values: Vec<String>| values.join(" ") + "\n";
+    // Each query as SQLite reads it, then as Postgres does, every column as text.
+    let queries = [
+        (
+            "SELECT packet, pattern, step, adds, rounds, first_pass, step_ups, step_ups_taken, \
+             orchestrators, agents, resumes, cost_known, policy_hash, table_hash \
+             FROM packet_outcome ORDER BY packet",
+            "SELECT packet, pattern, step::text, adds::text, rounds::text, \
+             first_pass::int::text, step_ups::text, step_ups_taken::text, orchestrators::text, \
+             agents::text, resumes::text, cost_known::int::text, policy_hash, table_hash \
+             FROM packet_outcome ORDER BY packet",
+        ),
+        (
+            "SELECT packet, check_id, after_run FROM check_record ORDER BY id",
+            "SELECT packet, check_id, after_run::text FROM check_record ORDER BY id",
+        ),
+        (
+            "SELECT step, added, removed FROM clean_step ORDER BY position",
+            "SELECT step, added::text, removed::text FROM clean_step ORDER BY position",
+        ),
+    ];
+    let line = |values: Vec<Option<String>>| {
+        let values: Vec<String> = values
+            .into_iter()
+            .map(|value| value.unwrap_or_else(|| "-".to_owned()))
+            .collect();
+        values.join(" ") + "\n"
+    };
+    let mut told = String::new();
     let Some(url) = url else {
         let store = rusqlite::Connection::open(fake.path("store/runs.db")).expect("the store");
-        let sql = format!("SELECT {columns} FROM packet_outcome ORDER BY packet");
-        let mut statement = store.prepare(&sql).expect("the view");
-        let rows = statement.query_map([], |row| {
-            Ok(line(vec![
-                row.get::<_, String>(0)?,
-                format!("{:?}", row.get::<_, Option<String>>(1)?),
-                format!("{:?}", row.get::<_, Option<i64>>(2)?),
-                row.get::<_, String>(3)?,
-                row.get::<_, i64>(4)?.to_string(),
-                row.get::<_, i64>(5)?.to_string(),
-                row.get::<_, i64>(6)?.to_string(),
-                row.get::<_, i64>(7)?.to_string(),
-                row.get::<_, i64>(8)?.to_string(),
-                row.get::<_, i64>(9)?.to_string(),
-                row.get::<_, i64>(10)?.to_string(),
-                format!("{:?}", row.get::<_, Option<String>>(11)?),
-                format!("{:?}", row.get::<_, Option<String>>(12)?),
-            ]))
-        });
-        return rows.expect("rows").map(|row| row.expect("a row")).collect();
+        for (sql, _) in queries {
+            let mut statement = store.prepare(sql).expect("a query");
+            let columns = statement.column_count();
+            let rows = statement.query_map([], |row| {
+                let text = |at: usize| match row.get_ref(at)? {
+                    rusqlite::types::ValueRef::Null => Ok(None),
+                    rusqlite::types::ValueRef::Integer(number) => Ok(Some(number.to_string())),
+                    other => Ok(Some(other.as_str()?.to_owned())),
+                };
+                Ok(line(
+                    (0..columns).map(text).collect::<rusqlite::Result<_>>()?,
+                ))
+            });
+            told.extend(rows.expect("rows").map(|row| row.expect("a row")));
+        }
+        return told;
     };
     let mut client = postgres::Client::connect(url, postgres::NoTls).expect("the database");
-    let sql = "SELECT packet, pattern, step::bigint, adds::text, rounds, \
-               first_pass::int::bigint, step_up_told::int::bigint, orchestrators, agents, \
-               resumes, cost_known::int::bigint, policy_hash, table_hash \
-               FROM packet_outcome ORDER BY packet";
-    let rows = client.query(sql, &[]).expect("the view");
-    rows.iter()
-        .map(|row| {
-            line(vec![
-                row.get::<_, String>(0),
-                format!("{:?}", row.get::<_, Option<String>>(1)),
-                format!("{:?}", row.get::<_, Option<i64>>(2)),
-                row.get::<_, String>(3),
-                row.get::<_, i64>(4).to_string(),
-                row.get::<_, i64>(5).to_string(),
-                row.get::<_, i64>(6).to_string(),
-                row.get::<_, i64>(7).to_string(),
-                row.get::<_, i64>(8).to_string(),
-                row.get::<_, i64>(9).to_string(),
-                row.get::<_, i64>(10).to_string(),
-                format!("{:?}", row.get::<_, Option<String>>(11)),
-                format!("{:?}", row.get::<_, Option<String>>(12)),
-            ])
-        })
-        .collect()
+    for (_, sql) in queries {
+        for row in client.query(sql, &[]).expect("a query") {
+            told.push_str(&line((0..row.len()).map(|at| row.get(at)).collect()));
+        }
+    }
+    told
 }
 
 /// What a command of o1's orchestrator, run `run`, prints.
@@ -195,6 +200,8 @@ fn without_times(line: &str) -> String {
     let Ok(Value::Object(mut record)) = serde_json::from_str::<Value>(line) else {
         let field = |part: &str| match part.split_once('=') {
             Some((key, _)) if key.ends_with("_at") => format!("{key}=<time>"),
+            // A wall time, such as 0m01s, runs from a first start to a last end.
+            _ if is_minutes(part.trim_end_matches(',')) => "<minutes>".to_owned(),
             _ => part
                 .split('-')
                 .map(
@@ -223,6 +230,18 @@ fn without_times(line: &str) -> String {
         record.shift_remove("cwd");
     }
     Value::Object(record).to_string()
+}
+
+fn is_minutes(word: &str) -> bool {
+    word.strip_suffix('s')
+        .and_then(|rest| rest.split_once('m'))
+        .is_some_and(|(minutes, seconds)| {
+            !minutes.is_empty()
+                && seconds.len() == 2
+                && (minutes.to_owned() + seconds)
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+        })
 }
 
 /// The repository each remote URL names, as the projects record it.
@@ -358,7 +377,7 @@ fn the_tables_are_made_once_by_many_processes_at_once_and_a_newer_store_is_refus
         .iter()
         .map(|row| row.get(0))
         .collect();
-    assert_eq!(versions, [1, 2, 3]);
+    assert_eq!(versions, [1, 2, 3, 4]);
     // And they all took the one identity the first of them made for the project.
     let projects: i64 = client
         .query_one("SELECT count(*) FROM project", &[])

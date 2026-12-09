@@ -24,7 +24,7 @@ use crate::store::{NewRun, Store};
 use crate::vendors::event::{Event, Status};
 use crate::vendors::probe::find_on_path;
 use crate::vendors::{AnswerSchema, Effort, PROMPT_SLOT, PromptVia, Request, VendorName};
-pub(in crate::commands) use plan::{JOB_VARIABLE, Plan};
+pub(in crate::commands) use plan::{JOB_VARIABLE, MEND, Plan, RESOLVE};
 pub(in crate::commands) use pump::Finished;
 use recorder::Recorder;
 
@@ -126,6 +126,10 @@ pub struct RunOptions {
     #[command(flatten)]
     store: StoreOptions,
 
+    /// The step of an agent super-code starts itself: mend or resolve
+    #[arg(long, hide = true, value_parser = plan::program_step, conflicts_with = "resume")]
+    step: Option<String>,
+
     /// The prompt; with `-` or no prompt it is read from stdin
     prompt: Option<String>,
 }
@@ -178,7 +182,7 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
         // The caller's mistake, not the project's: a refusal, not a halt.
         skills::check_names(given)?;
     }
-    refuse_if_packet_ended(&store, &plan)?;
+    limits::refuse_if_packet_ended(&store, &plan)?;
     let fit_mode = options.fit_prompt.unwrap_or(FitMode::Append);
     let (prompt, prompt_fit) = match &plan.session {
         // A resumed session was fitted when it started.
@@ -353,11 +357,24 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
             .or(plan.job.as_deref()),
         packet: packet.as_ref().map(|packet| packet.id.as_str()),
         step: plan.step.as_deref(),
+        skills_from: &plan.skills_from,
     })?;
+    // The first agent of a packet started after a step-up was told takes it.
+    if let Some(packet) = &packet
+        && plan.step.is_none()
+        && plan.purpose != ORCHESTRATION
+    {
+        store.take_step_up(&packet.job, &packet.id, run)?;
+    }
+    let cost_before = match facts.cost_is_session_total {
+        true => recorder::session_cost(store, execution.resumed_from)?,
+        false => 0.0,
+    };
     let recorder = Recorder {
         store,
         run,
         prints_events: execution.prints_events,
+        cost_before,
     };
     recorder.emit(&Event::Started {
         run,
@@ -415,45 +432,6 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
 /// every agent they start goes through `super-code run`.
 pub(in crate::commands) const ORCHESTRATION: &str = "code-orchestration";
 pub(in crate::commands) use super::packets::clean::CLEAN_ORCHESTRATION;
-
-/// A packet whose must is blocked, or whose request was stopped, starts
-/// nothing; and a folder of a packet holds one writer at a time.
-fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), Error> {
-    let Some(dir) = &plan.packet else {
-        return Ok(());
-    };
-    let Some(packet) = store.packet_by_dir(dir)? else {
-        return Ok(());
-    };
-    if packet.status == "blocked" || packet.status == "stopped" {
-        return Err(Error::CheckRefused {
-            reason: format!(
-                "packet {} of job {} is {}; it starts nothing more",
-                packet.id, packet.job, packet.status
-            ),
-        });
-    }
-    // The orchestrator only reads its worktree; every other run there writes.
-    if plan.purpose == ORCHESTRATION || plan.session.is_some() {
-        return Ok(());
-    }
-    store.close_abandoned_runs()?;
-    let cwd = plan.cwd.display().to_string();
-    let writer = store
-        .runs_of_packet(&packet.job, &packet.id)?
-        .into_iter()
-        .find(|run| run.status == "running" && run.cwd == cwd && run.purpose != ORCHESTRATION);
-    match writer {
-        None => Ok(()),
-        Some(run) => Err(Error::CheckRefused {
-            reason: format!(
-                "run {} writes in {cwd} already; give each parallel writer its own worktree \
-                 with `super-code tree new`",
-                run.run
-            ),
-        }),
-    }
-}
 
 /// What the agent and every tool it starts are told: its own run, so a run it
 /// starts names it as parent; the database and project, so they all record in

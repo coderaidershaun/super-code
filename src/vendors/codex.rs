@@ -38,6 +38,7 @@ static FACTS: Facts = Facts {
     subagent_switch: "none found: in codex-cli 0.171.0, -c features.multi_agent=false and \
                       features.multi_agent_v2=false both leave the collaboration tools \
                       (spawn_agent and the rest)",
+    cost_is_session_total: false,
 };
 
 /// A model of the catalog Codex caches for the signed-in account.
