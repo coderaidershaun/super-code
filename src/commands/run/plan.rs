@@ -33,7 +33,8 @@ pub(in crate::commands) struct Plan {
     pub(in crate::commands) cwd: PathBuf,
     pub(in crate::commands) session: Option<String>,
     /// The job and packet folder the run works for, from the caller's
-    /// environment or, for a resumed run, from its record.
+    /// environment or, for a resumed run, from its record; the store names
+    /// the packet by its id.
     pub(in crate::commands) job: Option<String>,
     pub(in crate::commands) packet: Option<String>,
 }
@@ -163,8 +164,15 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
         // A vendor finds a session by the directory it ran in.
         cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(&recorded.cwd)))?,
         session: Some(session),
+        packet: match (&recorded.job, &recorded.packet) {
+            (Some(job), Some(id)) => store
+                .packets(job)?
+                .into_iter()
+                .find(|packet| packet.id == *id)
+                .map(|packet| packet.dir),
+            _ => None,
+        },
         job: recorded.job,
-        packet: recorded.packet,
     })
 }
 

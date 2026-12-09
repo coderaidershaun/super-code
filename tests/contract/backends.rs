@@ -41,7 +41,9 @@ fn the_sqlite_and_the_postgres_store_give_back_the_same_records_of_one_job() {
     }
     assert_eq!(on_file.lines().count(), on_database.lines().count());
     assert!(
-        on_file.contains("round 1") && on_file.contains("Pattern freehand"),
+        on_file.contains("round 1")
+            && on_file.contains("Pattern freehand")
+            && on_file.contains("o1 Some(\"freehand\") Some(6) [] 1 0 0 1 0 0 "),
         "{on_file}"
     );
 }
@@ -54,7 +56,9 @@ fn told(url: Option<&str>) -> String {
     record_new_fakes_in(None);
     // o1 records its pattern, and one round that fails before the work is right.
     let (run, tree) = &packets[0];
-    let pattern = ["check", "pattern", "freehand", "--reason", "one file"];
+    let pattern = [
+        "check", "pattern", "freehand", "--step", "6", "--reason", "one file",
+    ];
     told_by(&fake, *run, &pattern);
     std::fs::write(tree.join("out.txt"), "not yet\n").expect("work");
     let mut told = told_by(&fake, *run, &["check", "run"]);
@@ -87,6 +91,7 @@ fn told(url: Option<&str>) -> String {
         .output()
         .expect("halt raise");
     told.push_str(&fake.stdout_of(&["halt", "show"]));
+    told.push_str(&outcomes(&fake, url));
     // The fake's folder, by its real path and by the one the test made.
     let folder = fake.path("");
     let real = folder.canonicalize().expect("the fake's folder");
@@ -97,6 +102,61 @@ fn told(url: Option<&str>) -> String {
         .map(without_times)
         .collect::<Vec<String>>()
         .join("\n")
+}
+
+/// The view of each packet's outcome, one line for each, as either store gives it.
+fn outcomes(fake: &Fake, url: Option<&str>) -> String {
+    let columns = "packet, pattern, step, adds, rounds, first_pass, step_up_told, \
+                   orchestrators, agents, resumes, cost_known, policy_hash, table_hash";
+    let line = |values: Vec<String>| values.join(" ") + "\n";
+    let Some(url) = url else {
+        let store = rusqlite::Connection::open(fake.path("store/runs.db")).expect("the store");
+        let sql = format!("SELECT {columns} FROM packet_outcome ORDER BY packet");
+        let mut statement = store.prepare(&sql).expect("the view");
+        let rows = statement.query_map([], |row| {
+            Ok(line(vec![
+                row.get::<_, String>(0)?,
+                format!("{:?}", row.get::<_, Option<String>>(1)?),
+                format!("{:?}", row.get::<_, Option<i64>>(2)?),
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?.to_string(),
+                row.get::<_, i64>(5)?.to_string(),
+                row.get::<_, i64>(6)?.to_string(),
+                row.get::<_, i64>(7)?.to_string(),
+                row.get::<_, i64>(8)?.to_string(),
+                row.get::<_, i64>(9)?.to_string(),
+                row.get::<_, i64>(10)?.to_string(),
+                format!("{:?}", row.get::<_, Option<String>>(11)?),
+                format!("{:?}", row.get::<_, Option<String>>(12)?),
+            ]))
+        });
+        return rows.expect("rows").map(|row| row.expect("a row")).collect();
+    };
+    let mut client = postgres::Client::connect(url, postgres::NoTls).expect("the database");
+    let sql = "SELECT packet, pattern, step::bigint, adds::text, rounds, \
+               first_pass::int::bigint, step_up_told::int::bigint, orchestrators, agents, \
+               resumes, cost_known::int::bigint, policy_hash, table_hash \
+               FROM packet_outcome ORDER BY packet";
+    let rows = client.query(sql, &[]).expect("the view");
+    rows.iter()
+        .map(|row| {
+            line(vec![
+                row.get::<_, String>(0),
+                format!("{:?}", row.get::<_, Option<String>>(1)),
+                format!("{:?}", row.get::<_, Option<i64>>(2)),
+                row.get::<_, String>(3),
+                row.get::<_, i64>(4).to_string(),
+                row.get::<_, i64>(5).to_string(),
+                row.get::<_, i64>(6).to_string(),
+                row.get::<_, i64>(7).to_string(),
+                row.get::<_, i64>(8).to_string(),
+                row.get::<_, i64>(9).to_string(),
+                row.get::<_, i64>(10).to_string(),
+                format!("{:?}", row.get::<_, Option<String>>(11)),
+                format!("{:?}", row.get::<_, Option<String>>(12)),
+            ])
+        })
+        .collect()
 }
 
 /// What a command of o1's orchestrator, run `run`, prints.
@@ -298,7 +358,7 @@ fn the_tables_are_made_once_by_many_processes_at_once_and_a_newer_store_is_refus
         .iter()
         .map(|row| row.get(0))
         .collect();
-    assert_eq!(versions, [1, 2]);
+    assert_eq!(versions, [1, 2, 3]);
     // And they all took the one identity the first of them made for the project.
     let projects: i64 = client
         .query_one("SELECT count(*) FROM project", &[])

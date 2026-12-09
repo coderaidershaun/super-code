@@ -76,14 +76,18 @@ fn clean_up_fields(store: &Store, job: &str) -> Result<Vec<String>, Error> {
 /// with a job and no packet, such as a decision or the clean-up, has its job.
 fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
     let job_only = || run.job.iter().map(|job| field("job", job)).collect();
-    let Some(dir) = &run.packet else {
+    let (Some(job), Some(id)) = (&run.job, &run.packet) else {
         let mut fields: Vec<String> = job_only();
         if let (Some(job), CLEAN_ORCHESTRATION) = (&run.job, run.purpose.as_str()) {
             fields.extend(clean_up_fields(store, job)?);
         }
         return Ok(fields);
     };
-    let Some(packet) = store.packet_by_dir(dir)? else {
+    let Some(packet) = store
+        .packets(job)?
+        .into_iter()
+        .find(|packet| packet.id == *id)
+    else {
         return Ok(job_only());
     };
     let mut fields = vec![
@@ -112,7 +116,7 @@ fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
         }
     ));
     let records = store.checks(&packet.job, &packet.id)?;
-    let validation = read_validation(&Path::new(dir).join(VALIDATION_FILE)).ok();
+    let validation = read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)).ok();
     if let Some(validation) = validation {
         let passed = |checks: &[crate::packets::validation::Check]| {
             let ids: Vec<&String> = checks.iter().map(|check| &check.id).collect();

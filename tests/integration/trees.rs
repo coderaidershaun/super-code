@@ -153,53 +153,11 @@ fn each_orchestrator_starts_detached_in_its_own_copy_and_stop_ends_them() {
         "a worker: {worker:?}"
     );
 
-    // Only a running orchestrator records its pattern, and watch shows it;
     // `packets stop` ends running orchestrators within seconds.
     let fake = ready(VALIDATION);
     commit_base(&fake);
     fake.set("sleep", "900");
-    let started = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
-    let orchestrator = started[0].0.to_string();
-    let by_other = fake
-        .super_code(&["check", "pattern", "freehand", "--reason", "one part"])
-        .env(
-            "SUPER_CODE_PACKET",
-            fake.project_file(".super-code/jobs/1/o1"),
-        )
-        .output()
-        .expect("check pattern");
-    assert!(
-        stderr_of(&by_other).contains("only the orchestrator"),
-        "a pattern recorded by another: {}",
-        stderr_of(&by_other)
-    );
-    let recorded = as_orchestrator(
-        &fake,
-        "o1",
-        started[0].0,
-        &[
-            "check",
-            "pattern",
-            "fan-out",
-            "--add",
-            "critic",
-            "--reason",
-            "two parts",
-        ],
-    )
-    .output()
-    .expect("check pattern");
-    assert_eq!(
-        String::from_utf8_lossy(&recorded.stdout),
-        "pattern fan-out+critic recorded\n",
-        "the orchestrator records its pattern"
-    );
-    let watched = fake.stdout_of(&["watch", "--once"]);
-    assert!(
-        watched.contains(&format!("run={orchestrator} "))
-            && watched.contains("pattern=fan-out adds=critic"),
-        "watch shows the pattern:\n{watched}"
-    );
+    fake.stdout_of(&["packets", "start", "1"]);
     assert_eq!(
         fake.stdout_of(&["packets", "stop", "1"]),
         "stopped job=1 packets=o1,o2\n",

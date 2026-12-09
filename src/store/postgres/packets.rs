@@ -33,12 +33,14 @@ impl JobField {
             JobField::Base => "base = $3",
             JobField::MergedTree => "merged_tree = $3",
             JobField::StopReason => "stop_reason = $3::text::jsonb",
+            JobField::PolicyHash => "policy_hash = $3",
+            JobField::TableHash => "table_hash = $3",
         }
     }
 }
 
-const JOB_COLUMNS: &str =
-    "id, dir, status, confirmed_hash, said, base, merged_tree, stop_reason::text AS stop_reason";
+const JOB_COLUMNS: &str = "id, dir, status, confirmed_hash, said, base, merged_tree, \
+                           stop_reason::text AS stop_reason, policy_hash, table_hash";
 const PACKET_COLUMNS: &str = "job, id, label, dir, status, job_hash, fit, decision, \
                               validation_hash, run_id, tree, branch, step_up_told";
 
@@ -52,6 +54,8 @@ fn job_of(row: &Row) -> Result<JobRecord, postgres::Error> {
         base: row.try_get("base")?,
         merged_tree: row.try_get("merged_tree")?,
         stop_reason: row.try_get("stop_reason")?,
+        policy_hash: row.try_get("policy_hash")?,
+        table_hash: row.try_get("table_hash")?,
     })
 }
 
@@ -89,6 +93,17 @@ fn check_of(row: &Row) -> Result<CheckRecord, postgres::Error> {
 }
 
 impl Postgres {
+    /// Keeps a policy's text once, under its sha256.
+    ///
+    /// # Errors
+    /// The errors of the store.
+    pub fn keep_policy(&self, hash: &str, text: &str) -> Result<(), Error> {
+        let sql = "INSERT INTO policy (project, hash, text) VALUES ($1, $2, $3) \
+                   ON CONFLICT (project, hash) DO NOTHING";
+        self.execute(sql, &[self.project(), &hash, &text])
+            .map(|_| ())
+    }
+
     /// Records a job unless it is recorded already.
     ///
     /// # Errors

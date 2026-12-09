@@ -234,9 +234,7 @@ impl WatchData {
         ]);
         let packet = run.packet.as_deref().and_then(|packet| {
             let job = self.job(run.job.as_deref()?)?;
-            job.packets
-                .iter()
-                .find(|data| packet == data.id || packet.ends_with(&format!("/{}", data.id)))
+            job.packets.iter().find(|data| packet == data.id)
         });
         if let Some(packet) = packet.filter(|packet| !packet.checks.is_empty()) {
             facts.push(("checks", packet.checks.join("  ")));

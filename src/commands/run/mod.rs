@@ -325,6 +325,11 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
     command.extend(invocation.args.iter().cloned());
     let vendor_name = plan.vendor.name().as_str();
     let cwd_text = plan.cwd.display().to_string();
+    // The record names the packet by its key, not by its folder.
+    let packet = match &plan.packet {
+        Some(dir) => store.packet_by_dir(dir)?,
+        None => None,
+    };
     let run = store.start_run(&NewRun {
         purpose: &plan.purpose,
         label: plan.label.as_deref(),
@@ -342,8 +347,11 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         command: &command,
         resumed_from: execution.resumed_from,
         parent: halt::calling_run(),
-        job: plan.job.as_deref(),
-        packet: plan.packet.as_deref(),
+        job: packet
+            .as_ref()
+            .map(|packet| packet.job.as_str())
+            .or(plan.job.as_deref()),
+        packet: packet.as_ref().map(|packet| packet.id.as_str()),
         step: plan.step.as_deref(),
     })?;
     let recorder = Recorder {
@@ -432,7 +440,7 @@ fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), Error> {
     store.close_abandoned_runs()?;
     let cwd = plan.cwd.display().to_string();
     let writer = store
-        .runs_of_packet(dir)?
+        .runs_of_packet(&packet.job, &packet.id)?
         .into_iter()
         .find(|run| run.status == "running" && run.cwd == cwd && run.purpose != ORCHESTRATION);
     match writer {

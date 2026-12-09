@@ -165,8 +165,8 @@ fn a_run_is_recorded_once_and_every_command_reads_it_the_same_way() {
     let child: Value = serde_json::from_slice(&child.stdout).expect("json");
     assert_eq!(
         (&child["parent"], &child["job"], &child["packet"]),
-        (&json!(41), &json!("3"), &json!("/jobs/3/o2")),
-        "the parent, job and packet are recorded"
+        (&json!(41), &json!("3"), &Value::Null),
+        "the parent and job are recorded; a packet only by the key of one the store holds"
     );
 
     // With no store named, it is a git-ignored folder under the current directory.
@@ -365,7 +365,7 @@ fn store_of_version_2(folder: &std::path::Path) {
     old.execute_batch(include_str!("../../src/store/sqlite/schema.sql"))
         .expect("tables");
     old.execute_batch(
-        "DROP TABLE halt; DROP TABLE validated_commit; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; DROP TABLE project; \
+        "DROP TABLE policy; DROP TABLE halt; DROP TABLE validated_commit; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; DROP TABLE project; \
          ALTER TABLE run DROP COLUMN parent; ALTER TABLE run DROP COLUMN job; \
          ALTER TABLE run DROP COLUMN packet; ALTER TABLE run DROP COLUMN tokens_from; \
          ALTER TABLE run DROP COLUMN skills_read; ALTER TABLE run DROP COLUMN step; \
@@ -404,7 +404,7 @@ fn a_store_of_an_older_version_keeps_its_runs_and_one_of_another_version_is_refu
     let version: i64 = upgraded
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 10, "the store is of the current version");
+    assert_eq!(version, 11, "the store is of the current version");
     let unread: i64 = upgraded
         .query_row(
             "SELECT count(*) FROM pragma_table_info('clean_step') WHERE name = 'commit_hash'",

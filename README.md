@@ -214,7 +214,7 @@ Before an orchestrator starts, the lead writes it a **packet**: a folder in the 
 
 How an orchestrator uses agents is in one file you edit: `.super-code/policy.md` (see Policy below). `super-code` puts it in every orchestrator's prompt.
 
-- The orchestrator picks its pattern by the policy (freehand by default; fan-out, harnessed, best-of-n, a critic or a challenger for a reason the policy names) and records it with `super-code check pattern <pattern> [--add critic] --reason "<why>"`. Only the orchestrator of the packet can record it.
+- The orchestrator picks its pattern by the policy (freehand by default; fan-out, harnessed, best-of-n, a critic or a challenger for a reason the policy names) and records it with `super-code check pattern <pattern> [--add critic] --step <n> --reason "<why>"`, where n is the step of the policy's `## Choose` that settled it, checked against the policy as it is; a later pattern keeps the earlier one in its history. Only the orchestrator of the packet can record it.
 - It starts each agent with `super-code run --tier <tier> [--effort <effort>] [--skills a,b] --label "<few words>" "<brief>"`. The config maps each tier to a vendor and model, so the policy never names one.
 - `super-code` holds two limits on skills: a skill the library does not hold refuses the run, and `skills_max` in `config-orchestration.yaml` (3 unless set) caps the skills one agent is given.
 - `super-code watch` shows `pattern <pattern>` after each orchestrator's name, and, opened, a `pattern` fact with its reason. The final report gives each orchestrator's pattern, the runs it started, and the policy's hash.

@@ -25,7 +25,7 @@ pub use self::sqlite::DATABASE_FILE;
 
 pub use self::records::{
     CheckRecord, CleanStep, FieldValue, JobField, JobRecord, NewCheck, NewCleanStep, NewRun,
-    OpenHalt, PacketField, PacketRecord, RawLine, RunRecord,
+    OpenHalt, PacketField, PacketRecord, RawLine, RunRecord, now_utc,
 };
 
 /// The back end that holds the records: the only thing a [`Store`] chooses.
@@ -100,8 +100,8 @@ operations! {
     /// The newest runs first, at most `limit`, each without its prompt and with
     /// only the start of its final message: what a view that reads often needs.
     fn newest_runs_in_brief(&self, limit: u32) -> Result<Vec<RunRecord>, Error>;
-    /// Every run recorded for the packet whose folder is `packet`, oldest first.
-    fn runs_of_packet(&self, packet: &str) -> Result<Vec<RunRecord>, Error>;
+    /// Every run recorded for packet `packet` of job `job`, oldest first.
+    fn runs_of_packet(&self, job: &str, packet: &str) -> Result<Vec<RunRecord>, Error>;
     /// The events of `run` after sequence number `after`, each with its number.
     fn events_after(&self, run: i64, after: i64) -> Result<Vec<(i64, String)>, Error>;
     /// Every line the vendor wrote during `run`, in order.
@@ -118,6 +118,8 @@ operations! {
     fn set_clean_step(&self, step: &NewCleanStep<'_>) -> Result<(), Error>;
     /// The recorded steps of a job's clean-up, in order.
     fn clean_steps(&self, job: &str) -> Result<Vec<CleanStep>, Error>;
+    /// Keeps a policy's text once, under its sha256.
+    fn keep_policy(&self, hash: &str, text: &str) -> Result<(), Error>;
     /// Records a job unless it is recorded already.
     fn ensure_job(&self, id: &str, dir: &str) -> Result<(), Error>;
     /// The job with this id, if recorded.
