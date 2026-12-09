@@ -165,12 +165,12 @@ fn a_job_is_made_ready_only_when_every_packet_keeps_the_rules_and_its_screen_is_
     let strong = "tier-strong: { vendor: claude, model: opus, effort: high";
     fake.write_config(
         "default",
-        &CONFIG.replace(strong, &format!("{strong}, skills: [code-tdd]")),
+        &CONFIG.replace(strong, &format!("{strong}, skills: [test-tdd]")),
     );
     let refused = fake.refused(&["packets", "ready", "1"], 1);
     assert!(
         refused.contains(
-            "job 1: nothing was started: the skills code-tdd need `super-skills`, which is not \
+            "job 1: nothing was started: the skills test-tdd need `super-skills`, which is not \
              on PATH"
         ) && refused.contains("then run `super-code packets ready 1` again")
             && fake.stdout_of(&["halt", "show"]).is_empty(),

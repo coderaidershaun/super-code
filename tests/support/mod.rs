@@ -79,13 +79,18 @@ pub fn test_git() -> std::process::Command {
 pub const NO_PROMPT_NOTES: &str = "vendors: {}\n";
 
 /// A stand-in for `super-skills call <tool>`: it notes each call's arguments,
-/// serves two skills, and refuses any other as the real one does.
+/// serves the names of ten skills, one of them a molecule with a second file
+/// and a link, and refuses any other tool as the real one does.
 const FAKE_SUPER_SKILLS: &str = r#"#!/bin/sh
 input=$(cat)
 printf '%s\n' "$input" >> "$FAKE_STATE/skills-calls"
 version="sha256:abc123def4567890"
 case "$2" in
-  head) echo "{\"version\":\"$version\",\"names\":[\"grill-me\",\"prompt-validation\",\"code-essentials\",\"code-tdd\",\"code-smells\",\"code-ergonomics\",\"code-philosophy\",\"code-improve-codebase-architecture\",\"code-tests-unit-testing\",\"code-tests-fitness-functions\",\"code-tests-contract-seams\",\"code-tests-integration-testing\",\"code-commenting\"]}" ;;
+  head) echo "{\"version\":\"$version\",\"names\":[\"design-grill-me\",\"agent-prompt-validation\",\"code-essentials-kit\",\"test-tdd\",\"audit-smells-kit\",\"code-names-and-types\",\"code-simplicity\",\"audit-architecture-kit\",\"test-kinds\",\"code-comments\"]}" ;;
+  describe) case "$input" in
+      *code-essentials-kit*) echo "{\"version\":\"$version\",\"skills\":[{\"skill\":\"code-essentials-kit\",\"files\":[{\"path\":\"rust.md\"}],\"layer\":\"molecule\",\"links\":[\"code-comments\"]}]}" ;;
+      *) echo "{\"version\":\"$version\",\"skills\":[{\"files\":[],\"layer\":\"atom\",\"links\":[]}]}" ;;
+    esac ;;
   ingest) echo "{\"version\":\"$version\",\"dir\":\"/skills-store/abc123def456\",\"files\":[]}" ;;
   *) echo '{"code":"unknown_tool","message":"no such tool"}'; exit 1 ;;
 esac

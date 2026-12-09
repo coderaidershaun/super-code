@@ -122,12 +122,13 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
     let at = |needle: &str| lines.iter().position(|line| line.contains(needle));
     let worker_at = at("└─ worker freehand 4").expect("a worker row");
     assert!(
-        lines[worker_at + 1].contains("   │ skills code-essentials  ✓code-tdd  code-philosophy "),
+        lines[worker_at + 1]
+            .contains("   │ skills code-essentials-kit  ✓test-tdd  code-simplicity "),
         "the worker's skills line:\n{text}"
     );
     let clean_at = at("code-clean-orchestration").expect("a clean-up row");
     assert!(
-        lines[clean_at + 1].contains("  skills ✓code-smells "),
+        lines[clean_at + 1].contains("  skills ✓audit-smells-kit "),
         "the clean-up's skills line:\n{text}"
     );
     let narrow = screen(&data, &nav, 50, 30);
@@ -136,10 +137,10 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
         .position(|line| line.contains("worker"))
         .expect("a narrow worker row");
     assert!(
-        narrow[worker_at + 1].contains("skills code-essentials  ✓code-tdd")
+        narrow[worker_at + 1].contains("skills code-essentials-kit  ✓test-tdd")
             && narrow[worker_at + 2]
                 .trim_end_matches([' ', '│'])
-                .ends_with("code-philosophy"),
+                .ends_with("code-simplicity"),
         "the skills wrap only when the width forces it:\n{}",
         narrow.join("\n")
     );

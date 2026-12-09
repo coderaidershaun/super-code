@@ -103,7 +103,7 @@ fn init_sets_a_project_up_once_and_never_overwrites_a_persons_file() {
     fake.install_super_skills();
     fake.write_config(
         "default",
-        "code-lens: { vendor: claude, model: opus, effort: high, skills: [code-tdd] }\n",
+        "code-lens: { vendor: claude, model: opus, effort: high, skills: [test-tdd] }\n",
     );
     fake.write_config(
         "orchestration",

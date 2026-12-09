@@ -213,7 +213,7 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     fake.install_super_skills();
     fake.write_config(
         "default",
-        "code-lens: { vendor: claude, model: opus, effort: high, skills: [code-tdd] }\n",
+        "code-lens: { vendor: claude, model: opus, effort: high, skills: [test-tdd] }\n",
     );
     fake.write_config(
         "cheap",
@@ -264,7 +264,7 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     fake.install_super_skills();
     fake.write_config(
         "default",
-        "code-lens: { vendor: claude, model: opus, effort: high, skills: [code-essentials, code-tdd] }\n",
+        "code-lens: { vendor: claude, model: opus, effort: high, skills: [code-essentials-kit, test-tdd] }\n",
     );
     fake.set("stdout", SKILL_READING_STREAM);
     let stream = fake.stdout_of(&[
@@ -278,8 +278,8 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     assert_eq!(
         fake.stdin(),
         "Before you start, read each of these skill files in full and follow them:\n\
-         - /skills-store/abc123def456/code-essentials/SKILL.md\n\
-         - /skills-store/abc123def456/code-tdd/SKILL.md\n\
+         - /skills-store/abc123def456/code-essentials-kit/SKILL.md\n\
+         - /skills-store/abc123def456/test-tdd/SKILL.md\n\
          A skill names its other files as `<skill>/<file>`; those paths start at \
          /skills-store/abc123def456.\n\
          Your task follows.\n\nthe task itself",
@@ -289,7 +289,7 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     assert_eq!(
         (&started["skills"], &started["skills_version"]),
         (
-            &json!(["code-essentials", "code-tdd"]),
+            &json!(["code-essentials-kit", "test-tdd"]),
             &json!("sha256:abc123def4567890")
         ),
         "the skills and their version are in the started event"
@@ -297,19 +297,28 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     let record = fake.stdout_of(&["show"]);
     assert!(
         record.contains(
-            " skills=code-essentials,code-tdd skills_version=sha256:abc123def4567890 \
-             skills_read=code-tdd/SKILL.md skills_from=config\n"
+            " skills=code-essentials-kit,test-tdd skills_version=sha256:abc123def4567890 \
+             skills_read=test-tdd/SKILL.md skills_from=config\n"
         ),
         "the record names the one skill file the agent read:\n{record}"
     );
     let root = fake.work().display().to_string();
+    let item = |skill: &str, file: &str| json!({"skill": skill, "file": file});
     assert_eq!(
         fake.skills_calls()[1..],
         [
-            json!({"root": root, "items": [{"skill": "code-essentials"}]}),
-            json!({"root": root, "items": [{"skill": "code-tdd"}]}),
+            json!({"skills": ["code-essentials-kit"]}),
+            json!({"root": root, "items": [
+                item("code-essentials-kit", "SKILL.md"),
+                item("code-essentials-kit", "rust.md"),
+            ]}),
+            json!({"skills": ["test-tdd"]}),
+            json!({"root": root, "items": [item("test-tdd", "SKILL.md")]}),
+            json!({"skills": ["code-comments"]}),
+            json!({"root": root, "items": [item("code-comments", "SKILL.md")]}),
         ],
-        "one `head` to check the names, then every file of each skill by itself"
+        "one `head` to check the names, then the files of each skill by name, and last those \
+         of the skill a molecule links to, which the preface does not name"
     );
     // A resumed run keeps purpose, label and skills, and sends no second preface.
     let stream = fake.stdout_of(&["run", "--resume", "1", "second"]);
@@ -325,21 +334,21 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
         (
             &json!("code-lens"),
             &json!("auth module"),
-            &json!(["code-essentials", "code-tdd"]),
+            &json!(["code-essentials-kit", "test-tdd"]),
             &json!(1)
         ),
         "the resumed run keeps what the first one had"
     );
-    assert_eq!(fake.skills_calls().len(), 3, "the resume fetched nothing");
+    assert_eq!(fake.skills_calls().len(), 7, "the resume fetched nothing");
 
     // An unknown skill, or no super-skills, refuses the run; in a job it is a halt,
     // which stops every agent of the job.
-    let config = "code-lens: { vendor: claude, model: opus, effort: high, skills: [code-tdd, code-magic] }\n";
+    let config = "code-lens: { vendor: claude, model: opus, effort: high, skills: [test-tdd, code-magic] }\n";
     let without = Fake::replaying("claude", "claude_tool.jsonl");
     without.write_config("default", config);
     assert_eq!(
         without.refused(&["run", "--purpose", "code-lens", "x"], 1),
-        "error: the skills code-tdd, code-magic need `super-skills`, which is not on PATH; \
+        "error: the skills test-tdd, code-magic need `super-skills`, which is not on PATH; \
          install it or use a purpose with no skills\n",
         "a skill with no super-skills"
     );
@@ -356,10 +365,8 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     assert_eq!(
         String::from_utf8_lossy(&in_a_job.stderr),
         "super-code HALT: skill-missing: super-skills does not hold the skill `code-magic`; it \
-         holds: grill-me, prompt-validation, code-essentials, code-tdd, code-smells, code-ergonomics, code-philosophy, \
-         code-improve-codebase-architecture, code-tests-unit-testing, \
-         code-tests-fitness-functions, code-tests-contract-seams, \
-         code-tests-integration-testing, code-commenting\n",
+         holds: design-grill-me, agent-prompt-validation, code-essentials-kit, test-tdd, audit-smells-kit, code-names-and-types, code-simplicity, \
+         audit-architecture-kit, test-kinds, code-comments\n",
         "a skill super-skills does not hold"
     );
     assert_eq!(
@@ -373,8 +380,8 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
 /// A Claude stream whose agent reads one of the two skill files it was given,
 /// a file outside them, and lists a skill's folder, which names no file.
 const SKILL_READING_STREAM: &str = r#"{"type":"system","subtype":"init","session_id":"00000000-0000-4000-8000-000000000201","model":"claude-opus-5-5"}
-{"type":"assistant","message":{"id":"msg_fixture_01","content":[{"type":"tool_use","id":"toolu_fixture_01","name":"Read","input":{"file_path":"/skills-store/abc123def456/code-tdd/SKILL.md"}}]},"session_id":"00000000-0000-4000-8000-000000000201"}
+{"type":"assistant","message":{"id":"msg_fixture_01","content":[{"type":"tool_use","id":"toolu_fixture_01","name":"Read","input":{"file_path":"/skills-store/abc123def456/test-tdd/SKILL.md"}}]},"session_id":"00000000-0000-4000-8000-000000000201"}
 {"type":"assistant","message":{"id":"msg_fixture_02","content":[{"type":"tool_use","id":"toolu_fixture_02","name":"Read","input":{"file_path":"/skills-store/abc123def456/code-other/SKILL.md"}}]},"session_id":"00000000-0000-4000-8000-000000000201"}
-{"type":"assistant","message":{"id":"msg_fixture_03","content":[{"type":"tool_use","id":"toolu_fixture_03","name":"Bash","input":{"command":"ls /skills-store/abc123def456/code-tdd"}}]},"session_id":"00000000-0000-4000-8000-000000000201"}
+{"type":"assistant","message":{"id":"msg_fixture_03","content":[{"type":"tool_use","id":"toolu_fixture_03","name":"Bash","input":{"command":"ls /skills-store/abc123def456/test-tdd"}}]},"session_id":"00000000-0000-4000-8000-000000000201"}
 {"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"00000000-0000-4000-8000-000000000201"}
 "#;

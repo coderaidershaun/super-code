@@ -41,7 +41,7 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     super-code clean plan "prune, ergonomics, smells, tests; freehand; prune by one tier-small agent" --concerns prune,ergonomics,smells,tests,review
     super-code run --tier small --label lingers "Linger." > /dev/null 2>&1 &
     until super-code watch --once | grep -q 'label=lingers .*status=running'; do sleep 0.2; done
-    super-code run --tier small --skills code-smells --role candidate --why "one small prune" "Remove the unused function of lib.sh." > /dev/null
+    super-code run --tier small --skills audit-smells-kit --role candidate --why "one small prune" "Remove the unused function of lib.sh." > /dev/null
     keep --concern prune --message "Remove the unused function."
     super-code clean outcome prune done
     echo changed > kept.txt
@@ -350,12 +350,10 @@ fn the_plan_takes_the_tables_concerns_and_the_policy_and_runs_inside_its_limits(
         .expect("the orchestrator's prompt");
     assert!(
         prompt.contains("- `docs`: The README says how to greet. Skills: none listed.\n")
-            && prompt.contains(" the musts prove it. Skills: code-smells.\n")
-            && prompt.contains(
-                "Skills: code-tests-unit-testing, code-tests-fitness-functions, \
-                 code-tests-contract-seams, code-tests-integration-testing.\n"
-            ),
-        "a concern's skills, or none listed:\n{prompt}"
+            && prompt.contains(" the musts prove it. Skills: audit-smells-kit.\n")
+            && prompt.contains("Skills: test-kinds.\n")
+            && prompt.contains(".\nA skill named `audit-` forbids edits: "),
+        "a concern's skills, or none listed, then what an audit skill forbids:\n{prompt}"
     );
     assert!(prompt.contains("Agents: at most 1 runs."), "{prompt}");
     assert!(

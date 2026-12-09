@@ -95,7 +95,7 @@ fn the_table_and_the_prompt_notes_are_read_as_their_formats_say() {
     fake.write_config(
         "orchestration",
         "loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }\n\
-         clean: { concerns: [{ title: docs, description: y, skills: [code-tdd, code-magic] }] }\n",
+         clean: { concerns: [{ title: docs, description: y, skills: [test-tdd, code-magic] }] }\n",
     );
     let errors = fake.refused(&["config", "check"], 1);
     assert!(

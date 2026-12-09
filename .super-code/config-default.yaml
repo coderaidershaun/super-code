@@ -15,7 +15,7 @@ code-lead:
   vendor: claude
   model: opus
   effort: high
-  skills: [grill-me, prompt-validation]
+  skills: [design-grill-me, agent-prompt-validation]
 
 # One orchestrator for each feature, started by `super-code packets start`. It manages and
 # judges by policy.md: it starts agents, reads their work, and records the checks. It never
