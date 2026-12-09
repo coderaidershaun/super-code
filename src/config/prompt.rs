@@ -63,9 +63,24 @@ struct ModelEntry {
     effort: BTreeMap<Effort, Layer>,
 }
 
+/// The layers of one model family, whichever vendor's CLI runs the model.
+#[derive(Deserialize, Debug, Default)]
+#[serde(deny_unknown_fields)]
+struct FamilyEntry {
+    /// Model id prefixes, after `aliases`, that belong to this family.
+    #[serde(default, rename = "match")]
+    prefixes: Vec<String>,
+    #[serde(default)]
+    base: Layer,
+    #[serde(default)]
+    effort: BTreeMap<Effort, Layer>,
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 struct VendorEntry {
+    /// The family of a model that no family's `match` names, or of no model.
+    family: Option<String>,
     #[serde(default)]
     aliases: BTreeMap<String, String>,
     #[serde(default)]
@@ -82,8 +97,13 @@ struct VendorEntry {
 pub struct PromptNotes {
     #[serde(default)]
     texts: BTreeMap<String, String>,
+    /// Texts added after the others for every unattended receiver of a vendor in the file.
+    #[serde(default)]
+    always: Vec<String>,
     #[serde(default)]
     default: Levels,
+    #[serde(default)]
+    families: BTreeMap<String, FamilyEntry>,
     #[serde(default)]
     attended: Layer,
     #[serde(default)]
@@ -162,11 +182,24 @@ impl PromptNotes {
         Ok(notes)
     }
 
-    /// Every `append` id names a text and every `like` names a model.
+    /// Every `append` id names a text, every `like` a model and every
+    /// vendor's `family` a family.
     fn check(&self) -> Result<(), String> {
         let mut layers: Vec<&Layer> = vec![&self.default.base, &self.attended];
         layers.extend(self.default.effort.values());
+        for family in self.families.values() {
+            layers.push(&family.base);
+            layers.extend(family.effort.values());
+        }
         for (vendor, entry) in &self.vendors {
+            if let Some(family) = &entry.family
+                && !self.families.contains_key(family)
+            {
+                let vendor = vendor.as_str();
+                return Err(format!(
+                    "{vendor} is of family `{family}`, which is not under families"
+                ));
+            }
             layers.push(&entry.base);
             layers.extend(entry.effort.values());
             for (model, model_entry) in &entry.models {
@@ -184,7 +217,8 @@ impl PromptNotes {
         }
         let ids = layers
             .iter()
-            .flat_map(|layer| layer.append.iter().flatten());
+            .flat_map(|layer| layer.append.iter().flatten())
+            .chain(&self.always);
         for id in ids {
             if !self.texts.contains_key(id) {
                 return Err(format!("append names `{id}`, which is not under texts"));
@@ -200,10 +234,25 @@ impl PromptNotes {
         Some((entry, entry.models.get(model)?))
     }
 
+    /// The family of `model`: the family whose `match` it starts with, else
+    /// the vendor's own.
+    fn family_of(&self, vendor: &VendorEntry, model: Option<&str>) -> Option<&FamilyEntry> {
+        let matched = model.and_then(|model| {
+            self.families.values().find(|family| {
+                family
+                    .prefixes
+                    .iter()
+                    .any(|prefix| model.starts_with(prefix.as_str()))
+            })
+        });
+        matched.or_else(|| self.families.get(vendor.family.as_deref()?))
+    }
+
     /// The notes for `receiver`. The lookup never fails: a vendor the file
     /// has no entry for gets the `default` layers and nothing appended, since
     /// nothing is known about its harness; an unknown model takes its
-    /// vendor's layers; an effort no layer names adds nothing.
+    /// family's and vendor's layers; an effort no layer names adds nothing.
+    /// An unattended receiver gets the `always` texts after the others.
     #[must_use]
     pub fn lookup(&self, receiver: &Receiver) -> Notes {
         let (model, effort) = model_and_effort(receiver);
@@ -224,6 +273,10 @@ impl PromptNotes {
 
         let mut layers: Vec<&Layer> = vec![&self.default.base];
         layers.extend(at_effort(&self.default.effort, effort));
+        if let Some(family) = self.family_of(vendor, model.as_deref()) {
+            layers.push(&family.base);
+            layers.extend(at_effort(&family.effort, effort));
+        }
         layers.push(&vendor.base);
         layers.extend(at_effort(&vendor.effort, effort));
         if let Some((_, entry)) = model_entry {
@@ -233,6 +286,7 @@ impl PromptNotes {
                 .and_then(|like| self.like_target(like));
             if let Some((like_vendor, like_model)) = like {
                 layers.extend([&like_vendor.base, &like_model.base]);
+                layers.extend(at_effort(&like_model.effort, effort));
             }
             layers.push(&entry.base);
             layers.extend(at_effort(&entry.effort, effort));
@@ -247,7 +301,15 @@ impl PromptNotes {
         };
         let effort_name = effort.map_or("-", Effort::as_str);
         let resolved = format!("{}/{model_name}/{effort_name}", receiver.vendor.as_str());
-        self.merge(resolved, &layers)
+        let mut notes = self.merge(resolved, &layers);
+        if !receiver.attended {
+            notes.append.extend(
+                self.always
+                    .iter()
+                    .map(|id| self.texts[id].trim().to_owned()),
+            );
+        }
+        notes
     }
 
     fn merge(&self, resolved: String, layers: &[&Layer]) -> Notes {
