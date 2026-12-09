@@ -240,7 +240,9 @@ fn thousands(tokens: i64) -> String {
 /// # Errors
 /// The errors of the store.
 pub(super) fn meter(place: &PacketPlace) -> Result<String, Error> {
-    let runs = place.store.runs_of_packet(&place.packet.dir)?;
+    let runs = place
+        .store
+        .runs_of_packet(&place.packet.job, &place.packet.id)?;
     let elapsed_ms = runs.iter().map(|run| run.elapsed_ms).max().unwrap_or(0);
     let running = runs.iter().filter(|run| run.status == "running").count();
     let ended = runs.iter().filter(|run| run.status != "running");

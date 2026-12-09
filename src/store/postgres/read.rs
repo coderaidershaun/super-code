@@ -134,10 +134,12 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn runs_of_packet(&self, packet: &str) -> Result<Vec<RunRecord>, Error> {
-        let query =
-            format!("SELECT {RUN_COLUMNS} FROM run WHERE project = $1 AND packet = $2 ORDER BY id");
-        self.rows(&query, &[self.project(), &packet], run_of)
+    pub fn runs_of_packet(&self, job: &str, packet: &str) -> Result<Vec<RunRecord>, Error> {
+        let query = format!(
+            "SELECT {RUN_COLUMNS} FROM run WHERE project = $1 AND job = $2 AND packet = $3 \
+             ORDER BY id"
+        );
+        self.rows(&query, &[self.project(), &job, &packet], run_of)
     }
 
     /// The run with this number, or the newest run when `id` is `None`.

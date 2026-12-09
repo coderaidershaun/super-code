@@ -143,7 +143,7 @@ pub(super) fn is_working(store: &Store, packet: &PacketRecord) -> Result<bool, E
     if WORKING.contains(&packet.status.as_str()) {
         return Ok(true);
     }
-    let runs = store.runs_of_packet(&packet.dir)?;
+    let runs = store.runs_of_packet(&packet.job, &packet.id)?;
     Ok(runs.iter().any(|run| run.status == "running"))
 }
 

@@ -41,19 +41,64 @@ pub(super) fn checked_table(project: &Path, store: &Store) -> Result<Table, Erro
     Err(halt::raise(store, code, &message.join(". ")))
 }
 
-/// Records the pattern the orchestrator chose, with its additions and why.
+/// The most characters of an agent's reason: one line beside a recorded fact.
+pub(super) const REASON_MAX: usize = 160;
+
+/// `reason` trimmed, or why it is refused: empty, more than one line, or longer
+/// than [`REASON_MAX`].
+///
+/// # Errors
+/// The refusal, as a sentence.
+pub(super) fn short_reason(reason: &str) -> Result<String, String> {
+    let reason = reason.trim();
+    let length = reason.chars().count();
+    if reason.is_empty() || reason.contains(['\n', '\r']) {
+        return Err("give the reason in one line".to_owned());
+    }
+    if length > REASON_MAX {
+        return Err(format!(
+            "the reason has {length} characters; at most {REASON_MAX}, in one line"
+        ));
+    }
+    Ok(reason.to_owned())
+}
+
+/// A pattern as the orchestrator chose it.
+pub(super) struct Chosen<'a> {
+    pub(super) pattern: &'a str,
+    pub(super) adds: &'a [String],
+    /// The step of the policy's `## Choose` that settled it, and that step's first line.
+    pub(super) step: u32,
+    pub(super) step_text: &'a str,
+    pub(super) reason: &'a str,
+}
+
+/// Records the pattern the orchestrator chose, with its additions, step, why
+/// and when; a pattern recorded before it is kept in the history.
 ///
 /// # Errors
 /// The errors of the store.
 pub(super) fn record_pattern(
     store: &Store,
     packet: &PacketRecord,
-    pattern: &str,
-    adds: &[String],
-    reason: &str,
+    chosen: &Chosen<'_>,
 ) -> Result<(), Error> {
     let mut record = packet.decision.clone().unwrap_or_else(|| json!({}));
-    record["pattern"] = json!({"pattern": pattern, "adds": adds, "reason": reason});
+    let earlier = record["pattern"].take();
+    if !earlier.is_null() {
+        match record["history"].as_array_mut() {
+            Some(history) => history.push(earlier),
+            None => record["history"] = json!([earlier]),
+        }
+    }
+    record["pattern"] = json!({
+        "pattern": chosen.pattern,
+        "adds": chosen.adds,
+        "step": chosen.step,
+        "step_text": chosen.step_text,
+        "reason": chosen.reason,
+        "at": crate::store::now_utc(),
+    });
     store.set_packet(
         &packet.job,
         &packet.id,

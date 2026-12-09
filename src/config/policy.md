@@ -16,7 +16,7 @@ How an orchestrator uses agents. Edit it to change how work is orchestrated. sup
 
 1. Read the job and its checks. The checks are the done evidence: what proves the job is done.
 2. Walk `## Choose`: pattern, additions, tier, effort.
-3. Record: `super-code check pattern <pattern> --reason "<why>"`, `--add critic` or `--add challenger` for an addition. Clean-up: `super-code clean plan`.
+3. Record: `super-code check pattern <pattern> --step <Choose-step> --reason "<why>"`, `--add critic|challenger` for an addition. Clean-up: `super-code clean plan`.
 4. FOR EACH agent: pick skills (`## Skills`).
 5. Write each brief (`## Briefs`).
 6. Judge each result (`## Judge`).

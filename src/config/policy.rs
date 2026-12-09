@@ -94,6 +94,24 @@ pub fn short_hash(text: &str) -> String {
     sha256(text.as_bytes())[..8].to_owned()
 }
 
+/// The section of the decision tree, whose numbered steps `check pattern --step` names.
+pub const CHOOSE: &str = "## Choose";
+
+/// The numbered steps of the policy's `## Choose`, each with its text up to the
+/// end of its first line, as the file has them now.
+#[must_use]
+pub fn choose_steps(text: &str) -> Vec<(u32, String)> {
+    text.lines()
+        .skip_while(|line| line.trim_end() != CHOOSE)
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+        .filter_map(|line| {
+            let (number, rest) = line.split_once(". ")?;
+            Some((number.parse().ok()?, rest.trim().to_owned()))
+        })
+        .collect()
+}
+
 /// What a program can check of a policy: that it is neither empty nor too long, and
 /// that each command it names in code, `` `super-code <command>` ``, exists.
 #[must_use]

@@ -5,7 +5,11 @@
 
 use std::fs;
 
-use crate::support::job::{VALIDATION, commit_base, edit_table, ready};
+use serde_json::json;
+
+use crate::support::job::{
+    VALIDATION, as_orchestrator, commit_base, edit_table, packets_of, ready,
+};
 use crate::support::streams::claude_stream;
 use crate::support::{Fake, stderr_of};
 
@@ -247,6 +251,131 @@ fn super_code_runs_the_command_checks_and_only_the_orchestrator_records_a_placed
         code == Some(3) && text.starts_with("super-code HALT: validation-changed: "),
         "a changed validation: {text}"
     );
+
+    // Only a running orchestrator records its pattern, by a step of the policy's
+    // `## Choose`, and watch shows it; an earlier pattern is kept.
+    let fake = ready(VALIDATION);
+    commit_base(&fake);
+    fake.set("sleep", "900");
+    let started = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
+    let orchestrator = started[0].0.to_string();
+    let by_other = fake
+        .super_code(&[
+            "check", "pattern", "freehand", "--step", "6", "--reason", "one part",
+        ])
+        .env(
+            "SUPER_CODE_PACKET",
+            fake.project_file(".super-code/jobs/1/o1"),
+        )
+        .output()
+        .expect("check pattern");
+    assert!(
+        stderr_of(&by_other).contains("only the orchestrator"),
+        "a pattern recorded by another: {}",
+        stderr_of(&by_other)
+    );
+    let pattern = |args: &[&str]| {
+        let output = as_orchestrator(
+            &fake,
+            "o1",
+            started[0].0,
+            &[&["check", "pattern"], args].concat(),
+        )
+        .output()
+        .expect("check pattern");
+        String::from_utf8_lossy(&output.stdout).into_owned() + &stderr_of(&output)
+    };
+    let long = "x".repeat(161);
+    let refused = [
+        pattern(&["freehand", "--step", "9", "--reason", "one part"]),
+        pattern(&["freehand", "--step", "6", "--reason", &long]),
+    ];
+    assert!(
+        refused[0].contains(
+            "step 9 is not a step of `## Choose` in policy.md; its steps are 1, 2, 3, 4, 5, 6, 7, 8"
+        ) && refused[1].contains("the reason has 161 characters; at most 160"),
+        "a step the policy lacks, and a long reason: {refused:?}"
+    );
+    pattern(&["freehand", "--step", "6", "--reason", "one part"]);
+    assert_eq!(
+        pattern(&[
+            "fan-out",
+            "--add",
+            "critic",
+            "--step",
+            "4",
+            "--reason",
+            "two parts"
+        ]),
+        "pattern fan-out+critic recorded\n",
+        "the orchestrator records its pattern"
+    );
+    // The store keeps the earlier pattern, the policy the job started under, and
+    // one row of the packet's outcome.
+    let store = rusqlite::Connection::open(fake.path("store/runs.db")).expect("store");
+    let decision: String = store
+        .query_row("SELECT decision FROM packet WHERE id = 'o1'", [], |row| {
+            row.get(0)
+        })
+        .expect("the decision");
+    let decision: serde_json::Value = serde_json::from_str(&decision).expect("json");
+    assert_eq!(
+        (
+            &decision["pattern"]["step"],
+            &decision["pattern"]["step_text"],
+            &decision["history"][0]["pattern"],
+            &decision["history"][0]["step"],
+        ),
+        (
+            &json!(4),
+            &json!(
+                "IF the job divides into parts that finish without the output of other parts, \
+                 AND few files are shared, THEN `fan-out`. Go to 7. [S3, S7]"
+            ),
+            &json!("freehand"),
+            &json!(6)
+        ),
+        "the step with its text, and the earlier pattern kept:\n{decision}"
+    );
+    // The project has no policy.md of its own, so it works by the built-in one.
+    let policy = super_code::config::policy::built_in();
+    let kept: String = store
+        .query_row(
+            "SELECT policy.text FROM job JOIN policy ON policy.hash = job.policy_hash",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the job's policy");
+    assert_eq!(kept, policy, "the job keeps the policy it started under");
+    let outcome: (String, i64, String, i64, i64) = store
+        .query_row(
+            "SELECT pattern, step, adds, rounds, orchestrators FROM packet_outcome \
+             WHERE packet = 'o1'",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .expect("the packet's outcome");
+    assert_eq!(
+        outcome,
+        ("fan-out".to_owned(), 4, "[\"critic\"]".to_owned(), 0, 1),
+        "the packet's outcome, joined by its key"
+    );
+    let watched = fake.stdout_of(&["watch", "--once"]);
+    assert!(
+        watched.contains(&format!("run={orchestrator} "))
+            && watched.contains("pattern=fan-out adds=critic"),
+        "watch shows the pattern:\n{watched}"
+    );
+    fake.stdout_of(&["packets", "stop", "1"]);
+    fake.wait_for_runs_to_end();
 }
 
 #[test]

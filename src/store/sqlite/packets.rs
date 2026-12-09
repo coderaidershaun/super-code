@@ -32,6 +32,8 @@ impl JobField {
             JobField::Base => "base",
             JobField::MergedTree => "merged_tree",
             JobField::StopReason => "stop_reason",
+            JobField::PolicyHash => "policy_hash",
+            JobField::TableHash => "table_hash",
         }
     }
 }
@@ -51,6 +53,8 @@ fn job_of(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
         base: row.get("base")?,
         merged_tree: row.get("merged_tree")?,
         stop_reason: row.get("stop_reason")?,
+        policy_hash: row.get("policy_hash")?,
+        table_hash: row.get("table_hash")?,
     })
 }
 
@@ -105,6 +109,16 @@ impl Sqlite {
             rows.collect::<rusqlite::Result<Vec<T>>>()
         });
         rows.map_err(|source| self.failure(source))
+    }
+
+    /// Keeps a policy's text once, under its sha256.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn keep_policy(&self, hash: &str, text: &str) -> Result<(), Error> {
+        let sql =
+            format!("INSERT OR IGNORE INTO policy (hash, text, first_seen) VALUES (?1, ?2, {NOW})");
+        self.change(&sql, params![hash, text]).map(|_| ())
     }
 
     /// Records a job unless it is recorded already.

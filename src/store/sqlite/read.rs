@@ -141,14 +141,11 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn runs_of_packet(&self, packet: &str) -> Result<Vec<RunRecord>, Error> {
-        self.runs_with("packet", packet)
-    }
-
-    fn runs_with(&self, column: &'static str, value: &str) -> Result<Vec<RunRecord>, Error> {
-        let query = format!("SELECT {RUN_COLUMNS} FROM run WHERE {column} = ?1 ORDER BY id");
+    pub fn runs_of_packet(&self, job: &str, packet: &str) -> Result<Vec<RunRecord>, Error> {
+        let query =
+            format!("SELECT {RUN_COLUMNS} FROM run WHERE job = ?1 AND packet = ?2 ORDER BY id");
         let runs = self.connection.prepare(&query).and_then(|mut statement| {
-            let rows = statement.query_map(params![value], run_of)?;
+            let rows = statement.query_map(params![job, packet], run_of)?;
             rows.collect::<rusqlite::Result<Vec<RunRecord>>>()
         });
         runs.map_err(|source| self.failure(source))

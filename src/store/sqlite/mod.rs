@@ -22,10 +22,11 @@ use crate::vendors::event::{Outcome, Status, Stream};
 use super::records::{NewRun, stored_count};
 
 const SCHEMA: &str = include_str!("schema.sql");
+const VIEWS: &str = include_str!("views.sql");
 
 pub const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 /// The oldest store that can still be brought up to date.
 const OLDEST_UPGRADABLE: i64 = 2;
 /// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
@@ -43,6 +44,16 @@ const UPGRADES: &[(i64, &str)] = &[
     ),
     (8, "ALTER TABLE run ADD COLUMN step TEXT;"),
 ];
+/// Columns of tables that an older store may have made without them, as
+/// (table, column, type): added after `schema.sql`, where they are missing.
+const ADDED: &[(&str, &str, &str)] = &[
+    ("job", "policy_hash", "TEXT"),
+    ("job", "table_hash", "TEXT"),
+];
+/// A run of an older store named its packet by folder; it names it by id.
+const PACKET_KEYS: &str = "UPDATE run SET \
+    packet = (SELECT p.id FROM packet p WHERE p.dir = run.packet), \
+    job = (SELECT p.job FROM packet p WHERE p.dir = run.packet) WHERE packet LIKE '%/%';";
 /// Columns that nothing reads any more, as (table, column): a store that
 /// still has one loses it.
 const DROPPED: &[(&str, &str)] = &[("clean_step", "commit_hash"), ("job", "confirmed_at")];
@@ -156,24 +167,39 @@ impl Sqlite {
                     .try_for_each(|(_, sql)| connection.execute_batch(sql));
                 upgrades
                     .and_then(|()| connection.execute_batch(SCHEMA))
+                    .and_then(|()| ADDED.iter().try_for_each(|added| self.add_column(*added)))
                     .and_then(|()| {
                         DROPPED
                             .iter()
                             .try_for_each(|dropped| self.drop_column(*dropped))
                     })
+                    .and_then(|()| connection.execute_batch(PACKET_KEYS))
+                    .and_then(|()| connection.execute_batch(VIEWS))
                     .and_then(|()| connection.pragma_update(None, "user_version", SCHEMA_VERSION))
                     .map_err(|source| self.failure(source))
             }
         }
     }
 
+    /// Adds `column` to `table` where an older store lacks it.
+    fn add_column(&self, (table, column, kind): (&str, &str, &str)) -> rusqlite::Result<()> {
+        match self.has_column(table, column)? {
+            true => Ok(()),
+            false => self
+                .connection
+                .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}")),
+        }
+    }
+
+    fn has_column(&self, table: &str, column: &str) -> rusqlite::Result<bool> {
+        self.connection
+            .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+            .exists(params![table, column])
+    }
+
     /// Drops `column` from `table` where an older store still has it.
     fn drop_column(&self, (table, column): (&str, &str)) -> rusqlite::Result<()> {
-        let has = self
-            .connection
-            .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
-            .exists(params![table, column])?;
-        match has {
+        match self.has_column(table, column)? {
             true => self
                 .connection
                 .execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}")),

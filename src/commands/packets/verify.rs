@@ -70,7 +70,7 @@ fn outside_lines(store: &Store, packets: &[PacketRecord]) -> Result<String, Erro
     let mut seen = Vec::new();
     let mut unknown: Vec<&'static str> = Vec::new();
     for packet in packets {
-        for run in store.runs_of_packet(&packet.dir)? {
+        for run in store.runs_of_packet(&packet.job, &packet.id)? {
             if run.purpose != ORCHESTRATION {
                 continue;
             }
@@ -137,7 +137,7 @@ fn check_all(
     let mut unfinished = Vec::new();
     let mut tallies = Vec::new();
     for packet in packets {
-        let runs = store.runs_of_packet(&packet.dir)?;
+        let runs = store.runs_of_packet(&packet.job, &packet.id)?;
         text.push_str(&format!(
             "{} {}: {}. {}\n",
             packet.id,

@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS run (
     command        TEXT    NOT NULL,
     resumed_from   INTEGER REFERENCES run (id),
     -- The run whose agent started this one, from SUPER_CODE_RUN; and the job
-    -- and packet it works for, from SUPER_CODE_JOB and SUPER_CODE_PACKET.
+    -- and packet it works for, from SUPER_CODE_JOB and SUPER_CODE_PACKET: the
+    -- packet by its id, such as o1, the key of `packet` with the job.
     parent         INTEGER,
     job            TEXT,
     packet         TEXT,
@@ -112,7 +113,19 @@ CREATE TABLE IF NOT EXISTS job (
     base           TEXT,
     merged_tree    TEXT,
     -- Why the request stopped, when it did.
-    stop_reason    TEXT
+    stop_reason    TEXT,
+    -- sha256 of the policy and of config-orchestration.yaml when the job's
+    -- orchestrators started: what the job was orchestrated by.
+    policy_hash    TEXT,
+    table_hash     TEXT
+);
+
+-- Each policy text a job started under, kept once by its sha256, so a job can
+-- be read with the policy it ran by and two policies compared.
+CREATE TABLE IF NOT EXISTS policy (
+    hash       TEXT NOT NULL PRIMARY KEY,
+    text       TEXT NOT NULL,
+    first_seen TEXT NOT NULL
 );
 
 -- The commit that marks a job's validation as met: made by `packets verify`
