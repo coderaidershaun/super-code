@@ -125,6 +125,8 @@ impl Vendor for Codex {
             None => args.push("--dangerously-bypass-approvals-and-sandbox".to_owned()),
         }
         args.push("--skip-git-repo-check".to_owned());
+        // Every agent is a `super-code run`: Codex's own sub-agent tools are off.
+        args.extend(["-c".to_owned(), "agents.enabled=false".to_owned()]);
         if let Some(model) = request.model {
             args.extend(["-m".to_owned(), model.to_owned()]);
         }

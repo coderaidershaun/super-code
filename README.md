@@ -101,6 +101,7 @@ Every sub-agent is started the same way, whichever vendor runs it: one headless 
 
 - Five vendors are supported: Claude Code, Codex, Antigravity, Cursor and GitHub Copilot.
 - An agent learns one command, `super-code`. It never learns a vendor's own flags.
+- Every agent is a `super-code run`: Codex runs with its own sub-agent tools off (`-c agents.enabled=false`). Claude Code, Antigravity, Cursor and Copilot keep theirs; the policy asks for none.
 - Each call names the model and the effort level. If a vendor cannot run the model or effort that was asked for, the call is refused. Nothing is changed silently.
 - The output is the same stream of JSON events for every vendor.
 - Every run is saved as it happens, to a SQLite file in the project or to a Postgres database, so a run that is killed still leaves a record.
