@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::{NOW, Sqlite};
 use crate::error::Error;
 use crate::store::records::{
-    CheckRecord, FieldValue, JobField, JobRecord, NewCheck, PacketField, PacketRecord,
+    CheckRecord, FieldValue, JobField, JobRecord, NewCheck, PacketField, PacketRecord, StepUp,
 };
 
 impl PacketField {
@@ -20,7 +20,6 @@ impl PacketField {
             PacketField::RunId => "run_id",
             PacketField::Tree => "tree",
             PacketField::Branch => "branch",
-            PacketField::StepUpTold => "step_up_told",
         }
     }
 }
@@ -32,6 +31,8 @@ impl JobField {
             JobField::Base => "base",
             JobField::MergedTree => "merged_tree",
             JobField::StopReason => "stop_reason",
+            JobField::PolicyHash => "policy_hash",
+            JobField::TableHash => "table_hash",
         }
     }
 }
@@ -51,6 +52,8 @@ fn job_of(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
         base: row.get("base")?,
         merged_tree: row.get("merged_tree")?,
         stop_reason: row.get("stop_reason")?,
+        policy_hash: row.get("policy_hash")?,
+        table_hash: row.get("table_hash")?,
     })
 }
 
@@ -68,7 +71,6 @@ fn packet_of(row: &Row<'_>) -> rusqlite::Result<PacketRecord> {
         run_id: row.get("run_id")?,
         tree: row.get("tree")?,
         branch: row.get("branch")?,
-        step_up_told: row.get("step_up_told")?,
     })
 }
 
@@ -81,6 +83,7 @@ fn check_of(row: &Row<'_>) -> rusqlite::Result<CheckRecord> {
         source: row.get("source")?,
         phase: row.get("phase")?,
         by_run: row.get("by_run")?,
+        after_run: row.get("after_run")?,
         tree_hash: row.get("tree_hash")?,
         counted: row.get("counted")?,
         at: row.get("at")?,
@@ -105,6 +108,16 @@ impl Sqlite {
             rows.collect::<rusqlite::Result<Vec<T>>>()
         });
         rows.map_err(|source| self.failure(source))
+    }
+
+    /// Keeps a policy's text once, under its sha256.
+    ///
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn keep_policy(&self, hash: &str, text: &str) -> Result<(), Error> {
+        let sql =
+            format!("INSERT OR IGNORE INTO policy (hash, text, first_seen) VALUES (?1, ?2, {NOW})");
+        self.change(&sql, params![hash, text]).map(|_| ())
     }
 
     /// Records a job unless it is recorded already.
@@ -260,7 +273,8 @@ impl Sqlite {
     pub fn add_check(&self, check: &NewCheck<'_>) -> Result<i64, Error> {
         let sql = format!(
             "INSERT INTO check_record (job, packet, check_id, result, evidence, source, phase, \
-             by_run, tree_hash, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {NOW})"
+             by_run, after_run, tree_hash, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
+             {NOW})"
         );
         let values = params![
             check.job,
@@ -271,6 +285,7 @@ impl Sqlite {
             check.source,
             check.phase,
             check.by_run,
+            check.after_run,
             check.tree_hash,
         ];
         self.change(&sql, values)?;
@@ -318,6 +333,49 @@ impl Sqlite {
                 Some("a must of its packet is blocked".to_owned())
             }
             _ => None,
+        })
+    }
+
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn add_step_up(
+        &self,
+        job: &str,
+        packet: &str,
+        round: i64,
+        check_id: &str,
+        rung: i64,
+    ) -> Result<(), Error> {
+        let sql = format!(
+            "INSERT INTO step_up (job, packet, round, check_id, rung, told_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, {NOW})"
+        );
+        self.change(&sql, params![job, packet, round, check_id, rung])
+            .map(|_| ())
+    }
+
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn take_step_up(&self, job: &str, packet: &str, run: i64) -> Result<bool, Error> {
+        let sql = "UPDATE step_up SET taken_by = ?3 WHERE id = (SELECT MIN(id) FROM step_up \
+                   WHERE job = ?1 AND packet = ?2 AND taken_by IS NULL)";
+        self.change(sql, params![job, packet, run])
+            .map(|changed| changed > 0)
+    }
+
+    /// # Errors
+    /// [`Error::Store`] if SQLite fails.
+    pub fn step_ups(&self, job: &str, packet: &str) -> Result<Vec<StepUp>, Error> {
+        let sql = "SELECT round, check_id, rung, told_at, taken_by FROM step_up \
+                   WHERE job = ?1 AND packet = ?2 ORDER BY id";
+        self.rows(sql, params![job, packet], |row| {
+            Ok(StepUp {
+                round: row.get("round")?,
+                check_id: row.get("check_id")?,
+                rung: row.get("rung")?,
+                told_at: row.get("told_at")?,
+                taken_by: row.get("taken_by")?,
+            })
         })
     }
 

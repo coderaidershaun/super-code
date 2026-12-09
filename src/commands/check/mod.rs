@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use super::fields::field;
 use super::stdout::print_to_stdout;
 use super::store_options::StoreOptions;
+use crate::config::policy;
 use crate::error::Error;
 use crate::halt;
 use crate::packets::validation::{Level, Validation, has_anchor, paths_in};
@@ -80,6 +81,10 @@ enum Action {
         /// An addition, such as critic; repeat for several
         #[arg(long = "add", value_name = "ADDITION", value_parser = pattern_name)]
         adds: Vec<String>,
+        /// The number of the step of `## Choose` in policy.md that settled the pattern
+        #[arg(long, value_name = "N")]
+        step: u32,
+        /// Why, in one line of at most 160 characters
         #[arg(long)]
         reason: String,
     },
@@ -220,8 +225,26 @@ impl PacketPlace {
             source,
             phase,
             by_run: self.caller,
+            after_run: self.judged_run()?,
             tree_hash: None,
         })
+    }
+
+    /// The packet's newest agent that has ended: the run whose work a check
+    /// recorded now judges. The orchestrator and decisions do no work.
+    fn judged_run(&self) -> Result<Option<i64>, Error> {
+        let runs = self
+            .store
+            .runs_of_packet(&self.packet.job, &self.packet.id)?;
+        Ok(runs
+            .iter()
+            .rev()
+            .find(|run| {
+                run.status != "running"
+                    && run.step.is_none()
+                    && run.purpose != super::run::ORCHESTRATION
+            })
+            .map(|run| run.run))
     }
 
     pub(super) fn set_status(&self, status: &str) -> Result<(), Error> {
@@ -281,8 +304,9 @@ pub fn run(cwd: &Path, options: &CheckOptions) -> Result<(), Error> {
         Action::Pattern {
             pattern,
             adds,
+            step,
             reason,
-        } => record_pattern(&place, pattern, adds, reason),
+        } => record_pattern(&place, pattern, adds, *step, reason),
     }
 }
 
@@ -290,15 +314,38 @@ fn record_pattern(
     place: &PacketPlace,
     pattern: &str,
     adds: &[String],
+    step: u32,
     reason: &str,
 ) -> Result<(), Error> {
     place.refuse_unless_working()?;
     place.refuse_unless_orchestrator()?;
-    let reason = reason.trim();
-    if reason.is_empty() {
-        return Err(refused("give the reason for the pattern".to_owned()));
-    }
-    super::orchestration::record_pattern(&place.store, &place.packet, pattern, adds, reason)?;
+    let reason = super::orchestration::short_reason(reason).map_err(refused)?;
+    let project = place.store.folder().parent().unwrap_or(Path::new("."));
+    let steps = policy::choose_steps(&policy::text(project));
+    let Some((_, text)) = steps.iter().find(|(number, _)| *number == step) else {
+        let known: Vec<String> = steps.iter().map(|(number, _)| number.to_string()).collect();
+        return Err(refused(match known.is_empty() {
+            true => format!(
+                "{} numbers no step under `{}`, so no step can be named",
+                policy::FILE,
+                policy::CHOOSE
+            ),
+            false => format!(
+                "step {step} is not a step of `{}` in {}; its steps are {}",
+                policy::CHOOSE,
+                policy::FILE,
+                known.join(", ")
+            ),
+        }));
+    };
+    let chosen = super::orchestration::Chosen {
+        pattern,
+        adds,
+        step,
+        step_text: text,
+        reason: &reason,
+    };
+    super::orchestration::record_pattern(&place.store, &place.packet, &chosen)?;
     let mut tag = pattern.to_owned();
     for add in adds {
         tag.push_str(&format!("+{add}"));

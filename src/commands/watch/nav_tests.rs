@@ -49,6 +49,9 @@ pub(super) fn run(id: i64, purpose: &str, parent: Option<i64>, job: Option<&str>
         packet: None,
         skills_read: Vec::new(),
         step: None,
+        skills_from: None,
+        role: None,
+        why: None,
     }
 }
 
@@ -63,6 +66,7 @@ pub(super) fn job(id: &str) -> JobData {
         base: None,
         stop_reason: None,
         packets: Vec::new(),
+        policy_hash: None,
     }
 }
 

@@ -3,6 +3,7 @@
 //! change to one command stays in its own module.
 
 pub mod check;
+mod chosen;
 pub mod codebase;
 pub mod config;
 pub mod decision;

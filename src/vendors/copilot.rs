@@ -26,6 +26,7 @@ static FACTS: Facts = Facts {
     harness: None,
     subagent_tools: &[],
     subagent_switch: "none known",
+    cost_is_session_total: false,
 };
 
 impl Vendor for Copilot {

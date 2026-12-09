@@ -298,7 +298,7 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
     assert!(
         record.contains(
             " skills=code-essentials,code-tdd skills_version=sha256:abc123def4567890 \
-             skills_read=code-tdd/SKILL.md\n"
+             skills_read=code-tdd/SKILL.md skills_from=config\n"
         ),
         "the record names the one skill file the agent read:\n{record}"
     );

@@ -98,6 +98,8 @@ pub(super) fn count(
     let (block_after, max_rounds) = (i64::from(limits.block_after), i64::from(limits.max_rounds));
     let mut said = Vec::new();
     let mut worst: Option<(&str, i64)> = None;
+    // The highest rung above the first named this round: one step-up row.
+    let mut top: Option<(&str, i64)> = None;
     for (level, check) in place.validation.checks() {
         let streak = failed_in_a_row(&records, &check.id);
         match level {
@@ -106,7 +108,12 @@ pub(super) fn count(
                 said.push(block(place, &check.id, &reason, "super-code")?);
                 return Ok(said);
             }
-            Level::Must if streak > 0 => said.push(rung(&check.id, streak)),
+            Level::Must if streak > 0 => {
+                said.push(rung(&check.id, streak));
+                if streak > 1 && streak > top.map_or(0, |(_, rung)| rung) {
+                    top = Some((&check.id, streak));
+                }
+            }
             Level::Negotiable if streak == block_after => {
                 let reason = format!("not met: failed {streak} rounds in a row");
                 place.record(&check.id, "fail", &reason, "cli", "work")?;
@@ -124,6 +131,13 @@ pub(super) fn count(
                 worst = Some((&check.id, failed));
             }
         }
+    }
+    // Rung 1 resumes the same agent; each rung above it is a step-up that the
+    // packet's next new agent takes.
+    if let Some((id, rung)) = top {
+        place
+            .store
+            .add_step_up(&place.packet.job, &place.packet.id, round, id, rung)?;
     }
     let must_rounds = must_failed_rounds(place, &records);
     if must_rounds >= max_rounds
@@ -234,8 +248,10 @@ fn thousands(tokens: i64) -> String {
 /// # Errors
 /// The errors of the store.
 pub(super) fn meter(place: &PacketPlace) -> Result<String, Error> {
-    let runs = place.store.runs_of_packet(&place.packet.dir)?;
-    let elapsed_ms = runs.iter().map(|run| run.elapsed_ms).max().unwrap_or(0);
+    let runs = place
+        .store
+        .runs_of_packet(&place.packet.job, &place.packet.id)?;
+    let elapsed_ms = crate::store::wall_ms(&runs);
     let running = runs.iter().filter(|run| run.status == "running").count();
     let ended = runs.iter().filter(|run| run.status != "running");
     let (mut input, mut output, mut cost) = (0, 0, 0.0);

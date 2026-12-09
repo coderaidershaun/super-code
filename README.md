@@ -214,8 +214,8 @@ Before an orchestrator starts, the lead writes it a **packet**: a folder in the 
 
 How an orchestrator uses agents is in one file you edit: `.super-code/policy.md` (see Policy below). `super-code` puts it in every orchestrator's prompt.
 
-- The orchestrator picks its pattern by the policy (freehand by default; fan-out, harnessed, best-of-n, a critic or a challenger for a reason the policy names) and records it with `super-code check pattern <pattern> [--add critic] --reason "<why>"`. Only the orchestrator of the packet can record it.
-- It starts each agent with `super-code run --tier <tier> [--effort <effort>] [--skills a,b] --label "<few words>" "<brief>"`. The config maps each tier to a vendor and model, so the policy never names one.
+- The orchestrator picks its pattern by the policy (freehand by default; fan-out, harnessed, best-of-n, a critic or a challenger for a reason the policy names) and records it with `super-code check pattern <pattern> [--add critic] --step <n> --reason "<why>"`, where n is the step of the policy's `## Choose` that settled it, checked against the policy as it is; a later pattern keeps the earlier one in its history. Only the orchestrator of the packet can record it.
+- It starts each agent with `super-code run --tier <tier> [--effort <effort>] [--skills a,b] --label "<few words>" [--role critic|challenger|reader|candidate] [--why "<why>"] "<brief>"`. The config maps each tier to a vendor and model, so the policy never names one. super-code records where each run's skills came from (config, concern or the caller), and the role and the one-line why beside the run.
 - `super-code` holds two limits on skills: a skill the library does not hold refuses the run, and `skills_max` in `config-orchestration.yaml` (3 unless set) caps the skills one agent is given.
 - `super-code watch` shows `pattern <pattern>` after each orchestrator's name, and, opened, a `pattern` fact with its reason. The final report gives each orchestrator's pattern, the runs it started, and the policy's hash.
 - A table written before the policy may still hold `questions`, `patterns`, `adds`, `step_up`, `roles` and `loop.step_up_after`; they are ignored, and `config check` says so in one line.
@@ -225,7 +225,7 @@ How an orchestrator uses agents is in one file you edit: `.super-code/policy.md`
 Each orchestrator works in a loop: start agents, run the checks, give the failures back, until `super-code check done` accepts the job. `super-code` counts the loop; the agent does not.
 
 - A **round** is a `check run` or `check done` with a failure, on work that changed since the last round. Asking again on unchanged work does not count, and what the check commands themselves write (a log, a cache) is not a change of the work.
-- After the n-th failed round in a row of a must, `super-code` names rung n of the ladder in the policy (`## Choose`, step 7). After 5 (`block_after`), one more than the ladder's rungs, it blocks the must itself. After 10 rounds with any failed must (`max_rounds`), it blocks the must that failed most.
+- After the n-th failed round in a row of a must, `super-code` names rung n of the ladder in the policy (`## Choose`, step 7); each rung above the first is a step-up, recorded with its round and rung, and the packet's next new agent (not a resume) takes it. After 5 (`block_after`), one more than the ladder's rungs, it blocks the must itself. After 10 rounds with any failed must (`max_rounds`), it blocks the must that failed most.
 - **An orchestrator that ends before `check done` gets one more.** A vendor that fails, or an agent that stops early, would otherwise lose the whole job. `packets wait` tells the lead to run `packets start` again; the second orchestrator works on in the first one's worktree. After two, the lead tells you, and nothing is committed.
 - **A must that fails only on the merged tree goes to an agent.** Two orchestrators can each pass their own checks and still fail together. `packets verify` then starts one agent on the merged tree with each failing must and what it printed, commits its change on the job's branch, and runs every check again. As in the ladder, two tries run on `tier-strong` and later ones on `tier-frontier`, and the try that would reach `block_after` is not made (four tries by default). A commit that your repository's hooks refuse goes the same way. Only when that is used up does the job end with nothing committed: the message names what still fails, and says where the merged tree and each orchestrator's worktree are kept.
 - **A blocked must stops the whole request**: every other orchestrator of the job is stopped within about a second, and the blocking one a minute later, so it can end with the reason. `packets wait` prints why, and the lead tells you. (`loop.on_block: packet` in the table stops only the blocking orchestrator instead.)
@@ -259,7 +259,7 @@ When the validated commit exists, the orchestrators are finished, and `packets v
 
 - The clean-up looks only at the job's change: the diff from the base to the validated commit.
 - `super-code` starts one clean-up orchestrator (`code-clean-orchestration`) on the job's branch. It is given how to read the diff, the concerns, the limits and the policy. The concerns are `clean.concerns` in `config-orchestration.yaml`, each a title and a short goal: prune, ergonomics, architecture, tests, commenting, smells, and a last independent review. Add, drop or rewrite them there.
-- By the policy, the orchestrator decides which concerns apply, their order, the pattern, and each agent's tier, effort and skills, and records that plan (`clean plan`). `watch` shows the plan and each concern's outcome.
+- By the policy, the orchestrator decides which concerns apply, their order, the pattern, and each agent's tier, effort and skills, and records that plan (`clean plan "<why>" --concerns <titles>`); each concern it leaves out ends as not applicable, with the plan as its reason. `watch` shows the plan and each concern's outcome.
 - **An agent still at work when the clean-up orchestrator ends is stopped.** Nobody would read what it still wrote. `super-code` stops each such run as an interrupt would, so it ends its vendor and keeps its record, and the final message lists it under NOT DONE.
 - **Only `super-code clean keep` commits.** It stages the change and holds it to every must and negotiable that passed, the job's files (a file outside them needs `--outside <path>`, listed in the commit message), the flags (`SMELL:`, `SAFETY:`, `WARNING:`, `HAZARD:` go only with the code they flag), the never-commit list, an opening comment of at most two lines on every code file the change touches, and, when tests are removed, the tests a must names and line coverage measured before and after (`clean.tests.coverage`). It commits, or discards the change and says why. Each commit is named by what changed, the first line of the message the orchestrator gave, so your `git log` reads as changes; the job and the concern are in the commit's body.
 - **Every concern ends with an outcome** (`clean outcome`): done, nothing to do, or not done with a reason. A concern with none is not done, "no outcome recorded".
@@ -441,6 +441,24 @@ WHERE repo = 'acme/widget' AND started_at > now() - interval '7 days' ORDER BY s
 -- tokens and spend by repository
 SELECT repo, count(*) AS runs, sum(tokens_input + tokens_output) AS tokens, sum(cost_usd) AS usd
 FROM runs GROUP BY repo ORDER BY usd DESC NULLS LAST;
+```
+
+Each decision is recorded by the program as it is made: the pattern and the step of `## Choose` that settled it, the policy and table each job ran by (by hash, the text kept in `policy`), each step-up with its round, the rung of the ladder it named and the agent that took it, which agent's work each check judged, where each agent's skills came from, and its role. `packet_outcome` has one row for each packet. These three queries show which decisions pay off:
+
+```sql
+-- which pattern, by which step, passes first time, and at what cost
+SELECT pattern, step, adds, count(*) AS packets, avg(first_pass::int) AS first_pass,
+       avg(rounds) AS rounds, sum(cost_usd) AS usd, avg(wall_ms) / 60000 AS minutes
+FROM packet_outcome GROUP BY pattern, step, adds ORDER BY packets DESC;
+-- whether a step-up was taken, and how the packet ended after it
+SELECT step_ups_taken > 0 AS taken, status, count(*) AS packets, avg(rounds) AS rounds
+FROM packet_outcome WHERE step_ups > 0 GROUP BY 1, status ORDER BY 1, status;
+-- agents by where their skills came from and by role: how often a check after them failed
+SELECT r.skills_from, r.role, count(*) AS agents, sum(r.cost_usd) AS usd,
+       avg((SELECT avg((c.result <> 'pass')::int) FROM check_record c
+            WHERE c.project = r.project AND c.after_run = r.id)) AS failed_after
+FROM runs r WHERE r.purpose <> 'code-orchestration' AND r.step IS NULL
+GROUP BY r.skills_from, r.role ORDER BY agents DESC;
 ```
 
 The SQLite file has the same `project` table, with its one row.

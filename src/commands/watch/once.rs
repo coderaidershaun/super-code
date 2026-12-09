@@ -76,14 +76,18 @@ fn clean_up_fields(store: &Store, job: &str) -> Result<Vec<String>, Error> {
 /// with a job and no packet, such as a decision or the clean-up, has its job.
 fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
     let job_only = || run.job.iter().map(|job| field("job", job)).collect();
-    let Some(dir) = &run.packet else {
+    let (Some(job), Some(id)) = (&run.job, &run.packet) else {
         let mut fields: Vec<String> = job_only();
         if let (Some(job), CLEAN_ORCHESTRATION) = (&run.job, run.purpose.as_str()) {
             fields.extend(clean_up_fields(store, job)?);
         }
         return Ok(fields);
     };
-    let Some(packet) = store.packet_by_dir(dir)? else {
+    let Some(packet) = store
+        .packets(job)?
+        .into_iter()
+        .find(|packet| packet.id == *id)
+    else {
         return Ok(job_only());
     };
     let mut fields = vec![
@@ -112,7 +116,7 @@ fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
         }
     ));
     let records = store.checks(&packet.job, &packet.id)?;
-    let validation = read_validation(&Path::new(dir).join(VALIDATION_FILE)).ok();
+    let validation = read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)).ok();
     if let Some(validation) = validation {
         let passed = |checks: &[crate::packets::validation::Check]| {
             let ids: Vec<&String> = checks.iter().map(|check| &check.id).collect();
@@ -163,5 +167,28 @@ fn run_line(store: &Store, run: &RunRecord) -> Result<String, Error> {
         optional_field("tokens_output", run.tokens_output.as_ref()),
         optional_field("cost_usd", run.cost_usd.as_ref()),
     ]);
+    // The marks of the tree, where a run has them: its role, the run it
+    // resumes, and the round of a step-up it took.
+    if let Some(role) = &run.role {
+        fields.push(field("role", role));
+    }
+    if let Some(earlier) = run.resumed_from {
+        fields.push(format!("resumed_from={earlier}"));
+    }
+    if let (Some(job), Some(packet)) = (&run.job, &run.packet) {
+        let took = store
+            .step_ups(job, packet)?
+            .into_iter()
+            .find(|step_up| step_up.taken_by == Some(run.run));
+        if let Some(step_up) = took {
+            let round = step_up
+                .round
+                .map_or_else(|| "-".to_owned(), |round| round.to_string());
+            fields.push(format!("step_up_round={round}"));
+            if let Some(rung) = step_up.rung {
+                fields.push(format!("step_up_rung={rung}"));
+            }
+        }
+    }
     Ok(fields.join(" "))
 }

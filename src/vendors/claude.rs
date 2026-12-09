@@ -33,6 +33,9 @@ static FACTS: Facts = Facts {
     }),
     subagent_tools: &["Agent", "Task"],
     subagent_switch: "--disallowedTools Agent,Task (Agent in current builds, Task in older ones)",
+    // Seen on a real run: three turns of one session, each resumed, each gave a
+    // total_cost_usd equal to the sum of its turn's and every earlier turn's.
+    cost_is_session_total: true,
 };
 
 const ALIASES: [&str; 6] = ["fable", "opus", "sonnet", "haiku", "best", "opusplan"];

@@ -83,6 +83,9 @@ enum Action {
     /// Record the plan: which concerns apply, in what order, and who does them
     Plan {
         plan: String,
+        /// The concerns the plan applies, comma-separated; each other one is not applicable
+        #[arg(long, value_delimiter = ',', value_name = "CONCERN,..")]
+        concerns: Option<Vec<String>>,
         #[arg(long, env = "SUPER_CODE_JOB", hide_env = true)]
         job: String,
     },
@@ -154,6 +157,8 @@ pub(super) struct Done {
     pub(super) status: &'static str,
     pub(super) runs: Vec<i64>,
     pub(super) detail: String,
+    /// The lines a change added and removed, for a step that offered one.
+    pub(super) lines: Option<(i64, i64)>,
 }
 
 impl Done {
@@ -162,6 +167,7 @@ impl Done {
             status,
             runs: runs.to_vec(),
             detail,
+            lines: None,
         }
     }
 }
@@ -201,7 +207,7 @@ pub fn run(cwd: &Path, options: &CleanOptions) -> Result<(), Error> {
     let cleanup = Cleanup::open(&place, &store, config)?;
     keep::refuse_unless_orchestrator(&cleanup)?;
     let text = match action {
-        Action::Plan { plan, .. } => keep::plan(&cleanup, plan)?,
+        Action::Plan { plan, concerns, .. } => keep::plan(&cleanup, plan, concerns.as_deref())?,
         Action::Keep {
             concern,
             message,
@@ -293,6 +299,8 @@ impl<'a> Cleanup<'a> {
             purpose: concern,
             runs: &done.runs,
             detail: &done.detail,
+            added: done.lines.map(|(added, _)| added),
+            removed: done.lines.map(|(_, removed)| removed),
         })
     }
 }

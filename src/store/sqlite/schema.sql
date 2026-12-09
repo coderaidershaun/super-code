@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS run (
     command        TEXT    NOT NULL,
     resumed_from   INTEGER REFERENCES run (id),
     -- The run whose agent started this one, from SUPER_CODE_RUN; and the job
-    -- and packet it works for, from SUPER_CODE_JOB and SUPER_CODE_PACKET.
+    -- and packet it works for, from SUPER_CODE_JOB and SUPER_CODE_PACKET: the
+    -- packet by its id, such as o1, the key of `packet` with the job.
     parent         INTEGER,
     job            TEXT,
     packet         TEXT,
@@ -61,8 +62,18 @@ CREATE TABLE IF NOT EXISTS run (
     skills_read    TEXT,
     -- The step of the workflow a decision of super-code's own belongs to,
     -- such as 'fit-request' or 'count-orchestrators'; 'ask' for an agent's own
-    -- `super-code decision`. NULL = not a decision, or an older run.
-    step           TEXT
+    -- `super-code decision`; 'mend' or 'resolve' for an agent super-code starts
+    -- itself at a job's end. NULL = an agent started by another, or an older run.
+    step           TEXT,
+    -- Where the skills came from: 'config' (the purpose's own), 'concern' (all
+    -- listed by a clean-up concern) or 'caller' (named by --skills otherwise).
+    skills_from    TEXT,
+    -- The part the caller gave the agent with --role: 'critic', 'challenger',
+    -- 'reader' or 'candidate'. NULL = none given.
+    role           TEXT,
+    -- The caller's reason for the run, from --why: one line, at most 160
+    -- characters. NULL = none given.
+    why            TEXT
 );
 
 -- The normalised stream of a run: each row is one printed JSON line.
@@ -112,7 +123,19 @@ CREATE TABLE IF NOT EXISTS job (
     base           TEXT,
     merged_tree    TEXT,
     -- Why the request stopped, when it did.
-    stop_reason    TEXT
+    stop_reason    TEXT,
+    -- sha256 of the policy and of config-orchestration.yaml when the job's
+    -- orchestrators started: what the job was orchestrated by.
+    policy_hash    TEXT,
+    table_hash     TEXT
+);
+
+-- Each policy text a job started under, kept once by its sha256, so a job can
+-- be read with the policy it ran by and two policies compared.
+CREATE TABLE IF NOT EXISTS policy (
+    hash       TEXT NOT NULL PRIMARY KEY,
+    text       TEXT NOT NULL,
+    first_seen TEXT NOT NULL
 );
 
 -- The commit that marks a job's validation as met: made by `packets verify`
@@ -141,7 +164,6 @@ CREATE TABLE IF NOT EXISTS packet (
     run_id          INTEGER,
     tree            TEXT,
     branch          TEXT,
-    step_up_told    INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (job, id)
 ) WITHOUT ROWID;
 
@@ -158,11 +180,29 @@ CREATE TABLE IF NOT EXISTS check_record (
     -- work: while the work goes on; done: at `check done`; verify: on the merged tree.
     phase     TEXT    NOT NULL CHECK (phase IN ('work', 'done', 'verify')),
     by_run    INTEGER,
+    -- The packet's newest agent that had ended when this was recorded: the run
+    -- whose work the check judged.
+    after_run INTEGER,
     -- The tree the check ran on, from `git write-tree`, when known.
     tree_hash TEXT,
     -- The round of the loop this record ended; 0 when it ended none.
     counted   INTEGER NOT NULL DEFAULT 0,
     at        TEXT    NOT NULL
+);
+
+-- Each step-up super-code told an orchestrator: when a must failed two or more
+-- counted rounds in a row, the rung of the policy's ladder it named (the n-th
+-- failure names rung n); and the packet's first new agent started after it,
+-- which took it.
+CREATE TABLE IF NOT EXISTS step_up (
+    id       INTEGER NOT NULL PRIMARY KEY,
+    job      TEXT    NOT NULL,
+    packet   TEXT    NOT NULL,
+    round    INTEGER,
+    check_id TEXT,
+    rung     INTEGER,
+    told_at  TEXT    NOT NULL,
+    taken_by INTEGER
 );
 
 -- Each step of a job's clean-up, in order: the plan, each change kept or discarded,
@@ -179,6 +219,9 @@ CREATE TABLE IF NOT EXISTS clean_step (
     runs     TEXT    NOT NULL,
     -- What the report says of the step.
     detail   TEXT    NOT NULL,
+    -- The lines a kept change added and removed.
+    added    INTEGER,
+    removed  INTEGER,
     at       TEXT    NOT NULL,
     PRIMARY KEY (job, step)
 ) WITHOUT ROWID;

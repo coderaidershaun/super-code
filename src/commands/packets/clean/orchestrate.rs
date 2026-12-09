@@ -57,8 +57,8 @@ Concerns. Each is a goal, not a method:
 Steps:
 1. Read the job's change. By the policy below, decide which concerns apply, their order, \
 the pattern, and each agent's tier, effort and skills.
-2. Record the plan: `super-code clean plan \"<concerns in order, pattern, agents>\"`. It takes \
-the place of `check pattern`.
+2. Record the plan: `super-code clean plan \"<concerns in order, pattern, agents, and why>\" \
+--concerns <title>,..`, naming the concerns that apply. It takes the place of `check pattern`.
 3. FOR EACH concern in your order: start agents with `super-code run`. When one ends, read its \
 diff.
 4. Keep a change: `super-code clean keep --concern <title> --message \"<what changed>\"`. \

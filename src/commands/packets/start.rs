@@ -67,7 +67,7 @@ Files:
 
 Rules:
 - [ ] Start every agent with `super-code run`, as the policy below says. Do not use the sub-agent tool of your own harness.
-- [ ] Record your pattern once, before the first agent: `super-code check pattern <pattern> --reason \"<why>\"`.
+- [ ] Record your pattern once, before the first agent: `super-code check pattern <pattern> --step <n> --reason \"<why>\"`, where n is the number of the step of `## Choose` that settled it.
 
 Loop:
 1. Start the agents.
@@ -177,7 +177,7 @@ fn refuse_unless_startable(
 /// # Errors
 /// The errors of the store.
 pub(super) fn attempts(store: &Store, packet: &PacketRecord) -> Result<usize, Error> {
-    let runs = store.runs_of_packet(&packet.dir)?;
+    let runs = store.runs_of_packet(&packet.job, &packet.id)?;
     Ok(runs
         .iter()
         .filter(|run| run.purpose == ORCHESTRATION)
@@ -228,6 +228,16 @@ pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         checked_table(&place.project, store)?;
     }
     let policy = policy::text(&place.project);
+    // What the job is orchestrated by, kept so jobs can be compared by it.
+    let policy_hash = crate::packets::sha256(policy.as_bytes());
+    store.keep_policy(&policy_hash, &policy)?;
+    store.set_job(&place.job, JobField::PolicyHash, &policy_hash)?;
+    let table = fs::read(crate::config::orchestration::path(&place.project)).unwrap_or_default();
+    store.set_job(
+        &place.job,
+        JobField::TableHash,
+        &crate::packets::sha256(&table),
+    )?;
     // Its .gitignore keeps the job folders and the store out of the base.
     let folder = place.project.join(crate::config::FOLDER);
     crate::config::ensure_folder(&folder).map_err(|source| Error::Io {

@@ -156,7 +156,7 @@ impl Usage {
 }
 
 /// What a run's stream has told so far about how the run ends.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Outcome {
     pub session_id: Option<String>,
     pub model: Option<String>,

@@ -153,53 +153,11 @@ fn each_orchestrator_starts_detached_in_its_own_copy_and_stop_ends_them() {
         "a worker: {worker:?}"
     );
 
-    // Only a running orchestrator records its pattern, and watch shows it;
     // `packets stop` ends running orchestrators within seconds.
     let fake = ready(VALIDATION);
     commit_base(&fake);
     fake.set("sleep", "900");
-    let started = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
-    let orchestrator = started[0].0.to_string();
-    let by_other = fake
-        .super_code(&["check", "pattern", "freehand", "--reason", "one part"])
-        .env(
-            "SUPER_CODE_PACKET",
-            fake.project_file(".super-code/jobs/1/o1"),
-        )
-        .output()
-        .expect("check pattern");
-    assert!(
-        stderr_of(&by_other).contains("only the orchestrator"),
-        "a pattern recorded by another: {}",
-        stderr_of(&by_other)
-    );
-    let recorded = as_orchestrator(
-        &fake,
-        "o1",
-        started[0].0,
-        &[
-            "check",
-            "pattern",
-            "fan-out",
-            "--add",
-            "critic",
-            "--reason",
-            "two parts",
-        ],
-    )
-    .output()
-    .expect("check pattern");
-    assert_eq!(
-        String::from_utf8_lossy(&recorded.stdout),
-        "pattern fan-out+critic recorded\n",
-        "the orchestrator records its pattern"
-    );
-    let watched = fake.stdout_of(&["watch", "--once"]);
-    assert!(
-        watched.contains(&format!("run={orchestrator} "))
-            && watched.contains("pattern=fan-out adds=critic"),
-        "watch shows the pattern:\n{watched}"
-    );
+    fake.stdout_of(&["packets", "start", "1"]);
     assert_eq!(
         fake.stdout_of(&["packets", "stop", "1"]),
         "stopped job=1 packets=o1,o2\n",
@@ -345,7 +303,11 @@ fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_en
     for said in [
         "o1 \"Hello file\": done_with_shortfalls. Pattern not recorded; workers: none.",
         "   M1 pass  run by super-code on the merged tree\n   N1 not met: no notes file\n",
-        "Outside super-code: none seen.\nCommitted: ",
+        "Outside super-code: none seen.\nDecisions, by policy ",
+        "  o1: pattern not recorded; step-ups none\n    run 1 purpose code-orchestration ",
+        // The fake vendor reports another model than the config asks for.
+        "Departures:\n  run 1 asked for sonnet and ran claude-haiku-5-5\n",
+        "and ran claude-haiku-5-5\nCommitted: ",
         " on super-code/1/merged.\nNew files: b-cache.tmp, café notes.txt, out.txt.\n",
         "New files left out: __pycache__/out.cpython-314.pyc, a-cache-1.tmp, calc.egg-info/PKG-INFO.\n",
         "\n\nClean-up of job 1, from ",

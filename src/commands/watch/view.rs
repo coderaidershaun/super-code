@@ -297,10 +297,14 @@ impl WatchData {
             Node::Run(id) => {
                 let run = self.run(*id)?;
                 let spent = WatchData::own_spent(run);
+                let name = run.label.clone().unwrap_or_else(|| run.purpose.clone());
                 Some(RowText {
                     kind: self.kind(node),
                     word: step_word(run),
-                    name: run.label.clone().unwrap_or_else(|| run.purpose.clone()),
+                    name: match self.marks(run) {
+                        marks if marks.is_empty() => name,
+                        marks => format!("{marks} {name}"),
+                    },
                     pattern: self
                         .packet_of_run(*id)
                         .and_then(|packet| packet.decided.as_ref())
@@ -317,6 +321,34 @@ impl WatchData {
                 })
             }
         }
+    }
+}
+
+/// The mark in front of a run that resumes another, and of one that took a
+/// step-up; a role shows as `[critic]`.
+pub const RESUMES: &str = "↻";
+pub const STEPPED_UP: &str = "⇧";
+
+impl WatchData {
+    /// `↻ ⇧ [critic]`: the marks of a run's row, each only where it applies.
+    fn marks(&self, run: &RunRecord) -> String {
+        let took = self
+            .jobs
+            .iter()
+            .flat_map(|job| &job.packets)
+            .flat_map(|packet| &packet.step_ups)
+            .any(|step_up| step_up.taken_by == Some(run.run));
+        let mut marks = Vec::new();
+        if run.resumed_from.is_some() {
+            marks.push(RESUMES.to_owned());
+        }
+        if took {
+            marks.push(STEPPED_UP.to_owned());
+        }
+        if let Some(role) = &run.role {
+            marks.push(format!("[{role}]"));
+        }
+        marks.join(" ")
     }
 }
 

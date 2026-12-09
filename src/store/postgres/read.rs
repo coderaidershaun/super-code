@@ -25,7 +25,8 @@ macro_rules! run_columns {
             $prompt,
             " AS prompt, ",
             $message,
-            " AS final_message, parent, recorder_pid, job, packet, skills_read, step, \
+            " AS final_message, parent, recorder_pid, job, packet, skills_read, step, skills_from, \
+             role, why, \
              COALESCE(duration_ms, (EXTRACT(EPOCH FROM now() - started_at) * 1000)::bigint) \
              AS elapsed_ms"
         )
@@ -78,6 +79,9 @@ fn run_of(row: &Row) -> Result<RunRecord, postgres::Error> {
         job: row.try_get("job")?,
         packet: row.try_get("packet")?,
         step: row.try_get("step")?,
+        skills_from: row.try_get("skills_from")?,
+        role: row.try_get("role")?,
+        why: row.try_get("why")?,
         skills_read: skills_read.map(strings).unwrap_or_default(),
     })
 }
@@ -134,10 +138,12 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn runs_of_packet(&self, packet: &str) -> Result<Vec<RunRecord>, Error> {
-        let query =
-            format!("SELECT {RUN_COLUMNS} FROM run WHERE project = $1 AND packet = $2 ORDER BY id");
-        self.rows(&query, &[self.project(), &packet], run_of)
+    pub fn runs_of_packet(&self, job: &str, packet: &str) -> Result<Vec<RunRecord>, Error> {
+        let query = format!(
+            "SELECT {RUN_COLUMNS} FROM run WHERE project = $1 AND job = $2 AND packet = $3 \
+             ORDER BY id"
+        );
+        self.rows(&query, &[self.project(), &job, &packet], run_of)
     }
 
     /// The run with this number, or the newest run when `id` is `None`.

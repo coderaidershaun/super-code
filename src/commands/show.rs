@@ -107,9 +107,18 @@ fn record_lines(run: &RunRecord) -> String {
         optional_field("skills_version", run.skills_version.as_ref()),
         field("skills_read", &list_or_dash(&run.skills_read)),
     ];
-    // Only a decision has a step; the other runs' records stay as they were.
+    // A decision, a mend and a resolver have a step; the rest have none.
     if let Some(step) = &run.step {
         chosen_by.push(field("step", step));
+    }
+    if let Some(from) = &run.skills_from {
+        chosen_by.push(field("skills_from", from));
+    }
+    if let Some(role) = &run.role {
+        chosen_by.push(field("role", role));
+    }
+    if let Some(why) = &run.why {
+        chosen_by.push(field("why", why));
     }
     let lines = [
         summary_line(run),

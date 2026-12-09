@@ -28,12 +28,18 @@ pub(in crate::commands) struct Plan {
     /// the config (or, for a resumed run, the recorded run) gave.
     pub(in crate::commands) overridden: Option<Value>,
     pub(in crate::commands) skills: Vec<String>,
+    /// Where the skills came from: `config`, `concern` or `caller`.
+    pub(in crate::commands) skills_from: String,
+    /// The part the caller gave the agent, and its reason for the run.
+    pub(in crate::commands) role: Option<String>,
+    pub(in crate::commands) why: Option<String>,
     /// Set for a resumed run, whose session read the skills already.
     pub(in crate::commands) skills_version: Option<String>,
     pub(in crate::commands) cwd: PathBuf,
     pub(in crate::commands) session: Option<String>,
     /// The job and packet folder the run works for, from the caller's
-    /// environment or, for a resumed run, from its record.
+    /// environment or, for a resumed run, from its record; the store names
+    /// the packet by its id.
     pub(in crate::commands) job: Option<String>,
     pub(in crate::commands) packet: Option<String>,
 }
@@ -75,11 +81,45 @@ fn with_overrides(given: Chosen, options: &RunOptions) -> (Chosen, Option<Value>
 pub(super) fn plan(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, Error> {
     match options.resume {
         Some(run) => resumed(run, options, store),
-        None => from_config(cwd, options),
+        None => from_config(cwd, options, store),
     }
 }
 
-fn from_config(cwd: &Path, options: &RunOptions) -> Result<Plan, Error> {
+/// The steps of the agents super-code starts itself at a job's end: the fix
+/// of the merged tree, and the resolver of an apply.
+pub(in crate::commands) const MEND: &str = "mend";
+pub(in crate::commands) const RESOLVE: &str = "resolve";
+
+pub(super) fn program_step(text: &str) -> Result<String, String> {
+    match [MEND, RESOLVE].contains(&text) {
+        true => Ok(text.to_owned()),
+        false => Err(format!("a step is {MEND} or {RESOLVE}")),
+    }
+}
+
+/// Where skills given with `--skills` came from: `concern` when the clean-up
+/// orchestrator started the run and one concern of the table lists them all,
+/// else `caller`.
+fn skills_source(cwd: &Path, given: &[String], store: &Store) -> Result<String, Error> {
+    let caller = match crate::halt::calling_run() {
+        Some(run) => Some(store.run(Some(run))?),
+        None => None,
+    };
+    if !caller.is_some_and(|run| run.purpose == super::CLEAN_ORCHESTRATION) {
+        return Ok("caller".to_owned());
+    }
+    let table = crate::config::orchestration::Table::load(cwd).ok();
+    let listed = table.is_some_and(|table| {
+        table
+            .clean()
+            .concerns
+            .iter()
+            .any(|concern| given.iter().all(|skill| concern.skills.contains(skill)))
+    });
+    Ok(if listed { "concern" } else { "caller" }.to_owned())
+}
+
+fn from_config(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, Error> {
     let configs = configs_of(cwd)?;
     let config = options.config.as_deref().unwrap_or(DEFAULT_NAME);
     let resolved = match (&options.purpose, &options.tier) {
@@ -94,8 +134,12 @@ fn from_config(cwd: &Path, options: &RunOptions) -> Result<Plan, Error> {
         effort: agent.effort,
     };
     let (chosen, overridden) = with_overrides(given, options);
+    let skills_from = match &options.skills {
+        None => "config".to_owned(),
+        Some(given) => skills_source(cwd, given, store)?,
+    };
     Ok(Plan {
-        step: None,
+        step: options.step.clone(),
         purpose: resolved.purpose,
         label: options.label.clone(),
         config: resolved.config,
@@ -105,6 +149,9 @@ fn from_config(cwd: &Path, options: &RunOptions) -> Result<Plan, Error> {
         effort: chosen.effort,
         overridden,
         skills: options.skills.clone().unwrap_or(agent.skills),
+        skills_from,
+        role: options.role.clone(),
+        why: options.why.clone(),
         skills_version: None,
         // The agent works where the command was started, not at the project's top.
         cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(".")))?,
@@ -147,7 +194,7 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
     };
     let (chosen, overridden) = with_overrides(given, options);
     Ok(Plan {
-        step: None,
+        step: recorded.step,
         purpose: recorded.purpose,
         label: options.label.clone().or(recorded.label),
         config: recorded.config,
@@ -157,12 +204,23 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
         effort: chosen.effort,
         overridden,
         skills: recorded.skills,
+        skills_from: recorded.skills_from.unwrap_or_else(|| "config".to_owned()),
+        // A resumed agent keeps its part; the reason is the new turn's.
+        role: options.role.clone().or(recorded.role),
+        why: options.why.clone(),
         skills_version: recorded.skills_version,
         // A vendor finds a session by the directory it ran in.
         cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(&recorded.cwd)))?,
         session: Some(session),
+        packet: match (&recorded.job, &recorded.packet) {
+            (Some(job), Some(id)) => store
+                .packets(job)?
+                .into_iter()
+                .find(|packet| packet.id == *id)
+                .map(|packet| packet.dir),
+            _ => None,
+        },
         job: recorded.job,
-        packet: recorded.packet,
     })
 }
 

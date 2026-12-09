@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::{Param, Postgres, iso};
 use crate::error::Error;
 use crate::store::records::{
-    CheckRecord, FieldValue, JobField, JobRecord, NewCheck, PacketField, PacketRecord,
+    CheckRecord, FieldValue, JobField, JobRecord, NewCheck, PacketField, PacketRecord, StepUp,
 };
 
 impl PacketField {
@@ -20,7 +20,6 @@ impl PacketField {
             PacketField::RunId => "run_id = $4",
             PacketField::Tree => "tree = $4",
             PacketField::Branch => "branch = $4",
-            PacketField::StepUpTold => "step_up_told = $4",
         }
     }
 }
@@ -33,14 +32,16 @@ impl JobField {
             JobField::Base => "base = $3",
             JobField::MergedTree => "merged_tree = $3",
             JobField::StopReason => "stop_reason = $3::text::jsonb",
+            JobField::PolicyHash => "policy_hash = $3",
+            JobField::TableHash => "table_hash = $3",
         }
     }
 }
 
-const JOB_COLUMNS: &str =
-    "id, dir, status, confirmed_hash, said, base, merged_tree, stop_reason::text AS stop_reason";
+const JOB_COLUMNS: &str = "id, dir, status, confirmed_hash, said, base, merged_tree, \
+                           stop_reason::text AS stop_reason, policy_hash, table_hash";
 const PACKET_COLUMNS: &str = "job, id, label, dir, status, job_hash, fit, decision, \
-                              validation_hash, run_id, tree, branch, step_up_told";
+                              validation_hash, run_id, tree, branch";
 
 fn job_of(row: &Row) -> Result<JobRecord, postgres::Error> {
     Ok(JobRecord {
@@ -52,6 +53,8 @@ fn job_of(row: &Row) -> Result<JobRecord, postgres::Error> {
         base: row.try_get("base")?,
         merged_tree: row.try_get("merged_tree")?,
         stop_reason: row.try_get("stop_reason")?,
+        policy_hash: row.try_get("policy_hash")?,
+        table_hash: row.try_get("table_hash")?,
     })
 }
 
@@ -69,7 +72,6 @@ fn packet_of(row: &Row) -> Result<PacketRecord, postgres::Error> {
         run_id: row.try_get("run_id")?,
         tree: row.try_get("tree")?,
         branch: row.try_get("branch")?,
-        step_up_told: row.try_get("step_up_told")?,
     })
 }
 
@@ -82,6 +84,7 @@ fn check_of(row: &Row) -> Result<CheckRecord, postgres::Error> {
         source: row.try_get("source")?,
         phase: row.try_get("phase")?,
         by_run: row.try_get("by_run")?,
+        after_run: row.try_get("after_run")?,
         tree_hash: row.try_get("tree_hash")?,
         counted: row.try_get("counted")?,
         at: row.try_get("at")?,
@@ -89,6 +92,17 @@ fn check_of(row: &Row) -> Result<CheckRecord, postgres::Error> {
 }
 
 impl Postgres {
+    /// Keeps a policy's text once, under its sha256.
+    ///
+    /// # Errors
+    /// The errors of the store.
+    pub fn keep_policy(&self, hash: &str, text: &str) -> Result<(), Error> {
+        let sql = "INSERT INTO policy (project, hash, text) VALUES ($1, $2, $3) \
+                   ON CONFLICT (project, hash) DO NOTHING";
+        self.execute(sql, &[self.project(), &hash, &text])
+            .map(|_| ())
+    }
+
     /// Records a job unless it is recorded already.
     ///
     /// # Errors
@@ -240,9 +254,9 @@ impl Postgres {
     /// The errors of the store.
     pub fn add_check(&self, check: &NewCheck<'_>) -> Result<i64, Error> {
         let sql = "INSERT INTO check_record (project, job, packet, check_id, result, evidence, \
-                   source, phase, by_run, tree_hash) \
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id";
-        let values: [Param<'_>; 10] = [
+                   source, phase, by_run, after_run, tree_hash) \
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id";
+        let values: [Param<'_>; 11] = [
             self.project(),
             &check.job,
             &check.packet,
@@ -252,6 +266,7 @@ impl Postgres {
             &check.source,
             &check.phase,
             &check.by_run,
+            &check.after_run,
             &check.tree_hash,
         ];
         self.call(|client| client.query_one(sql, &values)?.try_get(0))
@@ -301,13 +316,62 @@ impl Postgres {
         })
     }
 
+    /// # Errors
+    /// The errors of the store.
+    pub fn add_step_up(
+        &self,
+        job: &str,
+        packet: &str,
+        round: i64,
+        check_id: &str,
+        rung: i64,
+    ) -> Result<(), Error> {
+        let sql = "INSERT INTO step_up (project, job, packet, round, check_id, rung) \
+                   VALUES ($1, $2, $3, $4, $5, $6)";
+        self.execute(
+            sql,
+            &[self.project(), &job, &packet, &round, &check_id, &rung],
+        )
+        .map(|_| ())
+    }
+
+    /// # Errors
+    /// The errors of the store.
+    pub fn take_step_up(&self, job: &str, packet: &str, run: i64) -> Result<bool, Error> {
+        let sql = "UPDATE step_up SET taken_by = $4 WHERE id = (SELECT min(id) FROM step_up \
+                   WHERE project = $1 AND job = $2 AND packet = $3 AND taken_by IS NULL)";
+        self.execute(sql, &[self.project(), &job, &packet, &run])
+            .map(|changed| changed > 0)
+    }
+
+    /// # Errors
+    /// The errors of the store.
+    pub fn step_ups(&self, job: &str, packet: &str) -> Result<Vec<StepUp>, Error> {
+        let sql = concat!(
+            "SELECT round, check_id, rung, ",
+            iso!("told_at"),
+            " AS told_at, taken_by FROM step_up WHERE project = $1 AND job = $2 \
+             AND packet = $3 ORDER BY id"
+        );
+        self.rows(sql, &[self.project(), &job, &packet], |row| {
+            Ok(StepUp {
+                round: row.try_get("round")?,
+                check_id: row.try_get("check_id")?,
+                rung: row.try_get("rung")?,
+                told_at: row.try_get("told_at")?,
+                taken_by: row.try_get("taken_by")?,
+            })
+        })
+    }
+
     /// Every result of a packet, oldest first.
     ///
     /// # Errors
     /// The errors of the store.
     pub fn checks(&self, job: &str, packet: &str) -> Result<Vec<CheckRecord>, Error> {
         let sql = concat!(
-            "SELECT id, check_id, result, evidence, source, phase, by_run, tree_hash, counted, ",
+            "SELECT id, check_id, result, evidence, source, phase, by_run, after_run, tree_hash, \
+             counted, ",
             iso!("at"),
             " AS at FROM check_record WHERE project = $1 AND job = $2 AND packet = $3 ORDER BY id"
         );
