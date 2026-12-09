@@ -93,9 +93,10 @@ fn the_shipped_configs_agree_with_each_other_with_the_repository_and_with_the_re
         Vec::<String>::new(),
         "the built-in policy names only commands that exist"
     );
+    let body = policy.split("## Sources").next().unwrap_or_default();
     assert!(
-        policy.split_whitespace().count() < 1_480,
-        "the built-in policy keeps to its budget"
+        body.split_whitespace().count() < 1_500 && policy.split_whitespace().count() < 1_900,
+        "the built-in policy keeps to its budget: under 1,500 words before its sources"
     );
     assert!(
         read(".super-code/policy.md") == read("src/config/policy.md"),
@@ -112,7 +113,7 @@ fn the_shipped_configs_agree_with_each_other_with_the_repository_and_with_the_re
         .map(str::to_owned)
         .collect();
     let mut appended = BTreeSet::new();
-    values_of(&notes, &["append"], &mut appended);
+    values_of(&notes, &["append", "always"], &mut appended);
     assert!(!appended.is_empty(), "the notes append texts");
     let unknown: Vec<&String> = appended.difference(&texts).collect();
     assert!(

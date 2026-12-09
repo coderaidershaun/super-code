@@ -324,11 +324,15 @@ impl Postgres {
         packet: &str,
         round: i64,
         check_id: &str,
+        rung: i64,
     ) -> Result<(), Error> {
-        let sql = "INSERT INTO step_up (project, job, packet, round, check_id) \
-                   VALUES ($1, $2, $3, $4, $5)";
-        self.execute(sql, &[self.project(), &job, &packet, &round, &check_id])
-            .map(|_| ())
+        let sql = "INSERT INTO step_up (project, job, packet, round, check_id, rung) \
+                   VALUES ($1, $2, $3, $4, $5, $6)";
+        self.execute(
+            sql,
+            &[self.project(), &job, &packet, &round, &check_id, &rung],
+        )
+        .map(|_| ())
     }
 
     /// # Errors
@@ -344,7 +348,7 @@ impl Postgres {
     /// The errors of the store.
     pub fn step_ups(&self, job: &str, packet: &str) -> Result<Vec<StepUp>, Error> {
         let sql = concat!(
-            "SELECT round, check_id, ",
+            "SELECT round, check_id, rung, ",
             iso!("told_at"),
             " AS told_at, taken_by FROM step_up WHERE project = $1 AND job = $2 \
              AND packet = $3 ORDER BY id"
@@ -353,6 +357,7 @@ impl Postgres {
             Ok(StepUp {
                 round: row.try_get("round")?,
                 check_id: row.try_get("check_id")?,
+                rung: row.try_get("rung")?,
                 told_at: row.try_get("told_at")?,
                 taken_by: row.try_get("taken_by")?,
             })

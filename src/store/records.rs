@@ -154,6 +154,9 @@ pub struct StepUp {
     /// `None` for one an older store recorded only as told.
     pub round: Option<i64>,
     pub check_id: Option<String>,
+    /// The rung of the policy's ladder super-code named; `None` for one told
+    /// before rungs were recorded.
+    pub rung: Option<i64>,
     pub told_at: String,
     /// The first agent of the packet started after it was told.
     pub taken_by: Option<i64>,

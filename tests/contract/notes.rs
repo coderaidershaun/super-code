@@ -7,6 +7,9 @@ use std::fs;
 
 use serde_json::json;
 
+use super_code::config::prompt::{PromptNotes, Receiver};
+use super_code::vendors::{Effort, VendorName};
+
 use crate::support::streams::claude_stream;
 use crate::support::{Fake, fitted_run};
 
@@ -207,5 +210,89 @@ fn the_table_and_the_prompt_notes_are_read_as_their_formats_say() {
     assert!(
         note.contains("for agy/gemini-4-hydrogen/xhigh") && check.contains("- overthink "),
         "agy takes the effort from the model id: {note}\n{check}"
+    );
+
+    // The built-in notes give a model its family's lines through every vendor's CLI
+    // that runs it, and the way out of an impossible task to every sub-agent.
+    let notes = PromptNotes::load(&fake.work()).expect("the built-in notes load");
+    let first_words = |vendor: VendorName, model: &str, effort: Effort| -> Vec<String> {
+        let receiver = Receiver {
+            vendor,
+            model: Some(model.to_owned()),
+            effort: Some(effort),
+            attended: false,
+        };
+        let words = |text: &String| {
+            text.split_whitespace()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        notes.lookup(&receiver).append.iter().map(words).collect()
+    };
+    let gpt = [
+        "No person will",
+        "The task is",
+        "In your final",
+        "If the task",
+    ];
+    let gemini = [
+        "No person will",
+        "Change only the",
+        "Before you end,",
+        "If the task",
+    ];
+    for (vendor, model, effort, lines) in [
+        (VendorName::Codex, "gpt-6-luna", Effort::High, &gpt[..]),
+        (VendorName::Copilot, "gpt-6.2-sol", Effort::Medium, &gpt[..]),
+        (VendorName::Cursor, "gpt-5.4-high", Effort::High, &gpt[..]),
+        (
+            VendorName::Agy,
+            "gemini-4-carbon",
+            Effort::Medium,
+            &gemini[..],
+        ),
+        (
+            VendorName::Copilot,
+            "gemini-4-hydrogen",
+            Effort::High,
+            &gemini[..],
+        ),
+        (
+            VendorName::Cursor,
+            "composer-2.5",
+            Effort::High,
+            &["No person will", "If the task"][..],
+        ),
+        (
+            VendorName::Claude,
+            "fable",
+            Effort::High,
+            &["If the task"][..],
+        ),
+        (
+            VendorName::Copilot,
+            "claude-sonnet-5.5",
+            Effort::Medium,
+            &["Keep working until", "When the work", "If the task"][..],
+        ),
+    ] {
+        assert_eq!(
+            first_words(vendor, model, effort),
+            lines,
+            "the lines appended for {} {model} at {}",
+            vendor.as_str(),
+            effort.as_str()
+        );
+    }
+    let attended = Receiver {
+        vendor: VendorName::Codex,
+        model: Some("gpt-6-luna".to_owned()),
+        effort: Some(Effort::High),
+        attended: true,
+    };
+    assert!(
+        notes.lookup(&attended).append.is_empty(),
+        "nothing is appended for an agent a person answers"
     );
 }

@@ -76,15 +76,18 @@ pub(super) fn pattern_text(decision: &Value) -> Option<String> {
     )
 }
 
-/// `round 2 (M1), taken by run 5`, each step-up so, or `none`.
+/// `round 2 (M1) rung 2, taken by run 5`, each step-up so, or `none`.
 pub(super) fn step_ups_text(step_ups: &[StepUp]) -> String {
     let told: Vec<String> = step_ups
         .iter()
         .map(|step_up| {
-            let at = match (step_up.round, &step_up.check_id) {
+            let mut at = match (step_up.round, &step_up.check_id) {
                 (Some(round), Some(check)) => format!("round {round} ({check})"),
                 _ => "told".to_owned(),
             };
+            if let Some(rung) = step_up.rung {
+                at.push_str(&format!(" rung {rung}"));
+            }
             match step_up.taken_by {
                 Some(run) => format!("{at}, taken by run {run}"),
                 None => format!("{at}, not taken"),

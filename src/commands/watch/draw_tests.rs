@@ -56,6 +56,7 @@ fn with_pattern() -> WatchData {
         step_ups: vec![crate::store::StepUp {
             round: Some(2),
             check_id: Some("M1".to_owned()),
+            rung: Some(2),
             told_at: String::new(),
             taken_by: Some(4),
         }],

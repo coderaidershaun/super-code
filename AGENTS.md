@@ -1,4 +1,6 @@
 <!-- super-code:codebase -->
+Where this file or a skill disagrees with the code, the code is right: follow the code, and report the conflict.
+
 ## Codebase map
 
 Run one of these before you search the tree by hand. Each prints a tree of the working directory and skips the files git ignores.

@@ -189,6 +189,8 @@ fn claude_and_codex_are_started_headless_and_their_streams_become_the_same_event
             "--json",
             "--dangerously-bypass-approvals-and-sandbox",
             "--skip-git-repo-check",
+            "-c",
+            "agents.enabled=false",
             "-m",
             "gpt-5.6-luna",
             "-c",

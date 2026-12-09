@@ -190,15 +190,17 @@ CREATE TABLE IF NOT EXISTS check_record (
     at        TEXT    NOT NULL
 );
 
--- Each step-up super-code told an orchestrator: when a must failed
--- loop.step_up_after counted rounds in a row; and the packet's first agent
--- started after it, which took it.
+-- Each step-up super-code told an orchestrator: when a must failed two or more
+-- counted rounds in a row, the rung of the policy's ladder it named (the n-th
+-- failure names rung n); and the packet's first new agent started after it,
+-- which took it.
 CREATE TABLE IF NOT EXISTS step_up (
     id       INTEGER NOT NULL PRIMARY KEY,
     job      TEXT    NOT NULL,
     packet   TEXT    NOT NULL,
     round    INTEGER,
     check_id TEXT,
+    rung     INTEGER,
     told_at  TEXT    NOT NULL,
     taken_by INTEGER
 );

@@ -63,8 +63,8 @@ Taken from `cargo run -q -- vendors <vendor>` in this repo, `agy models`, `~/.co
 
 Facts about this list that the owner should know:
 
-- OpenAI's model catalog says: "On December 2, 2026, Codex removed GPT-5.6 Sol and GPT-5.6 Terra from the model picker for most users" (https://learn.chatgpt.com/docs/models). This machine's catalog still lists `gpt-5.6-terra`, hidden and marked "Legacy". The shipped `config-default.yaml` uses it for `code-clean-audit`.
-- OpenAI's published GPT-6 family is GPT-6 Astra (top), GPT-6.1 or 6.2 Sol, and GPT-6 Luna (https://openai.com/index/practical-guide-building-gpt-6/). This machine's Codex offers neither Astra nor Sol.
+- OpenAI's model catalog says: "On December 2, 2026, Codex removed GPT-5.6 Sol and GPT-5.6 Terra from the model picker for most users" (https://learn.chatgpt.com/docs/models). This machine's catalog still lists `gpt-5.6-terra`, hidden and marked "Legacy". (Update, 2026-12-09: from December 23 Codex switches GPT-5.6 Sol to GPT-6.2 Sol and GPT-5.6 Terra to GPT-6.1 Terra; `code-clean-audit` is no longer a purpose.)
+- OpenAI's published GPT-6 family is GPT-6 Astra (top), GPT-6.1 or 6.2 Sol, and GPT-6 Luna (https://openai.com/index/practical-guide-building-gpt-6/). This machine's Codex offers neither Astra nor Sol. (Update, 2026-12-09: OpenAI's current models are GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra and GPT-6 Luna; see docs/policy-evidence.md.)
 - `gemini-4-argon` is deprecated and routes to Carbon from 2026-12-15 (https://aistudio.google.com/docs/whats-new-gemini-4-carbon). `gemini-pro-orchestrator-argon` may change behaviour then.
 - `codex-auto-review` is Codex's approval reviewer, not a coding model. The config should not give it guidance of its own; it falls through to the Codex default.
 
@@ -319,6 +319,8 @@ So a prompt to Codex must say plainly which kind of request it is. For `gpt-6-lu
 - `claude-opus-5-5` and `claude-sonnet-5-5` are the Claude models inside Antigravity's harness. The Claude model guidance applies to the model, and the `agy` headless text applies to the harness (I). No source tested this pairing.
 
 ## 3. Proposed `config-prompt.yaml`
+
+(Update, 2026-12-09: the shipped file now keys the lines that hold for a model family, GPT, Gemini or Claude, by the model id under `families`, so that they reach the model through every vendor's CLI. `headless_codex` and `headless_agy` became one `no_person` text, `verify_codex` is part of `done_gpt`, and every sub-agent gets `outlet` last. The draft below is the earlier design; docs/policy-evidence.md gives the evidence for the change.)
 
 ### 3.1 Shape and resolution rules
 

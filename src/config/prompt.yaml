@@ -4,10 +4,14 @@
 # of the super-code repository.
 #
 # The notes for one vendor, model and effort are the layers below merged in this order:
-#   default.base, default.effort[e], vendors.V.base, vendors.V.effort[e],
-#   the `like` target's vendor base and model base, vendors.V.models.M.base,
-#   vendors.V.models.M.effort[e], and last `attended` when a person answers the agent.
-# A model is found by its id, after `aliases`; an unknown model takes the vendor's layers only.
+#   default.base, default.effort[e], families.F.base, families.F.effort[e],
+#   vendors.V.base, vendors.V.effort[e], the `like` target's vendor base, model base and
+#   model effort[e], vendors.V.models.M.base, vendors.V.models.M.effort[e], and last
+#   `attended` when a person answers the agent. Then `always` is appended, unless a
+#   person answers.
+# A model is found by its id, after `aliases`. Its family F is the one whose `match` the id
+# starts with, else the vendor's `family`: a family's lines follow the model through
+# every vendor's CLI that runs it. An unknown model takes its family's and vendor's layers.
 # A vendor with no entry under `vendors` gets no notes: its prompts go through unchanged.
 #
 # Each layer may set:
@@ -19,6 +23,7 @@
 #   never:  id -> a rule the improver must keep. Merged like checks.
 #   append: ids of `texts` that `super-code run` adds to the end of a sub-agent's prompt,
 #           with no model call. The latest layer that sets it wins; [] means none.
+# The evidence for the family lines is in docs/policy-evidence.md of the repository.
 
 texts:
   check: >-
@@ -52,17 +57,30 @@ texts:
     decision or an approval that this task does not give, or when something was
     blocked on purpose. Ask for approval before each action that this task says
     needs approval.
-  headless_codex: >-
+  no_person: >-
     No person will answer during this run. Do not stop to ask. Where something
     is unclear, make a reasonable, reversible assumption within the task's
     scope, state it in your final message, and continue. Stop early only if
     finishing would need new authority or would change the scope of the task.
-  verify_codex: >-
-    When you change code, run the project's existing checks that cover the
-    change, and report what you ran and what it showed.
-  headless_agy: >-
-    No person will answer during this run. If something is unclear, make your
-    best judgement, say what you chose in your final message, and continue.
+  done_gpt: >-
+    The task is done when the change is made, the check it names has run, and
+    what that check showed is fixed. Do not stop after a first implementation
+    to ask for review.
+  blockers_gpt: >-
+    In your final message, list anything that blocked you or that you skipped,
+    such as a missing file or a tool that would not run.
+  scope_gemini: >-
+    Change only the files in the task's scope. Files the task says to leave
+    alone are part of that scope: leave them as they are.
+  check_gemini: >-
+    Before you end, run the check the task names, and report what it showed.
+  outlet: >-
+    If the task cannot be done as given, or a check it names is wrong or cannot
+    run, stop and report that. Do not work around it.
+
+# Added after the other texts to the prompt of every sub-agent that no person answers,
+# of every family: the way out of a task that cannot be done as given.
+always: [outlet]
 
 default:
   base:
@@ -95,14 +113,10 @@ attended:
     expects_reply: null
   append: []
 
-vendors:
+# The lines of each model family, whichever vendor's CLI runs the model.
+families:
   claude:
-    aliases:
-      fable: claude-fable-5-2
-      opus: claude-opus-5-5
-      opusplan: claude-opus-5-5
-      sonnet: claude-sonnet-5-5
-      haiku: claude-haiku-5-5
+    match: [claude-, fable, opus, sonnet, haiku]
     base:
       checks:
         think_words: [minor, "Does it tell the agent to think hard, think step by step, or answer without thinking?"]
@@ -114,6 +128,44 @@ vendors:
         short explanation of the result, never for its reasoning.
       never:
         no_think_words: "Do not add lines that tell the agent how hard to think."
+  gpt:
+    match: [gpt-, codex-]
+    base:
+      checks:
+        approval_heavy: [major, "Does it repeat 'ask first', 'wait for approval' or 'do not change anything' for ordinary work inside the task?"]
+        bare_concise: [minor, "Does it say only 'be concise' or 'keep it short', with no stated length?"]
+        think_words: [minor, "Does it tell the agent to think harder or think step by step?"]
+      guide: >-
+        GPT reads the prompt as a contract; conflicting rules hurt more than gaps.
+        Say whether to change or only report, give the destination and success
+        criteria rather than steps, and say what may proceed without asking. Use
+        must or never only for true limits.
+      append: [no_person, done_gpt, blockers_gpt]
+  gemini:
+    match: [gemini-]
+    base:
+      checks:
+        format_no_example: [minor, "Does it ask for a custom output format without one example?"]
+        reasoning_in_answer: [minor, "Does it ask the agent to write out its reasoning or plan in the answer?"]
+      guide: >-
+        Gemini wants precise, direct prompts: constraints and output format at
+        the start, long context next, the task last. State negative constraints
+        explicitly. End with a runnable check.
+      append: [no_person, scope_gemini, check_gemini]
+  # Grok, Composer and any other family: only what holds for every agent run headless.
+  other:
+    base:
+      append: [no_person]
+
+vendors:
+  claude:
+    family: claude
+    aliases:
+      fable: claude-fable-5-2
+      opus: claude-opus-5-5
+      opusplan: claude-opus-5-5
+      sonnet: claude-sonnet-5-5
+      haiku: claude-haiku-5-5
     models:
       claude-haiku-5-5:
         base:
@@ -181,17 +233,7 @@ vendors:
           medium: {append: [finish_fable]}
 
   codex:
-    base:
-      checks:
-        approval_heavy: [major, "Does it repeat 'ask first', 'wait for approval' or 'do not change anything' for ordinary work inside the task?"]
-        bare_concise: [minor, "Does it say only 'be concise' or 'keep it short', with no stated length?"]
-        think_words: [minor, "Does it tell the agent to think harder or think step by step?"]
-      guide: >-
-        GPT reads the prompt as a contract; conflicting rules hurt more than gaps.
-        Say whether to change or only report, give the destination and success
-        criteria rather than steps, and say what may proceed without asking. Use
-        must or never only for true limits.
-      append: [headless_codex]
+    family: gpt
     models:
       gpt-6-luna:
         base:
@@ -203,28 +245,19 @@ vendors:
             Luna is the fast tier for focused tasks with a clear goal; a specific
             prompt helps it. Its Codex instructions say not to run tests unless
             asked, so the prompt must ask for the check it wants.
-          append: [headless_codex, verify_codex]
       gpt-5.6-luna:
         base:
           checks:
             several_jobs: [minor, "Does it ask for more than one separate job?"]
             no_output_form: [minor, "Does it ask for an answer without saying its form?"]
-          guide: "Legacy fast tier: one focused job with a clear goal and a stated output form."
+          guide: "Legacy fast tier, retired from Codex on 2026-12-23: one focused job with a clear goal and a stated output form."
       gpt-5.6-terra:
         base:
-          guide: "Legacy balanced tier. Lean prompts did better than long ones on GPT-5.6."
-      # gpt-reserve and codex-auto-review: no evidence; they use the Codex default.
+          guide: "Legacy balanced tier, retired from Codex on 2026-12-23. Lean prompts did better than long ones on GPT-5.6."
+      # gpt-reserve and codex-auto-review: no evidence; they take the GPT family's lines.
 
   agy:
-    base:
-      checks:
-        format_no_example: [minor, "Does it ask for a custom output format without one example?"]
-        reasoning_in_answer: [minor, "Does it ask the agent to write out its reasoning or plan in the answer?"]
-      guide: >-
-        Gemini wants precise, direct prompts: constraints and output format at
-        the start, long context next, the task last. State negative constraints
-        explicitly. End with a runnable check.
-      append: [headless_agy]
+    family: gemini
     models:
       gemini-4-carbon:
         base:
@@ -251,7 +284,18 @@ vendors:
       gemini-pro-orchestrator-neon: {base: *orchestrator}
       claude-opus-5-5:
         like: claude/claude-opus-5-5
-        base: {append: [headless_agy, stops_opus]}
+        base: {append: [no_person, stops_opus]}
       claude-sonnet-5-5:
         like: claude/claude-sonnet-5-5
-        base: {append: [headless_agy, scope_stop]}
+        base: {append: [no_person, scope_stop]}
+
+  # Cursor and Copilot run models of several families; each model takes its family's lines.
+  cursor:
+    family: other
+
+  copilot:
+    family: other
+    models:
+      claude-haiku-5.5: {like: claude/claude-haiku-5-5}
+      claude-sonnet-5.5: {like: claude/claude-sonnet-5-5}
+      claude-opus-5.5: {like: claude/claude-opus-5-5}

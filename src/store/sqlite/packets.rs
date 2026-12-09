@@ -344,12 +344,13 @@ impl Sqlite {
         packet: &str,
         round: i64,
         check_id: &str,
+        rung: i64,
     ) -> Result<(), Error> {
         let sql = format!(
-            "INSERT INTO step_up (job, packet, round, check_id, told_at) \
-             VALUES (?1, ?2, ?3, ?4, {NOW})"
+            "INSERT INTO step_up (job, packet, round, check_id, rung, told_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, {NOW})"
         );
-        self.change(&sql, params![job, packet, round, check_id])
+        self.change(&sql, params![job, packet, round, check_id, rung])
             .map(|_| ())
     }
 
@@ -365,12 +366,13 @@ impl Sqlite {
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
     pub fn step_ups(&self, job: &str, packet: &str) -> Result<Vec<StepUp>, Error> {
-        let sql = "SELECT round, check_id, told_at, taken_by FROM step_up \
+        let sql = "SELECT round, check_id, rung, told_at, taken_by FROM step_up \
                    WHERE job = ?1 AND packet = ?2 ORDER BY id";
         self.rows(sql, params![job, packet], |row| {
             Ok(StepUp {
                 round: row.get("round")?,
                 check_id: row.get("check_id")?,
+                rung: row.get("rung")?,
                 told_at: row.get("told_at")?,
                 taken_by: row.get("taken_by")?,
             })

@@ -22,6 +22,10 @@ pub const DEFAULT_NAME: &str = "default";
 /// purpose `tier-<tier>` of the configs.
 pub const TIERS: [&str; 4] = ["small", "standard", "strong", "frontier"];
 
+/// The tier of a `challenger`: a top model of another family when the config
+/// names one as `tier-challenger`, else `tier-frontier`.
+pub const CHALLENGER: &str = "challenger";
+
 /// The purpose a tier runs as.
 #[must_use]
 pub fn tier_purpose(tier: &str) -> String {
@@ -249,6 +253,20 @@ impl Configs {
             })?;
         }
         Ok(agents)
+    }
+
+    /// What `tier` runs on under `config`; the challenger's tier, when no
+    /// config names it, runs as `frontier`.
+    ///
+    /// # Errors
+    /// The errors of [`Configs::resolve`].
+    pub fn resolve_tier(&self, config: &str, tier: &str) -> Result<Resolved, ConfigError> {
+        match self.resolve(config, &tier_purpose(tier)) {
+            Err(ConfigError::NoPurpose { .. }) if tier == CHALLENGER => {
+                self.resolve(config, &tier_purpose("frontier"))
+            }
+            resolved => resolved,
+        }
     }
 
     /// What `purpose` runs on under `config`. A purpose the named config

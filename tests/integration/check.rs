@@ -1,11 +1,11 @@
-//! Provides the tests of `super-code check` — the command checks super-code runs
-//! itself, the judgements only an orchestrator records with a place, the rounds that
-//! step up and block, and the end of a packet — to support a result no agent's word
-//! alone can pass so that a packet is done only when every must is shown to pass.
+//! Provides the tests of `super-code check` — its command checks, the judgements only an
+//! orchestrator records, the ladder's rungs, the block and a packet's end — to support a
+//! result no agent's word alone can pass so that a packet is done only when every must passes.
 
 use std::fs;
 
 use serde_json::json;
+use super_code::config::policy::{built_in, choose_steps};
 
 use crate::support::job::{
     VALIDATION, as_orchestrator, commit_base, edit_table, packets_of, ready,
@@ -261,7 +261,7 @@ fn super_code_runs_the_command_checks_and_only_the_orchestrator_records_a_placed
     let orchestrator = started[0].0.to_string();
     let by_other = fake
         .super_code(&[
-            "check", "pattern", "freehand", "--step", "6", "--reason", "one part",
+            "check", "pattern", "freehand", "--step", "4", "--reason", "one part",
         ])
         .env(
             "SUPER_CODE_PACKET",
@@ -288,25 +288,26 @@ fn super_code_runs_the_command_checks_and_only_the_orchestrator_records_a_placed
     let long = "x".repeat(161);
     let refused = [
         pattern(&["freehand", "--step", "9", "--reason", "one part"]),
-        pattern(&["freehand", "--step", "6", "--reason", &long]),
+        pattern(&["freehand", "--step", "4", "--reason", &long]),
     ];
     assert!(
         refused[0].contains(
-            "step 9 is not a step of `## Choose` in policy.md; its steps are 1, 2, 3, 4, 5, 6, 7, 8"
+            "step 9 is not a step of `## Choose` in policy.md; its steps are 1, 2, 3, 4, 5, 6, 7"
         ) && refused[1].contains("the reason has 161 characters; at most 160"),
         "a step the policy lacks, and a long reason: {refused:?}"
     );
-    pattern(&["freehand", "--step", "6", "--reason", "one part"]);
+    pattern(&["freehand", "--step", "4", "--reason", "one part"]);
+    let fan_out = [
+        "fan-out",
+        "--add",
+        "critic",
+        "--step",
+        "2",
+        "--reason",
+        "two parts",
+    ];
     assert_eq!(
-        pattern(&[
-            "fan-out",
-            "--add",
-            "critic",
-            "--step",
-            "4",
-            "--reason",
-            "two parts"
-        ]),
+        pattern(&fan_out),
         "pattern fan-out+critic recorded\n",
         "the orchestrator records its pattern"
     );
@@ -327,18 +328,15 @@ fn super_code_runs_the_command_checks_and_only_the_orchestrator_records_a_placed
             &decision["history"][0]["step"],
         ),
         (
-            &json!(4),
-            &json!(
-                "IF the job divides into parts that finish without the output of other parts, \
-                 AND few files are shared, THEN `fan-out`. Go to 7. [S3, S7]"
-            ),
+            &json!(2),
+            &json!(choose_steps(built_in())[1].1),
             &json!("freehand"),
-            &json!(6)
+            &json!(4)
         ),
         "the step with its text, and the earlier pattern kept:\n{decision}"
     );
     // The project has no policy.md of its own, so it works by the built-in one.
-    let policy = super_code::config::policy::built_in();
+    let policy = built_in();
     let kept: String = store
         .query_row(
             "SELECT policy.text FROM job JOIN policy ON policy.hash = job.policy_hash",
@@ -365,7 +363,7 @@ fn super_code_runs_the_command_checks_and_only_the_orchestrator_records_a_placed
         .expect("the packet's outcome");
     assert_eq!(
         outcome,
-        ("fan-out".to_owned(), 4, "[\"critic\"]".to_owned(), 0, 1),
+        ("fan-out".to_owned(), 2, "[\"critic\"]".to_owned(), 0, 1),
         "the packet's outcome, joined by its key"
     );
     let watched = fake.stdout_of(&["watch", "--once"]);
@@ -379,7 +377,8 @@ fn super_code_runs_the_command_checks_and_only_the_orchestrator_records_a_placed
 }
 
 #[test]
-fn rounds_count_only_changed_work_step_up_at_two_block_at_four_and_stop_the_request() {
+fn rounds_count_only_changed_work_name_each_rung_of_the_ladder_block_at_five_and_stop_the_request()
+{
     // The check leaves a new line in a file each time it runs: what a check
     // writes is not the work, so it must not make a round look new.
     let leaves_a_trace = VALIDATION.replace(
@@ -390,10 +389,9 @@ fn rounds_count_only_changed_work_step_up_at_two_block_at_four_and_stop_the_requ
     commit_base(&fake);
     let out = fake.project_file("out.txt");
     let mut rounds = Vec::new();
-    for attempt in 1..=4 {
+    for attempt in 1..=5 {
         fs::write(&out, format!("attempt {attempt}\n")).expect("work");
-        rounds.push(check(&fake, "o1", &["run"]).1);
-        if attempt == 1 {
+        for _ in 0..1 + usize::from(attempt == 1) {
             rounds.push(check(&fake, "o1", &["run"]).1);
         }
         if attempt == 2 {
@@ -407,54 +405,57 @@ fn rounds_count_only_changed_work_step_up_at_two_block_at_four_and_stop_the_requ
                 .success();
         }
     }
-    assert!(rounds[0].contains("· round 1\n"), "round 1: {}", rounds[0]);
+    assert!(
+        rounds[0].contains("· round 1\n")
+            && rounds[0].contains(
+                "M1 failed 1 round: take rung 1 of the ladder, `## Choose` step 7 of the policy.\n"
+            ),
+        "round 1 names rung 1: {}",
+        rounds[0]
+    );
     assert!(
         rounds[1].contains("Not counted: the work has not changed since round 1.\n"),
         "unchanged work: {}",
         rounds[1]
     );
+    for (rung, said) in rounds.iter().enumerate().take(5).skip(2) {
+        let rung_said = format!(
+            "M1 failed {rung} rounds in a row: take rung {rung} of the ladder, `## Choose` step 7 \
+             of the policy.\n"
+        );
+        assert!(
+            said.contains(&rung_said),
+            "round {rung} names rung {rung}: {said}"
+        );
+    }
     assert!(
-        rounds[2].contains(
-            "Step up: M1 failed 2 rounds in a row. Start the next attempt one tier higher, or at a \
-             higher effort, as the policy says.\n"
-        ),
-        "round 2 steps up: {}",
-        rounds[2]
+        rounds[5].contains("M1 is blocked. The request stops.") && !rounds[5].contains("rung 5"),
+        "round 5 blocks: {}",
+        rounds[5]
     );
-    assert!(
-        !rounds[3].contains("Step up"),
-        "the step up is told once: {}",
-        rounds[3]
-    );
-    assert!(
-        rounds[4].contains("M1 is blocked. The request stops."),
-        "round 4 blocks: {}",
-        rounds[4]
-    );
-    // The step-up is a row with its round, its must and the run that took it, and
-    // each check names the run whose work it judged.
+    // Each rung above the first is a step-up row (round, must, rung, the run that
+    // took it), and each check names the run whose work it judged.
     let store = rusqlite::Connection::open(fake.path("store/runs.db")).expect("store");
-    let step_up: (i64, String, i64) = store
-        .query_row("SELECT round, check_id, taken_by FROM step_up", [], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .expect("one step-up");
+    let step_up: Vec<String> = store
+        .prepare("SELECT concat_ws(' ', round, check_id, rung, taken_by) FROM step_up ORDER BY id")
+        .and_then(|mut rows| rows.query_map([], |row| row.get(0))?.collect())
+        .expect("the step-ups");
     let judged: Vec<Option<i64>> = store
         .prepare("SELECT after_run FROM check_record WHERE check_id = 'M1' ORDER BY id")
         .and_then(|mut rows| rows.query_map([], |row| row.get(0))?.collect())
         .expect("the checks");
     assert_eq!(
-        (step_up, judged),
+        (step_up.join(", "), judged),
         (
-            (2, "M1".to_owned(), 1),
-            vec![None, None, None, Some(1), Some(1), Some(1)]
+            "2 M1 2 1, 3 M1 3, 4 M1 4".to_owned(),
+            vec![None, None, None, Some(1), Some(1), Some(1), Some(1)]
         ),
-        "the step-up taken by run 1, and the checks after it judge run 1"
+        "rungs 2 to 4, the first taken by run 1, and the checks after it judge run 1"
     );
     let shown = fake.stdout_of(&["packets", "show", "1"]);
     assert!(
         shown.contains(
-            "o1 status=blocked\n   M1 blocked (cli, work): blocked by super-code: failed 4 rounds in a row\n"
+            "o1 status=blocked\n   M1 blocked (cli, work): blocked by super-code: failed 5 rounds in a row\n"
         ) && shown.contains("o2 status=stopped\n"),
         "the block stops the request:\n{shown}"
     );
@@ -462,7 +463,7 @@ fn rounds_count_only_changed_work_step_up_at_two_block_at_four_and_stop_the_requ
     assert!(
         waited.contains(
             "Request 1 stopped: o1 \"Hello file\" cannot meet M1 `out.txt` holds the word hello.\n\
-             Reason: failed 4 rounds in a row   (by super-code: failed 4 rounds in a row)\nStopped: o2 \"Notes\"."
+             Reason: failed 5 rounds in a row   (by super-code: failed 5 rounds in a row)\nStopped: o2 \"Notes\"."
         ),
         "wait names the block:\n{waited}"
     );

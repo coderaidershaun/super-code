@@ -185,6 +185,9 @@ fn run_line(store: &Store, run: &RunRecord) -> Result<String, Error> {
                 .round
                 .map_or_else(|| "-".to_owned(), |round| round.to_string());
             fields.push(format!("step_up_round={round}"));
+            if let Some(rung) = step_up.rung {
+                fields.push(format!("step_up_rung={rung}"));
+            }
         }
     }
     Ok(fields.join(" "))

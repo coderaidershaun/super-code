@@ -27,7 +27,7 @@ fn the_sqlite_and_the_postgres_store_give_back_the_same_records_of_one_job() {
             client.query_one(&sql, &[]).expect("a count").get(0)
         })
         .collect();
-    assert_eq!(counts, [4, 2, 7], "the job was recorded in the database");
+    assert_eq!(counts, [4, 2, 8], "the job was recorded in the database");
     // The README's queries of the decisions run on what the job left.
     let readme = include_str!("../../README.md");
     let from = readme
@@ -39,7 +39,7 @@ fn the_sqlite_and_the_postgres_store_give_back_the_same_records_of_one_job() {
         .filter(|sql| !sql.trim().is_empty())
         .map(|sql| client.query(sql, &[]).expect("a README query").len())
         .collect();
-    assert_eq!(answered, [2, 0, 2], "rows of each README query");
+    assert_eq!(answered, [2, 1, 2], "rows of each README query");
     for (file, database) in on_file.lines().zip(on_database.lines()) {
         let same = file
             .chars()
@@ -55,7 +55,9 @@ fn the_sqlite_and_the_postgres_store_give_back_the_same_records_of_one_job() {
     assert!(
         on_file.contains("round 1")
             && on_file.contains("Pattern freehand")
-            && on_file.contains("o1 freehand 6 [] 1 0 0 0 1 0 0 "),
+            && on_file.contains("rung 2 of the ladder")
+            && on_file.contains("o1 2 M1 2 -")
+            && on_file.contains("o1 freehand 4 [] 2 0 1 0 1 0 0 "),
         "{on_file}"
     );
 }
@@ -66,14 +68,17 @@ fn told(url: Option<&str>) -> String {
     record_new_fakes_in(url);
     let (fake, packets) = started(VALIDATION, &[]);
     record_new_fakes_in(None);
-    // o1 records its pattern, and one round that fails before the work is right.
+    // o1 records its pattern, and two rounds that fail before the work is right:
+    // the second names rung 2 of the ladder, a step-up.
     let (run, tree) = &packets[0];
     let pattern = [
-        "check", "pattern", "freehand", "--step", "6", "--reason", "one file",
+        "check", "pattern", "freehand", "--step", "4", "--reason", "one file",
     ];
     told_by(&fake, *run, &pattern);
     std::fs::write(tree.join("out.txt"), "not yet\n").expect("work");
     let mut told = told_by(&fake, *run, &["check", "run"]);
+    std::fs::write(tree.join("out.txt"), "nearly\n").expect("work");
+    told.push_str(&told_by(&fake, *run, &["check", "run"]));
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");
     fake.stdout_of(&["packets", "merge", "1"]);
@@ -137,6 +142,11 @@ fn outcomes(fake: &Fake, url: Option<&str>) -> String {
         (
             "SELECT step, added, removed FROM clean_step ORDER BY position",
             "SELECT step, added::text, removed::text FROM clean_step ORDER BY position",
+        ),
+        (
+            "SELECT packet, round, check_id, rung, taken_by FROM step_up ORDER BY id",
+            "SELECT packet, round::text, check_id, rung::text, taken_by::text FROM step_up \
+             ORDER BY id",
         ),
     ];
     let line = |values: Vec<Option<String>>| {
@@ -388,7 +398,7 @@ fn the_tables_are_made_once_by_many_processes_at_once_and_a_newer_store_is_refus
         .iter()
         .map(|row| row.get(0))
         .collect();
-    assert_eq!(versions, [1, 2, 3, 4]);
+    assert_eq!(versions, [1, 2, 3, 4, 5]);
     // And they all took the one identity the first of them made for the project.
     let projects: i64 = client
         .query_one("SELECT count(*) FROM project", &[])

@@ -120,15 +120,13 @@ fn skills_source(cwd: &Path, given: &[String], store: &Store) -> Result<String, 
 }
 
 fn from_config(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, Error> {
-    let tier = options.tier.as_deref().map(crate::config::tier_purpose);
-    let purpose = options
-        .purpose
-        .as_deref()
-        .or(tier.as_deref())
-        .expect("clap requires --purpose or --tier unless --resume is given");
     let configs = configs_of(cwd)?;
     let config = options.config.as_deref().unwrap_or(DEFAULT_NAME);
-    let resolved = configs.resolve(config, purpose)?;
+    let resolved = match (&options.purpose, &options.tier) {
+        (Some(purpose), _) => configs.resolve(config, purpose)?,
+        (None, Some(tier)) => configs.resolve_tier(config, tier)?,
+        (None, None) => unreachable!("clap requires --purpose or --tier unless --resume is given"),
+    };
     let agent = resolved.agent;
     let given = Chosen {
         vendor: agent.vendor,

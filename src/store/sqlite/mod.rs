@@ -53,6 +53,7 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("run", "role", "TEXT"),
     ("run", "why", "TEXT"),
     ("check_record", "after_run", "INTEGER"),
+    ("step_up", "rung", "INTEGER"),
     ("clean_step", "added", "INTEGER"),
     ("clean_step", "removed", "INTEGER"),
 ];

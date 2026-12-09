@@ -268,6 +268,33 @@ fn a_prompt_is_fitted_to_the_model_that_receives_it_and_start_hands_the_lead_its
         ),
         "a tier runs its model with the skills given in place of the purpose's"
     );
+    // The challenger runs on tier-frontier until a config names tier-challenger.
+    let purpose_of = |fake: &Fake| {
+        let stream = fake.stdout_of(&["run", "--tier", "challenger", "Review it."]);
+        let started = only(&events(&stream), "started").clone();
+        (started["purpose"].clone(), started["model"].clone())
+    };
+    assert_eq!(
+        purpose_of(&fake),
+        (
+            serde_json::json!("tier-frontier"),
+            serde_json::json!("fable")
+        ),
+        "a challenger with no tier of its own runs as frontier"
+    );
+    fake.write_config(
+        "default",
+        "tier-small: { vendor: claude, model: haiku, effort: low, skills: [code-essentials] }\n\
+         tier-challenger: { vendor: claude, model: opus, effort: high }\n",
+    );
+    assert_eq!(
+        purpose_of(&fake),
+        (
+            serde_json::json!("tier-challenger"),
+            serde_json::json!("opus")
+        ),
+        "a challenger named in the config runs on its own model"
+    );
     let too_many = fake.refused(&["run", "--tier", "small", "--skills", "a,b,c,d", "x"], 1);
     assert!(
         too_many.contains("--skills names 4 skills; at most 3"),
