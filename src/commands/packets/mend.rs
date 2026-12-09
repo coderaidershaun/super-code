@@ -1,7 +1,7 @@
 //! Provides the fix of a must that fails only on the merged tree, or of a commit the
 //! repository's hooks refuse: one agent on that tree with what failed and what it printed,
-//! a tier higher after the table's step-up count and no more attempts than its block count,
-//! to support work that each orchestrator finished so that what fails only together is
+//! a tier higher from the third try, and fewer tries than the table's block count, to
+//! support work that each orchestrator finished so that what fails only together is
 //! fixed by an agent, not lost at the last step.
 
 use std::fs;
@@ -86,12 +86,13 @@ impl<'a> Mending<'a> {
     }
 
     /// True when an agent can end `failures` by changing files, and the
-    /// table's block count still allows an attempt after the `tried` made.
+    /// table's block count still allows an attempt after the `tried` made: as
+    /// in an orchestrator's loop, the failure at the block count blocks.
     pub(super) fn may_try(&self, failures: &[Failure], tried: usize) -> bool {
         let by_files = |failure: &Failure| failure.command.is_some() || failure.is_hooks();
         !failures.is_empty()
             && failures.iter().all(by_files)
-            && tried < self.rounds.block_after as usize
+            && tried + 1 < self.rounds.block_after as usize
     }
 
     /// One agent run on the merged tree with `failures`; its change is
@@ -104,8 +105,8 @@ impl<'a> Mending<'a> {
         let failed = |error| worktree_failed(self.store, &error);
         let job = &self.place.job;
         let number = tried + 1;
-        // As in an orchestrator's loop: a tier higher once the step-up count is reached.
-        let purpose = match tried < self.rounds.step_up_after as usize {
+        // As rung 3 of the policy's ladder: the third try goes a tier higher.
+        let purpose = match tried < 2 {
             true => "tier-strong",
             false => "tier-frontier",
         };

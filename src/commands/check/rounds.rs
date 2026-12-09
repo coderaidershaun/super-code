@@ -1,6 +1,6 @@
-//! Provides the counts of the orchestrator's loop — rounds, step-up, the block at
-//! the cap and the stop of the request — and the meter, to support a loop that
-//! super-code counts so that no agent's stamina decides when work stops.
+//! Provides the counts of the orchestrator's loop — rounds, the rung of the policy's
+//! ladder, the block at the cap and the stop of the request — and the meter, to support
+//! a loop that super-code counts so that no agent's stamina decides when work stops.
 
 use std::path::Path;
 
@@ -22,9 +22,9 @@ fn limits(place: &PacketPlace) -> Rounds {
         .or_else(|_| Table::built_in())
         .map(|table| table.rounds)
         .unwrap_or(Rounds {
-            step_up_after: 2,
-            block_after: 4,
-            max_rounds: 8,
+            legacy_step_up_after: None,
+            block_after: 5,
+            max_rounds: 10,
             on_block: OnBlock::Request,
         })
 }
@@ -57,7 +57,7 @@ fn failed_in_a_row(records: &[CheckRecord], check: &str) -> i64 {
 }
 
 /// Counts the checks just run as a round when one failed on a changed tree,
-/// and says what the counts now call for: a step-up, or a block. `before` is
+/// and says what the counts now call for: the rung of the ladder, or a block. `before` is
 /// the tree as the checks found it; a round records the tree as they left
 /// it, so what a check writes never makes the next round look new.
 ///
@@ -95,11 +95,7 @@ pub(super) fn count(
     }
     let records = place.latest_all()?;
     let limits = limits(place);
-    let (step_up_after, block_after, max_rounds) = (
-        i64::from(limits.step_up_after),
-        i64::from(limits.block_after),
-        i64::from(limits.max_rounds),
-    );
+    let (block_after, max_rounds) = (i64::from(limits.block_after), i64::from(limits.max_rounds));
     let mut said = Vec::new();
     let mut worst: Option<(&str, i64)> = None;
     for (level, check) in place.validation.checks() {
@@ -110,9 +106,7 @@ pub(super) fn count(
                 said.push(block(place, &check.id, &reason, "super-code")?);
                 return Ok(said);
             }
-            Level::Must if streak >= step_up_after && !place.packet.step_up_told => {
-                said.push(step_up(place, &check.id, streak)?);
-            }
+            Level::Must if streak > 0 => said.push(rung(&check.id, streak)),
             Level::Negotiable if streak == block_after => {
                 let reason = format!("not met: failed {streak} rounds in a row");
                 place.record(&check.id, "fail", &reason, "cli", "work")?;
@@ -158,17 +152,17 @@ fn must_failed_rounds(place: &PacketPlace, records: &[CheckRecord]) -> i64 {
     rounds.len() as i64
 }
 
-fn step_up(place: &PacketPlace, id: &str, streak: i64) -> Result<String, Error> {
-    place.store.set_packet(
-        &place.packet.job,
-        &place.packet.id,
-        PacketField::StepUpTold,
-        &true,
-    )?;
-    Ok(format!(
-        "Step up: {id} failed {streak} rounds in a row. Start the next attempt one tier higher, \
-         or at a higher effort, as the policy says."
-    ))
+/// The rung of the policy's ladder that the `streak`-th failure in a row of
+/// must `id` calls for; the ladder itself is described only in policy.md.
+fn rung(id: &str, streak: i64) -> String {
+    let rounds = if streak == 1 {
+        "round"
+    } else {
+        "rounds in a row"
+    };
+    format!(
+        "{id} failed {streak} {rounds}: take rung {streak} of the ladder, `## Choose` step 7 of the policy."
+    )
 }
 
 /// Blocks a must and stops what `loop.on_block` says: the whole request, or

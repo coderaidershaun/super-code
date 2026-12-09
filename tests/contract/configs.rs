@@ -252,7 +252,7 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
             && errors.contains("missing field `effort`")
             && errors.contains(
                 "note: config-orchestration.yaml still has questions, step_up, roles, \
-                 clean.small_below, clean.small, clean.lenses, clean.lens_timeout_s, which \
+                 loop.step_up_after, clean.small_below, clean.small, clean.lenses, clean.lens_timeout_s, which \
                  policy.md and clean.concerns now decide; they are ignored\n"
             )
             && errors.ends_with("error: 2 config file(s) are invalid\n"),

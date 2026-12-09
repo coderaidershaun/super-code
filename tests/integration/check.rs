@@ -1,6 +1,6 @@
 //! Provides the tests of `super-code check` — the command checks super-code runs
 //! itself, the judgements only an orchestrator records with a place, the rounds that
-//! step up and block, and the end of a packet — to support a result no agent's word
+//! name the ladder's rung and block, and the end of a packet — to support a result no agent's word
 //! alone can pass so that a packet is done only when every must is shown to pass.
 
 use std::fs;
@@ -250,7 +250,8 @@ fn super_code_runs_the_command_checks_and_only_the_orchestrator_records_a_placed
 }
 
 #[test]
-fn rounds_count_only_changed_work_step_up_at_two_block_at_four_and_stop_the_request() {
+fn rounds_count_only_changed_work_name_each_rung_of_the_ladder_block_at_five_and_stop_the_request()
+{
     // The check leaves a new line in a file each time it runs: what a check
     // writes is not the work, so it must not make a round look new.
     let leaves_a_trace = VALIDATION.replace(
@@ -261,41 +262,45 @@ fn rounds_count_only_changed_work_step_up_at_two_block_at_four_and_stop_the_requ
     commit_base(&fake);
     let out = fake.project_file("out.txt");
     let mut rounds = Vec::new();
-    for attempt in 1..=4 {
+    for attempt in 1..=5 {
         fs::write(&out, format!("attempt {attempt}\n")).expect("work");
         rounds.push(check(&fake, "o1", &["run"]).1);
         if attempt == 1 {
             rounds.push(check(&fake, "o1", &["run"]).1);
         }
     }
-    assert!(rounds[0].contains("· round 1\n"), "round 1: {}", rounds[0]);
+    assert!(
+        rounds[0].contains("· round 1\n")
+            && rounds[0].contains(
+                "M1 failed 1 round: take rung 1 of the ladder, `## Choose` step 7 of the policy.\n"
+            ),
+        "round 1 names rung 1: {}",
+        rounds[0]
+    );
     assert!(
         rounds[1].contains("Not counted: the work has not changed since round 1.\n"),
         "unchanged work: {}",
         rounds[1]
     );
+    for (rung, said) in rounds.iter().enumerate().take(5).skip(2) {
+        let rung_said = format!(
+            "M1 failed {rung} rounds in a row: take rung {rung} of the ladder, `## Choose` step 7 \
+             of the policy.\n"
+        );
+        assert!(
+            said.contains(&rung_said),
+            "round {rung} names rung {rung}: {said}"
+        );
+    }
     assert!(
-        rounds[2].contains(
-            "Step up: M1 failed 2 rounds in a row. Start the next attempt one tier higher, or at a \
-             higher effort, as the policy says.\n"
-        ),
-        "round 2 steps up: {}",
-        rounds[2]
-    );
-    assert!(
-        !rounds[3].contains("Step up"),
-        "the step up is told once: {}",
-        rounds[3]
-    );
-    assert!(
-        rounds[4].contains("M1 is blocked. The request stops."),
-        "round 4 blocks: {}",
-        rounds[4]
+        rounds[5].contains("M1 is blocked. The request stops.") && !rounds[5].contains("rung 5"),
+        "round 5 blocks: {}",
+        rounds[5]
     );
     let shown = fake.stdout_of(&["packets", "show", "1"]);
     assert!(
         shown.contains(
-            "o1 status=blocked\n   M1 blocked (cli, work): blocked by super-code: failed 4 rounds in a row\n"
+            "o1 status=blocked\n   M1 blocked (cli, work): blocked by super-code: failed 5 rounds in a row\n"
         ) && shown.contains("o2 status=stopped\n"),
         "the block stops the request:\n{shown}"
     );
@@ -303,7 +308,7 @@ fn rounds_count_only_changed_work_step_up_at_two_block_at_four_and_stop_the_requ
     assert!(
         waited.contains(
             "Request 1 stopped: o1 \"Hello file\" cannot meet M1 `out.txt` holds the word hello.\n\
-             Reason: failed 4 rounds in a row   (by super-code: failed 4 rounds in a row)\nStopped: o2 \"Notes\"."
+             Reason: failed 5 rounds in a row   (by super-code: failed 5 rounds in a row)\nStopped: o2 \"Notes\"."
         ),
         "wait names the block:\n{waited}"
     );

@@ -17,12 +17,13 @@ pub const SKILLS_MAX: usize = 3;
 /// The keys of tables written before the policy chose the pattern and the
 /// clean-up was given concerns; they are read and ignored, so an old table
 /// does not break a job.
-pub const LEGACY_KEYS: [&str; 11] = [
+pub const LEGACY_KEYS: [&str; 12] = [
     "questions",
     "patterns",
     "adds",
     "step_up",
     "roles",
+    "loop.step_up_after",
     "clean.small_below",
     "clean.small",
     "clean.lenses",
@@ -149,7 +150,10 @@ pub enum OnBlock {
 #[derive(Deserialize, Debug, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 pub struct Rounds {
-    pub step_up_after: u32,
+    /// Read and ignored: super-code names a rung of the policy's ladder after
+    /// every failed round instead of saying once to step up.
+    #[serde(default, rename = "step_up_after")]
+    pub legacy_step_up_after: Option<u32>,
     pub block_after: u32,
     pub max_rounds: u32,
     pub on_block: OnBlock,
@@ -223,6 +227,7 @@ impl Table {
             self.legacy_adds.is_some(),
             self.legacy_step_up.is_some(),
             self.legacy_roles.is_some(),
+            self.rounds.legacy_step_up_after.is_some(),
             clean.is_some_and(|clean| clean.legacy_small_below.is_some()),
             clean.is_some_and(|clean| clean.legacy_small.is_some()),
             clean.is_some_and(|clean| clean.legacy_lenses.is_some()),
@@ -250,11 +255,8 @@ impl Table {
         let mut faults = Vec::new();
         faults.extend(self.clean_faults());
         let rounds = self.rounds;
-        let ordered = 0 < rounds.step_up_after
-            && rounds.step_up_after < rounds.block_after
-            && rounds.block_after <= rounds.max_rounds;
-        if !ordered {
-            faults.push("loop needs 0 < step_up_after < block_after <= max_rounds".to_owned());
+        if !(1 < rounds.block_after && rounds.block_after <= rounds.max_rounds) {
+            faults.push("loop needs 1 < block_after <= max_rounds".to_owned());
         }
         faults
     }

@@ -6,13 +6,14 @@
 skills_max: 3
 
 # The rounds of an orchestrator's loop. A round is a `check run` or `check done` with a
-# failure, on a tree that changed since the last round.
-# step_up_after: failed rounds in a row of one must before super-code says to step up a tier.
-# block_after: failed rounds in a row of one must before super-code blocks it.
+# failure, on a tree that changed since the last round. After the n-th failed round in a
+# row of a must, super-code names rung n of the ladder in policy.md (`## Choose`, step 7).
+# block_after: failed rounds in a row of one must before super-code blocks it; one more
+#   than the ladder's rungs, so that each rung is tried once.
 # max_rounds: rounds with any failed must before super-code blocks the most failed one.
 # on_block: request, a blocked must stops every orchestrator of the request; or packet,
 #   it stops only its own.
-loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }
+loop: { block_after: 5, max_rounds: 10, on_block: request }
 
 # Who approves the build once `super-code packets ready` has shown its screen.
 # none: no one; the screen is shown as the build starts, and `super-code packets stop <N>`
