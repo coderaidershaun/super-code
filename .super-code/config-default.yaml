@@ -45,15 +45,18 @@ code-clean-orchestration:
 # vendor says its model does agentic coding, not at its top. Each vendor's current models,
 # from its own docs (docs/policy-evidence.md), and the effort to start each at:
 #
-#   tier      claude        codex, copilot (GPT)   agy, copilot (Gemini)
-#   frontier  fable  medium gpt-6.2-astra medium   gemini-4-carbon   medium (high is its top)
-#   strong    opus   medium gpt-6.2-sol   medium   gemini-4-neon     high
-#   standard  sonnet medium gpt-6.1-terra medium   gemini-4-hydrogen high
-#   small     haiku  medium gpt-6-luna    high     gemini-4-hydrogen low (judgement: none smaller in agy)
+#   tier      claude        codex, copilot (GPT)    agy, copilot (Gemini)
+#   frontier  fable  medium gpt-6.2-astra  medium*  gemini-4-carbon   medium (high is its top)
+#   strong    opus   medium gpt-6.2-sol    medium*  gemini-4-neon     high
+#   standard  sonnet medium gpt-6.1-terra  medium*  gemini-4-hydrogen high
+#   small     haiku  medium gpt-6-luna     high     gemini-4-hydrogen low (judgement: none smaller in agy)
 #
-# Gemini has no max, and Carbon no xhigh: a vendor refuses a level its model lacks, and the
-# policy then skips that rung. `super-code vendors <vendor>` lists the models and levels the
-# installed CLI offers; Codex's catalog may lag the docs.
+# What `super-code vendors <vendor>` lists on the machine this table was written on (2026-12):
+# claude, every model at every level; codex, gpt-6-luna, gpt-5.6-terra, gpt-5.6-luna,
+# gpt-reserve and codex-auto-review, so gpt-5.6-terra (retiring 2026-12-23) stands in for
+# standard; agy, every Gemini model above, Carbon without xhigh and none with max. * = per the
+# vendor's documentation, not checked here: Codex's catalog there may lag it, and Copilot was not
+# installed. A vendor refuses a level its model lacks, and the policy then skips that rung.
 tier-small:
   vendor: claude
   model: haiku
