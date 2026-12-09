@@ -53,7 +53,10 @@ writer at a time.
 - The clean-up so far: `git diff {validated} HEAD`.
 
 Concerns. Each is a goal, not a method:
-{concerns}
+{concerns}\
+A skill named `audit-` forbids edits: give it to an agent that only reports, and that report \
+to the agent that fixes.
+
 Steps:
 1. Read the job's change. By the policy below, decide which concerns apply, their order, \
 the pattern, and each agent's tier, effort and skills.

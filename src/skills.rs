@@ -119,8 +119,56 @@ pub fn check_names(skills: &[String]) -> Result<(), SkillsError> {
     }
 }
 
-/// Copies every file of each skill into the store of `super-skills` under
-/// `root`, so that a skill's own links to its sibling files resolve.
+/// The most files one `ingest` call names. `super-skills` refuses a call whose
+/// answer, one absolute path for each file, passes 10,000 bytes; ten files
+/// stay below that under any root the system allows.
+const FILES_PER_CALL: usize = 10;
+
+/// What `describe` says of one skill that a copy needs.
+struct Detail {
+    /// Each file of the skill beside its `SKILL.md`.
+    files: Vec<String>,
+    /// The skills its text sends a reader to.
+    links: Vec<String>,
+}
+
+fn refused(skill: &str, answer: &Value) -> SkillsError {
+    let text_at = |key: &str| answer.get(key).and_then(Value::as_str).unwrap_or_default();
+    SkillsError::Refused {
+        skill: skill.to_owned(),
+        code: text_at("code").to_owned(),
+        message: text_at("message").to_owned(),
+    }
+}
+
+fn describe(skill: &str) -> Result<Detail, SkillsError> {
+    let (answer, answered) = call("describe", &json!({"skills": [skill]}))?;
+    if !answered {
+        return Err(refused(skill, &answer));
+    }
+    let detail = answer
+        .pointer("/skills/0")
+        .ok_or_else(|| SkillsError::Answer {
+            tool: "describe",
+            answer: answer.to_string(),
+        })?;
+    let texts = |values: Option<&Value>, key: Option<&str>| -> Vec<String> {
+        let values = values.and_then(Value::as_array);
+        let text = |value: &Value| match key {
+            Some(key) => value.get(key).and_then(Value::as_str).map(str::to_owned),
+            None => value.as_str().map(str::to_owned),
+        };
+        values.into_iter().flatten().filter_map(text).collect()
+    };
+    Ok(Detail {
+        files: texts(detail.get("files"), Some("path")),
+        links: texts(detail.get("links"), None),
+    })
+}
+
+/// Copies every file of each skill, and of each skill it links to, into the
+/// store of `super-skills` under `root`, so that every `<skill>/<file>` a
+/// skill's text names resolves there.
 ///
 /// # Errors
 /// [`SkillsError`] when `super-skills` is missing, or refuses a skill.
@@ -130,30 +178,42 @@ pub fn ingest(root: &Path, skills: &[String]) -> Result<Option<Ingested>, Skills
     }
     check_names(skills)?;
     let mut ingested: Option<Ingested> = None;
-    // One call for each skill: a call copies at most 50 files.
-    for skill in skills {
-        let arguments = json!({"root": root, "items": [{"skill": skill}]});
-        let (answer, answered) = call("ingest", &arguments)?;
-        let text_at = |key: &str| answer.get(key).and_then(Value::as_str).map(str::to_owned);
-        if !answered {
-            return Err(SkillsError::Refused {
-                skill: skill.clone(),
-                code: text_at("code").unwrap_or_default(),
-                message: text_at("message").unwrap_or_default(),
+    // The named skills first, then each skill that one of them links to, once.
+    let mut copied: Vec<String> = skills.to_vec();
+    let mut next = 0;
+    while let Some(skill) = copied.get(next).cloned() {
+        next += 1;
+        let detail = describe(&skill)?;
+        for link in detail.links {
+            if !copied.contains(&link) {
+                copied.push(link);
+            }
+        }
+        let files: Vec<&str> = std::iter::once("SKILL.md")
+            .chain(detail.files.iter().map(String::as_str))
+            .collect();
+        for files in files.chunks(FILES_PER_CALL) {
+            let items: Vec<Value> = files
+                .iter()
+                .map(|file| json!({"skill": skill, "file": file}))
+                .collect();
+            let (answer, answered) = call("ingest", &json!({"root": root, "items": items}))?;
+            if !answered {
+                return Err(refused(&skill, &answer));
+            }
+            let text_at = |key: &str| answer.get(key).and_then(Value::as_str).map(str::to_owned);
+            let (Some(version), Some(dir)) = (text_at("version"), text_at("dir")) else {
+                return Err(SkillsError::Answer {
+                    tool: "ingest",
+                    answer: answer.to_string(),
+                });
+            };
+            ingested.get_or_insert(Ingested {
+                version,
+                dir: PathBuf::from(dir),
+                skills: skills.to_vec(),
             });
         }
-        let (Some(version), Some(dir)) = (text_at("version"), text_at("dir")) else {
-            return Err(SkillsError::Answer {
-                tool: "ingest",
-                answer: answer.to_string(),
-            });
-        };
-        let so_far = ingested.get_or_insert(Ingested {
-            version,
-            dir: PathBuf::from(dir),
-            skills: Vec::new(),
-        });
-        so_far.skills.push(skill.clone());
     }
     Ok(ingested)
 }

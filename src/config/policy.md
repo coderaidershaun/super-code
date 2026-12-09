@@ -111,7 +111,7 @@ A `critic` or `challenger` brief: [S10, S21]
 
 A skill = rules from the super-skills library. Most skills change nothing, and one that conflicts with the job harms it. Give one only for a known shortfall. [S26]
 
-- [ ] No sub-agent receives more than 3 atom-level skills. Give a molecule or organism with at most one other skill. [OWNER]
+- [ ] No sub-agent receives more than 3 atom-level skills. Give a molecule (named `-kit`) with at most one other skill. [OWNER]
 - [ ] IF a concern lists skills, THEN give them to the agents that do its work; do not search. Leave one out only with a reason in the outcome.
 - [ ] ELSE a skill only IF the work needs project rules the agent would not follow without it.
 - [ ] Rules for code go to the agent that writes that code.

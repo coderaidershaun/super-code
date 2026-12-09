@@ -351,8 +351,9 @@ fn the_plan_takes_the_tables_concerns_and_the_policy_and_runs_inside_its_limits(
     assert!(
         prompt.contains("- `docs`: The README says how to greet. Skills: none listed.\n")
             && prompt.contains(" the musts prove it. Skills: audit-smells-kit.\n")
-            && prompt.contains("Skills: test-kinds.\n"),
-        "a concern's skills, or none listed:\n{prompt}"
+            && prompt.contains("Skills: test-kinds.\n")
+            && prompt.contains(".\nA skill named `audit-` forbids edits: "),
+        "a concern's skills, or none listed, then what an audit skill forbids:\n{prompt}"
     );
     assert!(prompt.contains("Agents: at most 1 runs."), "{prompt}");
     assert!(

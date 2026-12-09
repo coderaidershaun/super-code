@@ -303,13 +303,22 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
         "the record names the one skill file the agent read:\n{record}"
     );
     let root = fake.work().display().to_string();
+    let item = |skill: &str, file: &str| json!({"skill": skill, "file": file});
     assert_eq!(
         fake.skills_calls()[1..],
         [
-            json!({"root": root, "items": [{"skill": "code-essentials-kit"}]}),
-            json!({"root": root, "items": [{"skill": "test-tdd"}]}),
+            json!({"skills": ["code-essentials-kit"]}),
+            json!({"root": root, "items": [
+                item("code-essentials-kit", "SKILL.md"),
+                item("code-essentials-kit", "rust.md"),
+            ]}),
+            json!({"skills": ["test-tdd"]}),
+            json!({"root": root, "items": [item("test-tdd", "SKILL.md")]}),
+            json!({"skills": ["code-comments"]}),
+            json!({"root": root, "items": [item("code-comments", "SKILL.md")]}),
         ],
-        "one `head` to check the names, then every file of each skill by itself"
+        "one `head` to check the names, then the files of each skill by name, and last those \
+         of the skill a molecule links to, which the preface does not name"
     );
     // A resumed run keeps purpose, label and skills, and sends no second preface.
     let stream = fake.stdout_of(&["run", "--resume", "1", "second"]);
@@ -330,7 +339,7 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
         ),
         "the resumed run keeps what the first one had"
     );
-    assert_eq!(fake.skills_calls().len(), 3, "the resume fetched nothing");
+    assert_eq!(fake.skills_calls().len(), 7, "the resume fetched nothing");
 
     // An unknown skill, or no super-skills, refuses the run; in a job it is a halt,
     // which stops every agent of the job.
