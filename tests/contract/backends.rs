@@ -28,6 +28,18 @@ fn the_sqlite_and_the_postgres_store_give_back_the_same_records_of_one_job() {
         })
         .collect();
     assert_eq!(counts, [4, 2, 7], "the job was recorded in the database");
+    // The README's queries of the decisions run on what the job left.
+    let readme = include_str!("../../README.md");
+    let from = readme
+        .find("-- which pattern, by which step")
+        .expect("the README's decision queries");
+    let block = &readme[from..from + readme[from..].find("```").expect("the block's end")];
+    let answered: Vec<usize> = block
+        .split(';')
+        .filter(|sql| !sql.trim().is_empty())
+        .map(|sql| client.query(sql, &[]).expect("a README query").len())
+        .collect();
+    assert_eq!(answered, [2, 0, 2], "rows of each README query");
     for (file, database) in on_file.lines().zip(on_database.lines()) {
         let same = file
             .chars()

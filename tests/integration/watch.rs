@@ -4,6 +4,7 @@
 
 use std::fs;
 
+use super_code::commands::watch::Node;
 use super_code::commands::watch::data::WatchData;
 use super_code::store::{Store, place};
 
@@ -18,7 +19,7 @@ fn the_live_view_loads_a_job_with_its_packets_checks_clean_up_agents_and_halt() 
     )
     .expect("the request");
     let orchestrator = r#"    super-code clean plan "prune only; freehand"
-    super-code run --tier small "Look for dead code." > /dev/null
+    super-code run --tier small --role reader --why "find what to prune" "Look for dead code." > /dev/null
     super-code clean outcome prune nothing
     super-code clean outcome smells not-done --reason "left as it is""#;
     act(&fake, orchestrator, "    true");
@@ -118,6 +119,44 @@ fn the_live_view_loads_a_job_with_its_packets_checks_clean_up_agents_and_halt() 
             data.running_count()
         ),
         (Some("o2"), 0)
+    );
+    // The panel's facts of each choice, under their own line.
+    let decisions = |node: Node| {
+        let facts = data.facts(&node);
+        let from = facts
+            .iter()
+            .position(|(label, _)| *label == "Decisions")
+            .expect("a Decisions line");
+        facts[from + 1..]
+            .iter()
+            .map(|(label, value)| format!("{label}: {value}"))
+            .collect::<Vec<_>>()
+    };
+    let hash = job
+        .policy_hash
+        .as_deref()
+        .expect("the policy the job started under");
+    let policy = format!("policy: {}", &hash[..8]);
+    assert_eq!(
+        decisions(Node::Job("1".to_owned())),
+        [
+            policy.clone(),
+            "pattern: o1 not recorded; step-ups none".to_owned(),
+            "pattern: o2 not recorded; step-ups none".to_owned(),
+        ],
+        "the job's"
+    );
+    assert_eq!(
+        decisions(Node::Run(4)),
+        [
+            "tier: tier small claude/haiku/low".to_owned(),
+            "chosen: from config default".to_owned(),
+            "skills: none, from the config".to_owned(),
+            "role: reader".to_owned(),
+            "it said why: find what to prune".to_owned(),
+            policy,
+        ],
+        "an agent's"
     );
     assert_eq!(data.halts, ["test-halt: raised for the view"]);
     assert!(

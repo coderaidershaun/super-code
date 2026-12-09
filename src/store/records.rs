@@ -148,7 +148,7 @@ pub struct PacketRecord {
 }
 
 /// A step-up super-code told an orchestrator, and the run that took it.
-#[derive(Serialize, Debug, Clone)]
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct StepUp {
     /// The round that was counted when it was told, and the must that failed;
     /// `None` for one an older store recorded only as told.

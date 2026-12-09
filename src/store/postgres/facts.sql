@@ -87,3 +87,8 @@ LEFT JOIN (SELECT project, job, packet,
                   max(COALESCE(ended_at, now())) AS ended_at
            FROM run WHERE packet IS NOT NULL GROUP BY project, job, packet) r
        ON r.project = p.project AND r.job = p.job AND r.packet = p.id;
+
+-- `runs` was made with the columns `run` had then; it takes the new ones.
+CREATE OR REPLACE VIEW runs AS
+    SELECT project.repo, project.host, run.*
+    FROM run JOIN project ON project.id = run.project;

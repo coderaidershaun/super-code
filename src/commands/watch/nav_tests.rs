@@ -66,6 +66,7 @@ pub(super) fn job(id: &str) -> JobData {
         base: None,
         stop_reason: None,
         packets: Vec::new(),
+        policy_hash: None,
     }
 }
 

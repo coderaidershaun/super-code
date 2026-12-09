@@ -439,6 +439,24 @@ SELECT repo, count(*) AS runs, sum(tokens_input + tokens_output) AS tokens, sum(
 FROM runs GROUP BY repo ORDER BY usd DESC NULLS LAST;
 ```
 
+Each decision is recorded by the program as it is made: the pattern and the step of `## Choose` that settled it, the policy and table each job ran by (by hash, the text kept in `policy`), each step-up with its round and the agent that took it, which agent's work each check judged, where each agent's skills came from, and its role. `packet_outcome` has one row for each packet. These three queries show which decisions pay off:
+
+```sql
+-- which pattern, by which step, passes first time, and at what cost
+SELECT pattern, step, adds, count(*) AS packets, avg(first_pass::int) AS first_pass,
+       avg(rounds) AS rounds, sum(cost_usd) AS usd, avg(wall_ms) / 60000 AS minutes
+FROM packet_outcome GROUP BY pattern, step, adds ORDER BY packets DESC;
+-- whether a step-up was taken, and how the packet ended after it
+SELECT step_ups_taken > 0 AS taken, status, count(*) AS packets, avg(rounds) AS rounds
+FROM packet_outcome WHERE step_ups > 0 GROUP BY 1, status ORDER BY 1, status;
+-- agents by where their skills came from and by role: how often a check after them failed
+SELECT r.skills_from, r.role, count(*) AS agents, sum(r.cost_usd) AS usd,
+       avg((SELECT avg((c.result <> 'pass')::int) FROM check_record c
+            WHERE c.project = r.project AND c.after_run = r.id)) AS failed_after
+FROM runs r WHERE r.purpose <> 'code-orchestration' AND r.step IS NULL
+GROUP BY r.skills_from, r.role ORDER BY agents DESC;
+```
+
 The SQLite file has the same `project` table, with its one row.
 
 Claude Code, Codex and Antigravity are proven by real runs. Cursor and Copilot are built from their documentation and not yet proven; `super-code vendors` shows this as `proof=documentation`.
