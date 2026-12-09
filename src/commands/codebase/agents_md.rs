@@ -1,6 +1,6 @@
-//! Provides the codebase map that `super-code init` writes into a project's AGENTS.md,
-//! to support every agent that works there so that it asks `codebase` and `smells`
-//! before it searches the tree by hand, and spends fewer tokens finding its way.
+//! Provides the block that `super-code init` writes into a project's AGENTS.md — the code's
+//! precedence over instructions and the codebase map — to support every agent that works
+//! there so that it follows the code and asks `codebase` and `smells` before it searches.
 
 use std::fs;
 use std::path::Path;
@@ -50,6 +50,8 @@ pub fn block() -> String {
         .collect();
     format!(
         "{START}
+Where this file or a skill disagrees with the code, the code is right: follow the code, and report the conflict.
+
 ## Codebase map
 
 Run one of these before you search the tree by hand. Each prints a tree of the working directory and skips the files git ignores.

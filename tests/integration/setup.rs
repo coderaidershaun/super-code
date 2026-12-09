@@ -254,7 +254,9 @@ fn init_sets_a_project_up_once_and_never_overwrites_a_persons_file() {
         "the map is written:\n{first}"
     );
     assert!(
-        agents.starts_with("<!-- super-code:codebase -->\n## Codebase map\n")
+        agents.starts_with(
+            "<!-- super-code:codebase -->\nWhere this file or a skill disagrees with the code, the code is right",
+        ) && agents.contains("\n## Codebase map\n")
             && agents.ends_with("<!-- /super-code:codebase -->\n\n# Our rules\n\nBe kind.\n"),
         "the map is on top of the person's text:\n{agents}"
     );
