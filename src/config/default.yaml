@@ -22,7 +22,8 @@ code-lead:
 # writes the work. It runs on the strong tier's model at medium, judgement: it reads and
 # applies the whole policy, and Anthropic measured a strong orchestrator of cheaper workers
 # at a third less cost for the same score, and a frontier one at more cost for the same.
-# Cost: an Opus turn costs about twice a Sonnet turn, at a lower effort.
+# Cost: measured on one small job (a median function and its tests), the orchestrator
+# cost $0.35 on opus medium against $0.18 on sonnet high, about twice.
 code-orchestration:
   vendor: claude
   model: opus

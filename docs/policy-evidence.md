@@ -64,7 +64,7 @@ super-code records the facts (tier, effort, skills, cost, checks), since a state
 
 - **Family lines** (see Briefs): GPT gets no person, done means checked and fixed, and what blocked; Gemini gets no person, scope, and the check at the end; other families get no person. Claude keeps its per-model lines (docs/prompt-research.md). Every sub-agent gets the way out last.
 - **Start efforts.** Every Claude tier starts at medium: Anthropic's default for agent work [S3]; Fable at low solved 94.6% of a coding set [S3]; OpenAI's default for agentic coding is medium; moderate then escalate beat fixed top effort [S11]. GPT-6 Luna starts at high (OpenAI); Gemini Hydrogen and Neon at high, Carbon at medium with high its top [S13]. The table is in `config-default.yaml`.
-- **The orchestrator** runs on the strong tier's model at medium. Opus orchestrating Sonnet workers cost a third less than one Opus session per part at the same score; Fable as orchestrator cost 19% more for the same [S3]; a weak planner hurts more than a weak executor (https://arxiv.org/abs/2510.07505). Judgement for super-code's jobs.
+- **The orchestrator** runs on the strong tier's model at medium. Opus orchestrating Sonnet workers cost a third less than one Opus session per part at the same score; Fable as orchestrator cost 19% more for the same [S3]; a weak planner hurts more than a weak executor (https://arxiv.org/abs/2510.07505). Judgement for super-code's jobs. On one small job of super-code's own (a `median` function, one worker, one resume) it cost $0.35 against $0.18 for sonnet at high, and both took the same steps; the records could show whether its choices save more in workers than that.
 
 ## What the evidence could not settle
 

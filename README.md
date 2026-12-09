@@ -288,7 +288,7 @@ The clean-up's cost, measured on one small change (a `median` function and its t
 | Orchestrator, with the default policy (`strong` agents) | $0.93 | 88s |
 | Orchestrator, with a policy that asks for `small` agents | $0.26 | 95s |
 
-The orchestrator itself costs about $0.25 a job; the tiers the policy picks decide the rest.
+The feature orchestrator itself, on the same kind of job, cost $0.35 on its default (opus, medium) and $0.18 on sonnet at high, its model before; the tiers the policy picks decide the rest.
 
 ### Skills
 
