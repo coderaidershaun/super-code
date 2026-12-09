@@ -67,7 +67,13 @@ CREATE TABLE IF NOT EXISTS run (
     step           TEXT,
     -- Where the skills came from: 'config' (the purpose's own), 'concern' (all
     -- listed by a clean-up concern) or 'caller' (named by --skills otherwise).
-    skills_from    TEXT
+    skills_from    TEXT,
+    -- The part the caller gave the agent with --role: 'critic', 'challenger',
+    -- 'reader' or 'candidate'. NULL = none given.
+    role           TEXT,
+    -- The caller's reason for the run, from --why: one line, at most 160
+    -- characters. NULL = none given.
+    why            TEXT
 );
 
 -- The normalised stream of a run: each row is one printed JSON line.

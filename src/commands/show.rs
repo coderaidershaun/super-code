@@ -114,6 +114,12 @@ fn record_lines(run: &RunRecord) -> String {
     if let Some(from) = &run.skills_from {
         chosen_by.push(field("skills_from", from));
     }
+    if let Some(role) = &run.role {
+        chosen_by.push(field("role", role));
+    }
+    if let Some(why) = &run.why {
+        chosen_by.push(field("why", why));
+    }
     let lines = [
         summary_line(run),
         optional_field("final_message", run.final_message.as_ref()),

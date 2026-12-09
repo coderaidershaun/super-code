@@ -6,6 +6,10 @@
 -- listed by a clean-up concern) or 'caller' (named by --skills otherwise).
 ALTER TABLE run ADD COLUMN skills_from text;
 
+-- The part the caller gave the agent with --role ('critic', 'challenger',
+-- 'reader' or 'candidate'), and its reason for the run, from --why.
+ALTER TABLE run ADD COLUMN role text, ADD COLUMN why text;
+
 -- The packet's newest agent that had ended when the result was recorded: the
 -- run whose work the check judged.
 ALTER TABLE check_record ADD COLUMN after_run bigint;

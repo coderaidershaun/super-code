@@ -225,6 +225,8 @@ pub(in crate::commands) fn decide(
             overridden: None,
             skills: resolved.agent.skills.clone(),
             skills_from: "config".to_owned(),
+            role: None,
+            why: None,
             skills_version: None,
             cwd: scratch.work.clone(),
             session: previous.as_ref().and_then(|run| run.session_id.clone()),

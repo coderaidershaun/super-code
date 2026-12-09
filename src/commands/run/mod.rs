@@ -82,6 +82,14 @@ pub struct RunOptions {
     #[arg(long, value_parser = short_label)]
     label: Option<String>,
 
+    /// The part this agent plays in the pattern
+    #[arg(long, value_parser = ["critic", "challenger", "reader", "candidate"])]
+    role: Option<String>,
+
+    /// Why this run, in one line of at most 160 characters; recorded beside it
+    #[arg(long, value_parser = crate::commands::orchestration::short_reason)]
+    why: Option<String>,
+
     /// Override the config's vendor
     #[arg(long, value_enum)]
     vendor: Option<VendorName>,
@@ -358,6 +366,8 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         packet: packet.as_ref().map(|packet| packet.id.as_str()),
         step: plan.step.as_deref(),
         skills_from: &plan.skills_from,
+        role: plan.role.as_deref(),
+        why: plan.why.as_deref(),
     })?;
     // The first agent of a packet started after a step-up was told takes it.
     if let Some(packet) = &packet

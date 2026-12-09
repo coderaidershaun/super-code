@@ -30,6 +30,9 @@ pub(in crate::commands) struct Plan {
     pub(in crate::commands) skills: Vec<String>,
     /// Where the skills came from: `config`, `concern` or `caller`.
     pub(in crate::commands) skills_from: String,
+    /// The part the caller gave the agent, and its reason for the run.
+    pub(in crate::commands) role: Option<String>,
+    pub(in crate::commands) why: Option<String>,
     /// Set for a resumed run, whose session read the skills already.
     pub(in crate::commands) skills_version: Option<String>,
     pub(in crate::commands) cwd: PathBuf,
@@ -149,6 +152,8 @@ fn from_config(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, 
         overridden,
         skills: options.skills.clone().unwrap_or(agent.skills),
         skills_from,
+        role: options.role.clone(),
+        why: options.why.clone(),
         skills_version: None,
         // The agent works where the command was started, not at the project's top.
         cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(".")))?,
@@ -202,6 +207,9 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
         overridden,
         skills: recorded.skills,
         skills_from: recorded.skills_from.unwrap_or_else(|| "config".to_owned()),
+        // A resumed agent keeps its part; the reason is the new turn's.
+        role: options.role.clone().or(recorded.role),
+        why: options.why.clone(),
         skills_version: recorded.skills_version,
         // A vendor finds a session by the directory it ran in.
         cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(&recorded.cwd)))?,

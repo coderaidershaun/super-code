@@ -27,7 +27,7 @@ fn the_sqlite_and_the_postgres_store_give_back_the_same_records_of_one_job() {
             client.query_one(&sql, &[]).expect("a count").get(0)
         })
         .collect();
-    assert_eq!(counts, [3, 2, 7], "the job was recorded in the database");
+    assert_eq!(counts, [4, 2, 7], "the job was recorded in the database");
     for (file, database) in on_file.lines().zip(on_database.lines()) {
         let same = file
             .chars()
@@ -67,13 +67,12 @@ fn told(url: Option<&str>) -> String {
     fake.stdout_of(&["packets", "merge", "1"]);
     // The clean-up records its plan, a change kept and each concern's outcome.
     let orchestrator = r#"
-    super-code clean plan "prune, tests; freehand; prune by one tier-small agent"
+    super-code clean plan "prune, tests; freehand; prune by one tier-small agent" --concerns prune,tests
+    super-code run --tier small --role reader --why "find what to prune" "Read." > /dev/null
     echo more >> out.txt
     super-code clean keep --concern prune --message "Say more." > /dev/null
     super-code clean outcome prune done
-    for concern in ergonomics smells tests architecture commenting review; do
-      super-code clean outcome $concern nothing
-    done"#;
+    super-code clean outcome tests nothing"#;
     act(&fake, orchestrator, "");
     with_remote(&fake);
     told.push_str(&fake.stdout_of(&["packets", "verify", "1"]));

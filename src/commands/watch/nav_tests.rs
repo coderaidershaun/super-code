@@ -50,6 +50,8 @@ pub(super) fn run(id: i64, purpose: &str, parent: Option<i64>, job: Option<&str>
         skills_read: Vec::new(),
         step: None,
         skills_from: None,
+        role: None,
+        why: None,
     }
 }
 

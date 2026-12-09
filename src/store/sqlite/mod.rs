@@ -50,6 +50,8 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("job", "policy_hash", "TEXT"),
     ("job", "table_hash", "TEXT"),
     ("run", "skills_from", "TEXT"),
+    ("run", "role", "TEXT"),
+    ("run", "why", "TEXT"),
     ("check_record", "after_run", "INTEGER"),
     ("clean_step", "added", "INTEGER"),
     ("clean_step", "removed", "INTEGER"),
@@ -282,9 +284,9 @@ impl Sqlite {
             &format!(
                 "INSERT INTO run (purpose, label, config, config_file, overridden, skills, \
                  skills_version, vendor, model, effort, inexact, prompt, cwd, command, \
-                 resumed_from, recorder_pid, parent, job, packet, step, skills_from, started_at, \
-                 status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
-                 ?15, ?16, ?17, ?18, ?19, ?20, ?21, {NOW}, 'running')"
+                 resumed_from, recorder_pid, parent, job, packet, step, skills_from, role, why, \
+                 started_at, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, \
+                 ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, {NOW}, 'running')"
             ),
             params![
                 run.purpose,
@@ -308,6 +310,8 @@ impl Sqlite {
                 run.packet,
                 run.step,
                 run.skills_from,
+                run.role,
+                run.why,
             ],
         );
         inserted

@@ -58,16 +58,50 @@ fn concern_known(cleanup: &Cleanup<'_>, concern: &str) -> Result<usize, Error> {
         })
 }
 
+/// Records the plan. With `concerns`, the concerns it applies: each other
+/// concern without an outcome ends as not applicable, for the plan's reason.
+///
 /// # Errors
-/// [`Error::CheckRefused`] for an empty plan, and the errors of the store.
-pub(super) fn plan(cleanup: &Cleanup<'_>, plan: &str) -> Result<String, Error> {
+/// [`Error::CheckRefused`] for an empty plan or an unknown concern, and the
+/// errors of the store.
+pub(super) fn plan(
+    cleanup: &Cleanup<'_>,
+    plan: &str,
+    concerns: Option<&[String]>,
+) -> Result<String, Error> {
     let plan = plan.trim();
     if plan.is_empty() {
         return Err(refused("give the plan".to_owned()));
     }
+    for concern in concerns.unwrap_or_default() {
+        concern_known(cleanup, concern)?;
+    }
     let done = Done::new("planned", &[], plan.to_owned());
     cleanup.record("plan", position::PLAN, None, &done)?;
-    Ok("plan recorded\n".to_owned())
+    let Some(applied) = concerns else {
+        return Ok("plan recorded\n".to_owned());
+    };
+    let ended: Vec<String> = cleanup
+        .store
+        .clean_steps(&cleanup.place.job)?
+        .into_iter()
+        .map(|step| step.step)
+        .collect();
+    let mut skipped = Vec::new();
+    for (at, concern) in cleanup.settings.concerns.iter().enumerate() {
+        let step = format!("concern:{}", concern.title);
+        if applied.contains(&concern.title) || ended.contains(&step) {
+            continue;
+        }
+        let done = Done::new("not-applicable", &[], plan.to_owned());
+        let at = position::CONCERN + i64::try_from(at).unwrap_or(0);
+        cleanup.record(&step, at, Some(&concern.title), &done)?;
+        skipped.push(concern.title.as_str());
+    }
+    Ok(match skipped.is_empty() {
+        true => "plan recorded\n".to_owned(),
+        false => format!("plan recorded; not applicable: {}\n", skipped.join(", ")),
+    })
 }
 
 /// # Errors

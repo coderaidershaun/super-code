@@ -59,6 +59,10 @@ pub struct RunRecord {
     pub step: Option<String>,
     /// Where the skills came from: `config`, `concern` or `caller`.
     pub skills_from: Option<String>,
+    /// The part the caller gave the agent: critic, challenger, reader or candidate.
+    pub role: Option<String>,
+    /// The caller's reason for the run, in one line.
+    pub why: Option<String>,
 }
 
 /// One line exactly as a vendor wrote it.
@@ -233,6 +237,8 @@ pub struct NewRun<'a> {
     pub step: Option<&'a str>,
     /// Where the skills came from: `config`, `concern` or `caller`.
     pub skills_from: &'a str,
+    pub role: Option<&'a str>,
+    pub why: Option<&'a str>,
     /// The job and packet the run works for: the packet's id, as `o1`.
     pub job: Option<&'a str>,
     pub packet: Option<&'a str>,
