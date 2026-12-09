@@ -10,6 +10,8 @@ mod rows;
 mod theme;
 mod view;
 
+pub use nav::Node;
+
 use std::io::IsTerminal;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};

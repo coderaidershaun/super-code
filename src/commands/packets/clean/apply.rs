@@ -299,7 +299,7 @@ fn resolve(
         cleanup,
         scratch,
         "apply-resolve",
-        RESOLVER,
+        (RESOLVER, Some(crate::commands::run::RESOLVE)),
         &prompt,
         cleanup.settings.minutes * 60,
     )?;

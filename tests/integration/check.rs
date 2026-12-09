@@ -396,6 +396,16 @@ fn rounds_count_only_changed_work_step_up_at_two_block_at_four_and_stop_the_requ
         if attempt == 1 {
             rounds.push(check(&fake, "o1", &["run"]).1);
         }
+        if attempt == 2 {
+            // The packet's next agent takes the step-up.
+            fake.super_code(&["run", "--purpose", "ask-claude", "Try harder."])
+                .env(
+                    "SUPER_CODE_PACKET",
+                    fake.project_file(".super-code/jobs/1/o1"),
+                )
+                .assert()
+                .success();
+        }
     }
     assert!(rounds[0].contains("· round 1\n"), "round 1: {}", rounds[0]);
     assert!(
@@ -420,6 +430,26 @@ fn rounds_count_only_changed_work_step_up_at_two_block_at_four_and_stop_the_requ
         rounds[4].contains("M1 is blocked. The request stops."),
         "round 4 blocks: {}",
         rounds[4]
+    );
+    // The step-up is a row with its round, its must and the run that took it, and
+    // each check names the run whose work it judged.
+    let store = rusqlite::Connection::open(fake.path("store/runs.db")).expect("store");
+    let step_up: (i64, String, i64) = store
+        .query_row("SELECT round, check_id, taken_by FROM step_up", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .expect("one step-up");
+    let judged: Vec<Option<i64>> = store
+        .prepare("SELECT after_run FROM check_record WHERE check_id = 'M1' ORDER BY id")
+        .and_then(|mut rows| rows.query_map([], |row| row.get(0))?.collect())
+        .expect("the checks");
+    assert_eq!(
+        (step_up, judged),
+        (
+            (2, "M1".to_owned(), 1),
+            vec![None, None, None, Some(1), Some(1), Some(1)]
+        ),
+        "the step-up taken by run 1, and the checks after it judge run 1"
     );
     let shown = fake.stdout_of(&["packets", "show", "1"]);
     assert!(

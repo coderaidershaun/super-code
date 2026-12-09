@@ -58,16 +58,50 @@ fn concern_known(cleanup: &Cleanup<'_>, concern: &str) -> Result<usize, Error> {
         })
 }
 
+/// Records the plan. With `concerns`, the concerns it applies: each other
+/// concern without an outcome ends as not applicable, for the plan's reason.
+///
 /// # Errors
-/// [`Error::CheckRefused`] for an empty plan, and the errors of the store.
-pub(super) fn plan(cleanup: &Cleanup<'_>, plan: &str) -> Result<String, Error> {
+/// [`Error::CheckRefused`] for an empty plan or an unknown concern, and the
+/// errors of the store.
+pub(super) fn plan(
+    cleanup: &Cleanup<'_>,
+    plan: &str,
+    concerns: Option<&[String]>,
+) -> Result<String, Error> {
     let plan = plan.trim();
     if plan.is_empty() {
         return Err(refused("give the plan".to_owned()));
     }
+    for concern in concerns.unwrap_or_default() {
+        concern_known(cleanup, concern)?;
+    }
     let done = Done::new("planned", &[], plan.to_owned());
     cleanup.record("plan", position::PLAN, None, &done)?;
-    Ok("plan recorded\n".to_owned())
+    let Some(applied) = concerns else {
+        return Ok("plan recorded\n".to_owned());
+    };
+    let ended: Vec<String> = cleanup
+        .store
+        .clean_steps(&cleanup.place.job)?
+        .into_iter()
+        .map(|step| step.step)
+        .collect();
+    let mut skipped = Vec::new();
+    for (at, concern) in cleanup.settings.concerns.iter().enumerate() {
+        let step = format!("concern:{}", concern.title);
+        if applied.contains(&concern.title) || ended.contains(&step) {
+            continue;
+        }
+        let done = Done::new("not-applicable", &[], plan.to_owned());
+        let at = position::CONCERN + i64::try_from(at).unwrap_or(0);
+        cleanup.record(&step, at, Some(&concern.title), &done)?;
+        skipped.push(concern.title.as_str());
+    }
+    Ok(match skipped.is_empty() {
+        true => "plan recorded\n".to_owned(),
+        false => format!("plan recorded; not applicable: {}\n", skipped.join(", ")),
+    })
 }
 
 /// # Errors
@@ -91,6 +125,29 @@ pub(super) fn outcome(
     let at = i64::try_from(at).unwrap_or(0);
     cleanup.record(&step, position::CONCERN + at, Some(concern), &done)?;
     Ok(format!("{concern} {} recorded\n", outcome.as_str()))
+}
+
+/// The runs below the clean-up orchestrator that have ended and that no
+/// earlier keep names: the agents whose work this change holds.
+fn runs_since_last_keep(
+    cleanup: &Cleanup<'_>,
+    kept: &[crate::store::CleanStep],
+) -> Result<Vec<i64>, Error> {
+    let Some(orchestrator) = halt::calling_run() else {
+        return Ok(Vec::new());
+    };
+    let earlier: Vec<i64> = kept
+        .iter()
+        .filter(|step| step.step.starts_with("keep-"))
+        .flat_map(|step| step.runs.iter().copied())
+        .collect();
+    let mut runs: Vec<i64> = super::report::below(cleanup.store, orchestrator)?
+        .iter()
+        .filter(|run| run.status != "running" && !earlier.contains(&run.run))
+        .map(|run| run.run)
+        .collect();
+    runs.sort_unstable();
+    Ok(runs)
 }
 
 /// A new file that may be kept: in a folder of a file of the job's change,
@@ -187,6 +244,11 @@ pub(super) fn keep(
         + 1;
     let step = format!("keep-{number}");
     let at = position::KEEP + i64::try_from(number).unwrap_or(0);
+    let runs = runs_since_last_keep(cleanup, &kept)?;
+    let lines = Some((
+        i64::try_from(change.added).unwrap_or(i64::MAX),
+        i64::try_from(change.removed).unwrap_or(i64::MAX),
+    ));
     let files: Vec<&str> = change.files.iter().map(|(_, path)| path.as_str()).collect();
     if problems.is_empty() {
         // The subject says what changed, as a person reads it in `git log`;
@@ -221,7 +283,10 @@ pub(super) fn keep(
                 git::discard(tree).map_err(failed)?;
                 let short = &hash[..hash.len().min(10)];
                 let detail = format!("{short}: {subject}");
-                let done = Done::new("committed", &[], detail);
+                let done = Done {
+                    lines,
+                    ..Done::new("committed", &runs, detail)
+                };
                 cleanup.record(&step, at, Some(concern), &done)?;
                 return Ok(format!(
                     "kept {short}: every must passed and the change keeps to the limits\n"
@@ -240,12 +305,11 @@ pub(super) fn keep(
         .map(|problem| problem.lines().next().unwrap_or_default())
         .collect::<Vec<_>>()
         .join("; ");
-    cleanup.record(
-        &step,
-        at,
-        Some(concern),
-        &Done::new("discarded", &[], detail),
-    )?;
+    let done = Done {
+        lines,
+        ..Done::new("discarded", &runs, detail)
+    };
+    cleanup.record(&step, at, Some(concern), &done)?;
     Err(refused(format!(
         "super-code discarded the change, and the worktree is back at HEAD:\n{}",
         problems.join("\n")

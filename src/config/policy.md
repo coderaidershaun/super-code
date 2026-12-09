@@ -16,7 +16,7 @@ How an orchestrator uses agents. Edit it to change how work is orchestrated. sup
 
 1. Read the job and its checks. The checks are the done evidence: what proves the job is done.
 2. Walk `## Choose`: pattern, additions, tier, effort.
-3. Record: `super-code check pattern <pattern> --step <Choose-step> --reason "<why>"`, `--add critic|challenger` for an addition. Clean-up: `super-code clean plan`.
+3. Record: `super-code check pattern <pattern> --step <Choose-step> --reason "<why>" [--add critic|challenger]`. Clean-up: `super-code clean plan "<why>" --concerns <titles>`.
 4. FOR EACH agent: pick skills (`## Skills`).
 5. Write each brief (`## Briefs`).
 6. Judge each result (`## Judge`).
@@ -62,7 +62,7 @@ Do not use: debate, chains of agents for sequential work, cheap agents for hard 
 
 | Venue | Use IF | Command |
 | --- | --- | --- |
-| Agent | Default | `super-code run --tier <tier> --label "<few words>" "<brief>"` |
+| Agent | Default | `super-code run --tier <tier> --label "<label>" [--role <role>] [--why "<why>"] "<brief>"` |
 | Writer in own worktree | Two agents write at once | `super-code tree new --label <label>`, then `--cwd <path>` on the run, then `super-code tree merge <path>` |
 | Resume | Same agent must fix its own work | `super-code run --resume <run> "<what failed>"` |
 

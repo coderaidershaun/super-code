@@ -34,11 +34,9 @@ fn runs_text(runs: &[RunRecord]) -> String {
     let ids: Vec<String> = runs.iter().map(|run| run.run.to_string()).collect();
     let word = if ids.len() == 1 { "run" } else { "runs" };
     format!(
-        "{word} {} {}/{}/{}",
+        "{word} {} {}",
         ids.join(", "),
-        first.vendor,
-        first.model,
-        first.effort
+        super::super::super::chosen::ran_text(first)
     )
 }
 

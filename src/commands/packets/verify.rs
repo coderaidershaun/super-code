@@ -42,15 +42,30 @@ fn first_line(text: &str) -> &str {
 fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
     let workers: Vec<String> = runs
         .iter()
-        .filter(|run| Some(run.run) != packet.run_id && run.purpose != "system-1")
+        // A resumed run is the same agent again, not another worker.
+        .filter(|run| {
+            Some(run.run) != packet.run_id
+                && run.purpose != "system-1"
+                && run.resumed_from.is_none()
+        })
         .map(|run| {
+            let again = runs
+                .iter()
+                .filter(|other| other.resumed_from.is_some() && descends(runs, other, run.run))
+                .count();
+            let again = match again {
+                0 => String::new(),
+                count => format!(" (resumed {count} time(s))"),
+            };
             format!(
-                "run {} {} {}/{}/{}",
-                run.run, run.purpose, run.vendor, run.model, run.effort
+                "run {} {} {}{again}",
+                run.run,
+                run.purpose,
+                super::super::chosen::ran_text(run)
             )
         })
         .collect();
-    let time = super::clean::minutes(runs.iter().map(|run| run.elapsed_ms).max().unwrap_or(0));
+    let time = super::clean::minutes(crate::store::wall_ms(runs));
     let cost = super::clean::spend(runs);
     let decision = packet.decision.as_ref();
     let pattern = decision
@@ -62,6 +77,21 @@ fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
         workers.join(", ")
     };
     format!("Pattern {pattern}; workers: {workers}. {time}, {cost}.")
+}
+
+/// Whether `run` resumes, through the runs between, the run `first`.
+fn descends(runs: &[RunRecord], run: &RunRecord, first: i64) -> bool {
+    let mut current = run.resumed_from;
+    while let Some(id) = current {
+        if id == first {
+            return true;
+        }
+        current = runs
+            .iter()
+            .find(|other| other.run == id)
+            .and_then(|other| other.resumed_from);
+    }
+    false
 }
 
 /// Each orchestrator run's use of its vendor's own sub-agent tool, and the
@@ -224,6 +254,7 @@ fn check_all(
                 source: "cli",
                 phase: "verify",
                 by_run: None,
+                after_run: None,
                 tree_hash: None,
             })?;
             let line = match (outcome.passed, own.map(|record| record.result.as_str())) {
@@ -298,6 +329,11 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
         let mut text = format!("{head}{}", checked.text);
         text.push_str(&outside_lines(store, &packets)?);
         text.push('\n');
+        text.push_str(&super::super::chosen::report_blocks(
+            store,
+            job.policy_hash.as_deref(),
+            &packets,
+        )?);
         text.push_str(&mended.concat());
         let mut failures = checked.failures;
         if failures.is_empty() && checked.unfinished.is_empty() {

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use super::super::orchestration;
+use super::super::{chosen, orchestration};
 use super::nav::Node;
 use crate::error::Error;
 use crate::packets::{VALIDATION_FILE, read_validation};
@@ -92,6 +92,12 @@ pub struct Decided {
     pub tag: String,
     /// `fan-out+critic: <the orchestrator's reason>`.
     pub reasons: String,
+    /// `fan-out+critic by step 4: <the step's text>`.
+    pub by_step: String,
+    /// The additions, or `none`.
+    pub adds: String,
+    /// The orchestrator's reason, as it gave it.
+    pub reason: String,
 }
 
 /// One orchestrator's packet of a job.
@@ -109,6 +115,7 @@ pub struct PacketData {
     /// Each check as `M1 must pass`, by its latest record; `none yet` when it has none.
     pub checks: Vec<String>,
     pub round: i64,
+    pub step_ups: Vec<crate::store::StepUp>,
 }
 
 /// One request of a person, as the job table and its folder hold it.
@@ -128,6 +135,8 @@ pub struct JobData {
     /// `prune done`, once recorded.
     pub plan: Option<String>,
     pub outcomes: Vec<String>,
+    /// The policy the job started under.
+    pub policy_hash: Option<String>,
 }
 
 /// Everything the view shows, read at one moment.
@@ -189,6 +198,7 @@ impl WatchData {
                     packets: Vec::new(),
                     plan: None,
                     outcomes: Vec::new(),
+                    policy_hash: None,
                 });
             }
         }
@@ -232,6 +242,7 @@ impl WatchData {
                 packets,
                 plan,
                 outcomes,
+                policy_hash: job.policy_hash,
             });
         }
         let halts = store
@@ -324,12 +335,23 @@ fn packet_data(store: &Store, packet: crate::store::PacketRecord) -> Result<Pack
         .as_ref()
         .and_then(|decision| decision["pattern"]["pattern"].as_str().map(str::to_owned));
     let decided = packet.decision.as_ref().and_then(|decision| {
+        let adds = orchestration::adds_of(decision);
         Some(Decided {
             tag: orchestration::pattern_tag(decision)?,
             reasons: orchestration::pattern_reasons(decision)?,
+            by_step: chosen::pattern_text(decision)?,
+            adds: match adds.is_empty() {
+                true => "none".to_owned(),
+                false => adds.join(", "),
+            },
+            reason: decision["pattern"]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
         })
     });
     Ok(PacketData {
+        step_ups: store.step_ups(&packet.job, &packet.id)?,
         decided,
         run: packet.run_id,
         round: records

@@ -187,10 +187,12 @@ impl Postgres {
                    RETURNING last_run) \
                    INSERT INTO run (project, id, purpose, label, config, config_file, \
                    overridden, skills, skills_version, vendor, model, effort, inexact, prompt, \
-                   cwd, command, resumed_from, recorder_pid, parent, job, packet, step, status) \
+                   cwd, command, resumed_from, recorder_pid, parent, job, packet, step, \
+                   skills_from, role, why, status) \
                    SELECT $1, last_run, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                   $15, $16, $17, $18, $19, $20, $21, 'running' FROM next RETURNING id";
-        let values: [Param<'_>; 21] = [
+                   $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'running' FROM next \
+                   RETURNING id";
+        let values: [Param<'_>; 24] = [
             self.project(),
             &run.purpose,
             &run.label,
@@ -212,6 +214,9 @@ impl Postgres {
             &run.job,
             &run.packet,
             &run.step,
+            &run.skills_from,
+            &run.role,
+            &run.why,
         ];
         self.call(|client| client.query_one(sql, &values)?.try_get(0))
     }

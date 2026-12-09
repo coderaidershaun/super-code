@@ -3,7 +3,7 @@
 
 -- One row for each orchestrator's packet: the pattern it recorded, by which step
 -- of the policy's `## Choose`, and how the packet went under it: the rounds that
--- failed (0 = it passed on the first), the agents it started, what they cost
+-- failed (0 = it passed on the first), the step-ups told and taken, the agents it started, what they cost
 -- (cost_known = every run reported its cost) and the time from its first run's
 -- start to its last run's end.
 DROP VIEW IF EXISTS packet_outcome;
@@ -19,7 +19,8 @@ SELECT p.job,
        COALESCE(json_extract(p.decision, '$.pattern.adds'), '[]') AS adds,
        COALESCE(c.rounds, 0) AS rounds,
        p.status IN ('done', 'done_with_shortfalls') AND COALESCE(c.rounds, 0) = 0 AS first_pass,
-       p.step_up_told,
+       COALESCE(s.told, 0) AS step_ups,
+       COALESCE(s.taken, 0) AS step_ups_taken,
        COALESCE(r.orchestrators, 0) AS orchestrators,
        COALESCE(r.agents, 0) AS agents,
        COALESCE(r.resumes, 0) AS resumes,
@@ -32,6 +33,9 @@ JOIN job j ON j.id = p.job
 LEFT JOIN (SELECT job, packet, MAX(counted) AS rounds
            FROM check_record GROUP BY job, packet) c
        ON c.job = p.job AND c.packet = p.id
+LEFT JOIN (SELECT job, packet, COUNT(*) AS told, COUNT(taken_by) AS taken
+           FROM step_up GROUP BY job, packet) s
+       ON s.job = p.job AND s.packet = p.id
 LEFT JOIN (SELECT job, packet,
                   SUM(purpose = 'code-orchestration') AS orchestrators,
                   SUM(purpose <> 'code-orchestration' AND step IS NULL

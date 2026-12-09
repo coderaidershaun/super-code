@@ -26,7 +26,7 @@ const VIEWS: &str = include_str!("views.sql");
 
 pub const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 /// The oldest store that can still be brought up to date.
 const OLDEST_UPGRADABLE: i64 = 2;
 /// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
@@ -49,14 +49,29 @@ const UPGRADES: &[(i64, &str)] = &[
 const ADDED: &[(&str, &str, &str)] = &[
     ("job", "policy_hash", "TEXT"),
     ("job", "table_hash", "TEXT"),
+    ("run", "skills_from", "TEXT"),
+    ("run", "role", "TEXT"),
+    ("run", "why", "TEXT"),
+    ("check_record", "after_run", "INTEGER"),
+    ("clean_step", "added", "INTEGER"),
+    ("clean_step", "removed", "INTEGER"),
 ];
+/// The views, dropped before the tables change under them and made again after.
+const VIEW_NAMES: &[&str] = &["packet_outcome"];
+/// A packet of an older store marked a step-up only as told; it becomes a row.
+const STEP_UPS_TOLD: &str = "INSERT INTO step_up (job, packet, told_at) \
+    SELECT job, id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM packet WHERE step_up_told = 1;";
 /// A run of an older store named its packet by folder; it names it by id.
 const PACKET_KEYS: &str = "UPDATE run SET \
     packet = (SELECT p.id FROM packet p WHERE p.dir = run.packet), \
     job = (SELECT p.job FROM packet p WHERE p.dir = run.packet) WHERE packet LIKE '%/%';";
 /// Columns that nothing reads any more, as (table, column): a store that
 /// still has one loses it.
-const DROPPED: &[(&str, &str)] = &[("clean_step", "commit_hash"), ("job", "confirmed_at")];
+const DROPPED: &[(&str, &str)] = &[
+    ("clean_step", "commit_hash"),
+    ("job", "confirmed_at"),
+    ("packet", "step_up_told"),
+];
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 /// How long a command waits for another command's write to the store.
@@ -161,13 +176,24 @@ impl Sqlite {
             (version, has_runs) => {
                 // A store with runs keeps them: its old tables gain their new
                 // columns, then every table it lacks is made.
-                let upgrades = UPGRADES
+                let upgrades = VIEW_NAMES
                     .iter()
-                    .filter(|(from, _)| has_runs && *from >= version)
-                    .try_for_each(|(_, sql)| connection.execute_batch(sql));
+                    .try_for_each(|view| {
+                        connection.execute_batch(&format!("DROP VIEW IF EXISTS {view}"))
+                    })
+                    .and_then(|()| {
+                        UPGRADES
+                            .iter()
+                            .filter(|(from, _)| has_runs && *from >= version)
+                            .try_for_each(|(_, sql)| connection.execute_batch(sql))
+                    });
                 upgrades
                     .and_then(|()| connection.execute_batch(SCHEMA))
                     .and_then(|()| ADDED.iter().try_for_each(|added| self.add_column(*added)))
+                    .and_then(|()| match self.has_column("packet", "step_up_told")? {
+                        true => connection.execute_batch(STEP_UPS_TOLD),
+                        false => Ok(()),
+                    })
                     .and_then(|()| {
                         DROPPED
                             .iter()
@@ -258,9 +284,9 @@ impl Sqlite {
             &format!(
                 "INSERT INTO run (purpose, label, config, config_file, overridden, skills, \
                  skills_version, vendor, model, effort, inexact, prompt, cwd, command, \
-                 resumed_from, recorder_pid, parent, job, packet, step, started_at, status) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-                 ?16, ?17, ?18, ?19, ?20, {NOW}, 'running')"
+                 resumed_from, recorder_pid, parent, job, packet, step, skills_from, role, why, \
+                 started_at, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, \
+                 ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, {NOW}, 'running')"
             ),
             params![
                 run.purpose,
@@ -283,6 +309,9 @@ impl Sqlite {
                 run.job,
                 run.packet,
                 run.step,
+                run.skills_from,
+                run.role,
+                run.why,
             ],
         );
         inserted

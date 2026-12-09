@@ -32,6 +32,10 @@ fn with_pattern() -> WatchData {
     runs.iter_mut()
         .filter(|run| run.run == 3)
         .for_each(|run| run.label = Some("Billing".to_owned()));
+    runs.iter_mut().filter(|run| run.run == 4).for_each(|run| {
+        run.role = Some("critic".to_owned());
+        run.resumed_from = Some(2);
+    });
     let mut job = job("1");
     job.packets = vec![PacketData {
         id: "o1".to_owned(),
@@ -41,11 +45,20 @@ fn with_pattern() -> WatchData {
         decided: Some(Decided {
             tag: "fan-out+critic".to_owned(),
             reasons: "fan-out+critic: billing and export share no files".to_owned(),
+            by_step: "fan-out+critic by step 4: two or more parts share no files".to_owned(),
+            adds: "critic".to_owned(),
+            reason: "billing and export share no files".to_owned(),
         }),
         run: Some(3),
         musts: Some((0, 2)),
         checks: Vec::new(),
         round: 0,
+        step_ups: vec![crate::store::StepUp {
+            round: Some(2),
+            check_id: Some("M1".to_owned()),
+            told_at: String::new(),
+            taken_by: Some(4),
+        }],
     }];
     WatchData::new(runs, vec![job], Vec::new(), String::new())
 }
@@ -218,10 +231,11 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
             "the columns at {width} keep {kept} and drop {gone}: {header}"
         );
     }
-    assert_eq!(
-        data.row_text(&Node::Run(4)).expect("worker").pattern,
-        None,
-        "a worker has no pattern"
+    let worker = data.row_text(&Node::Run(4)).expect("worker");
+    assert!(
+        worker.pattern.is_none() && worker.name.starts_with("↻ ⇧ [critic] "),
+        "a worker has no pattern, and marks for its resume, step-up and role: {}",
+        worker.name
     );
     let text = screen(
         &data,
@@ -230,11 +244,17 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
             &[job_one.clone(), Node::Run(3), Node::Run(4)],
         ),
         140,
-        30,
+        60,
     )
     .join("\n");
+    // The facts of its choices follow their own line; what it said is marked so.
     assert!(
-        text.contains("pattern        fan-out+critic: billing and export share no files"),
+        text.contains("│ Decisions ")
+            && text.contains(
+                "pattern        fan-out+critic by step 4: two or more parts share no files"
+            )
+            && text.contains("additions      critic")
+            && text.contains("it said        billing and export share no files"),
         "the opened orchestrator:\n{text}"
     );
     let job_text = screen(&data, &in_job, 140, 30).join("\n");

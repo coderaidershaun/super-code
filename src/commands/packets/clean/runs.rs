@@ -50,10 +50,18 @@ pub(super) fn run_agent(
     prompt: &str,
     seconds: u64,
 ) -> Result<Ran, Error> {
-    run_agent_in(cleanup, &cleanup.tree, name, purpose, prompt, seconds)
+    run_agent_in(
+        cleanup,
+        &cleanup.tree,
+        name,
+        (purpose, None),
+        prompt,
+        seconds,
+    )
 }
 
-/// As [`run_agent`], in the worktree `tree` instead of the job's merged one.
+/// As [`run_agent`], in the worktree `tree` instead of the job's merged one,
+/// recorded with the workflow's `step` when it has one.
 ///
 /// # Errors
 /// As [`run_agent`].
@@ -61,7 +69,7 @@ pub(super) fn run_agent_in(
     cleanup: &Cleanup<'_>,
     tree: &Path,
     name: &str,
-    purpose: &str,
+    (purpose, step): (&str, Option<&str>),
     prompt: &str,
     seconds: u64,
 ) -> Result<Ran, Error> {
@@ -74,11 +82,19 @@ pub(super) fn run_agent_in(
         folder: &cleanup.folder,
     };
     let label = format!("clean {name} of job {}", cleanup.place.job);
-    run_in(&setting, tree, (name, &label), purpose, prompt, seconds)
+    run_in(
+        &setting,
+        tree,
+        (name, &label),
+        (purpose, step),
+        prompt,
+        seconds,
+    )
 }
 
 /// One agent turn in `tree`, run to its end: its files are named `name`, and
-/// `label` is what a view shows for it.
+/// `label` is what a view shows for it; `step` names the workflow's step of an
+/// agent super-code starts for its own reason, such as `mend`.
 ///
 /// # Errors
 /// As [`run_agent`].
@@ -86,7 +102,7 @@ pub(in crate::commands::packets) fn run_in(
     cleanup: &Setting<'_>,
     tree: &Path,
     (name, label): (&str, &str),
-    purpose: &str,
+    (purpose, step): (&str, Option<&str>),
     prompt: &str,
     seconds: u64,
 ) -> Result<Ran, Error> {
@@ -111,6 +127,9 @@ pub(in crate::commands::packets) fn run_in(
         .args(["--label", label])
         .arg("--cwd")
         .arg(&project);
+    if let Some(step) = step {
+        command.args(["--step", step]);
+    }
     let status = command
         .args(["--timeout", &seconds.to_string()])
         .arg("--prompt-file")

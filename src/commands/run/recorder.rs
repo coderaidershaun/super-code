@@ -12,6 +12,25 @@ pub(super) struct Recorder<'a> {
     /// Print each event. A command whose stdout is its own answer records
     /// the events without printing them.
     pub(super) prints_events: bool,
+    /// What the session cost before this run, for a vendor that reports a
+    /// resumed session's whole cost: taken off, so each run holds its own.
+    pub(super) cost_before: f64,
+}
+
+/// The cost of the runs `run` resumes, back to the session's first: what a
+/// vendor that reports the whole session's cost has counted already.
+///
+/// # Errors
+/// The errors of the store.
+pub(super) fn session_cost(store: &Store, resumed_from: Option<i64>) -> Result<f64, Error> {
+    let mut cost = 0.0;
+    let mut current = resumed_from;
+    while let Some(id) = current {
+        let run = store.run(Some(id))?;
+        cost += run.cost_usd.unwrap_or(0.0);
+        current = run.resumed_from;
+    }
+    Ok(cost)
 }
 
 impl Recorder<'_> {

@@ -378,7 +378,11 @@ fn close(
     started: Instant,
 ) -> Result<(), Error> {
     let duration = started.elapsed();
-    let outcome = &progress.outcome;
+    let mut outcome = progress.outcome.clone();
+    outcome.cost_usd = outcome
+        .cost_usd
+        .map(|cost| (cost - recorder.cost_before).max(0.0));
+    let outcome = &outcome;
     recorder
         .store
         .finish_run(recorder.run, status, exit_code, duration, outcome)?;

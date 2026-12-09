@@ -167,5 +167,25 @@ fn run_line(store: &Store, run: &RunRecord) -> Result<String, Error> {
         optional_field("tokens_output", run.tokens_output.as_ref()),
         optional_field("cost_usd", run.cost_usd.as_ref()),
     ]);
+    // The marks of the tree, where a run has them: its role, the run it
+    // resumes, and the round of a step-up it took.
+    if let Some(role) = &run.role {
+        fields.push(field("role", role));
+    }
+    if let Some(earlier) = run.resumed_from {
+        fields.push(format!("resumed_from={earlier}"));
+    }
+    if let (Some(job), Some(packet)) = (&run.job, &run.packet) {
+        let took = store
+            .step_ups(job, packet)?
+            .into_iter()
+            .find(|step_up| step_up.taken_by == Some(run.run));
+        if let Some(step_up) = took {
+            let round = step_up
+                .round
+                .map_or_else(|| "-".to_owned(), |round| round.to_string());
+            fields.push(format!("step_up_round={round}"));
+        }
+    }
     Ok(fields.join(" "))
 }

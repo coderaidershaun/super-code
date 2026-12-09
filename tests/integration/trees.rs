@@ -303,7 +303,11 @@ fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_en
     for said in [
         "o1 \"Hello file\": done_with_shortfalls. Pattern not recorded; workers: none.",
         "   M1 pass  run by super-code on the merged tree\n   N1 not met: no notes file\n",
-        "Outside super-code: none seen.\nCommitted: ",
+        "Outside super-code: none seen.\nDecisions, by policy ",
+        "  o1: pattern not recorded; step-ups none\n    run 1 purpose code-orchestration ",
+        // The fake vendor reports another model than the config asks for.
+        "Departures:\n  run 1 asked for sonnet and ran claude-haiku-5-5\n",
+        "and ran claude-haiku-5-5\nCommitted: ",
         " on super-code/1/merged.\nNew files: b-cache.tmp, café notes.txt, out.txt.\n",
         "New files left out: __pycache__/out.cpython-314.pyc, a-cache-1.tmp, calc.egg-info/PKG-INFO.\n",
         "\n\nClean-up of job 1, from ",

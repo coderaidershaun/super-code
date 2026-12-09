@@ -14,7 +14,7 @@ use super::theme;
 use super::view::{breadcrumb, counted, ellipsis, fit_crumbs, rail_text, text_width};
 
 /// The keys and what they do, for the `?` screen.
-const KEYS: [(&str, &str); 8] = [
+const KEYS: [(&str, &str); 10] = [
     ("↑ ↓  k j", "move the selection"),
     ("enter → l", "go into the selected row"),
     ("esc ← h ⌫", "go up one level"),
@@ -30,6 +30,16 @@ const KEYS: [(&str, &str); 8] = [
     (
         "",
         "A run hangs under the run whose agent started it, else under its job.",
+    ),
+    (
+        "",
+        "In front of a run's name: ↻ it resumes an earlier run, ⇧ it took a step-up, \
+         [critic] the role its caller gave it.",
+    ),
+    (
+        "",
+        "Skills seen opening: a skill whose file a tool call named. An agent can read a \
+         file in a way no tool call shows, so one opened can be missed.",
     ),
 ];
 
@@ -266,11 +276,13 @@ fn facts_lines(data: &WatchData, node: &Node, width: u16) -> Vec<Line<'static>> 
     let value_width = usize::from(width).saturating_sub(4 + LABEL_WIDTH);
     data.facts(node)
         .into_iter()
-        .map(|(label, value)| {
-            Line::from(vec![
+        .map(|(label, value)| match label {
+            // The facts of the choices made follow a line of their own.
+            super::facts::DECISIONS => Line::from(Span::styled(label, theme::header())),
+            _ => Line::from(vec![
                 Span::styled(format!("{label:<LABEL_WIDTH$}"), theme::dim()),
                 Span::styled(ellipsis(&value, value_width), Style::new()),
-            ])
+            ]),
         })
         .collect()
 }

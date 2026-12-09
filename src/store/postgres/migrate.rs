@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     // Two columns that were written and never read.
     "ALTER TABLE clean_step DROP COLUMN commit_hash; ALTER TABLE job DROP COLUMN confirmed_at;",
     include_str!("decisions.sql"),
+    include_str!("facts.sql"),
 ];
 
 /// Any number that no other program takes the lock of: the store's changes

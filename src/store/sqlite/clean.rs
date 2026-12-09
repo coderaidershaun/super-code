@@ -17,6 +17,8 @@ fn step_of(row: &Row<'_>) -> rusqlite::Result<CleanStep> {
         purpose: row.get("purpose")?,
         runs: serde_json::from_str(&runs).unwrap_or_default(),
         detail: row.get("detail")?,
+        added: row.get("added")?,
+        removed: row.get("removed")?,
     })
 }
 
@@ -29,8 +31,8 @@ impl Sqlite {
         let runs = serde_json::Value::from(step.runs.to_vec()).to_string();
         let sql = format!(
             "INSERT OR REPLACE INTO clean_step \
-             (job, step, position, status, purpose, runs, detail, at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, {NOW})"
+             (job, step, position, status, purpose, runs, detail, added, removed, at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {NOW})"
         );
         self.connection
             .execute(
@@ -42,7 +44,9 @@ impl Sqlite {
                     step.status,
                     step.purpose,
                     runs,
-                    step.detail
+                    step.detail,
+                    step.added,
+                    step.removed
                 ],
             )
             .map(|_| ())

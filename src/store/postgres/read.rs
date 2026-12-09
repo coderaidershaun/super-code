@@ -25,7 +25,8 @@ macro_rules! run_columns {
             $prompt,
             " AS prompt, ",
             $message,
-            " AS final_message, parent, recorder_pid, job, packet, skills_read, step, \
+            " AS final_message, parent, recorder_pid, job, packet, skills_read, step, skills_from, \
+             role, why, \
              COALESCE(duration_ms, (EXTRACT(EPOCH FROM now() - started_at) * 1000)::bigint) \
              AS elapsed_ms"
         )
@@ -78,6 +79,9 @@ fn run_of(row: &Row) -> Result<RunRecord, postgres::Error> {
         job: row.try_get("job")?,
         packet: row.try_get("packet")?,
         step: row.try_get("step")?,
+        skills_from: row.try_get("skills_from")?,
+        role: row.try_get("role")?,
+        why: row.try_get("why")?,
         skills_read: skills_read.map(strings).unwrap_or_default(),
     })
 }
