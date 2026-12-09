@@ -6,6 +6,10 @@ rust-version = "1.89"
 description = "A small CLI that runs coding agents on a request, checks their work and records every call"
 license = "MIT"
 repository = "https://github.com/coderaidershaun/super-code"
+readme = "README.md"
+keywords = ["agent", "coding-agent", "orchestration", "cli", "llm"]
+categories = ["command-line-utilities", "development-tools"]
+include = ["/src/**", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE"]
 
 [[bin]]
 name = "super-code"
