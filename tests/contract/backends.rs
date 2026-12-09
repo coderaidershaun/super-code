@@ -189,12 +189,23 @@ fn is_commit(word: &str) -> bool {
     word.len() >= 7 && word.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// How long something took as a report prints it, such as `0m01s`: it differs
+/// by a second between two runs of the same job.
+fn is_duration(word: &str) -> bool {
+    let Some((minutes, seconds)) = word.split_once('m') else {
+        return false;
+    };
+    let digits = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+    digits(minutes) && seconds.strip_suffix('s').is_some_and(digits)
+}
+
 /// A line with what no two runs share taken out: the times of a record,
 /// commits, and the folder a decision ran in, which is new each time.
 fn without_times(line: &str) -> String {
     let Ok(Value::Object(mut record)) = serde_json::from_str::<Value>(line) else {
         let field = |part: &str| match part.split_once('=') {
             Some((key, _)) if key.ends_with("_at") => format!("{key}=<time>"),
+            _ if is_duration(part.trim_end_matches(['.', ',', ':', ')'])) => "<took>".to_owned(),
             _ => part
                 .split('-')
                 .map(
