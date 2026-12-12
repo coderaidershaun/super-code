@@ -1,98 +1,88 @@
-# Which agent does each kind of work: vendor, model, effort and skills for each purpose.
-# `super-code run --purpose <purpose>` reads this file; the caller does not choose the model.
+# Which agent does each kind of work. Use `super-code run --tier <tier>`
+# for delegated work and `--purpose <purpose>` for dedicated jobs.
 #
-# To make a named config, copy this file to `config-<name>.yaml` beside it, keep only the
-# purposes that differ, and run with `--config <name>`. A purpose the named file leaves out
-# is taken from this file. `super-code config check` checks every file.
+# To mix vendors, copy this file to `config-<name>.yaml` beside it and select
+# it with `--config <name>`. Missing purposes inherit from this file. Use a
+# complete profile to keep a whole job on particular vendors. See codex-agy
+# for a complete example without Claude calls.
 #
-# vendor: claude, codex, agy, cursor or copilot. effort: low, medium, high, xhigh or max.
-# model: in the vendor's own naming; `super-code vendors <vendor>` lists them.
-# skills: names of the super-skills library; leave the list empty for none.
+# vendor: claude, codex, agy, cursor or copilot. Check each model with
+# `super-code vendors <vendor>`. Effort ranges from low to medium, high,
+# xhigh and max where available. Skills are names from super-skills.
+# Run `super-code config check` after editing.
+#
+# The routing decisions and sources are in policy.md and docs/policy-evidence.md.
+# Efforts below are starting points. They leave room to escalate on failed checks.
 
-# The lead: the session the person talks to, from `super-code start`. It questions the
-# person, writes the brief and each orchestrator's packet, and relays what super-code prints.
+# The lead is the interactive session. Its own vendor and model stay in charge.
+# This purpose supplies skills and helps fit the request to the lead.
 code-lead:
   vendor: claude
   model: opus
   effort: high
-  skills: [design-grill-me, agent-prompt-validation]
+  skills: [agent-prompt-validation]
 
-# One orchestrator for each feature, started by `super-code packets start`. It manages and
-# judges by policy.md: it starts agents, reads their work, and records the checks. It never
-# writes the work. It runs on the strong tier's model at medium, judgement: it reads and
-# applies the whole policy, and Anthropic measured a strong orchestrator of cheaper workers
-# at a third less cost for the same score, and a frontier one at more cost for the same.
-# Cost: measured on one small job (a median function and its tests), the orchestrator
-# cost $0.35 on opus medium against $0.18 on sonnet high, about twice.
+# A planner that can handle dependencies, judge evidence and delegate routine work.
 code-orchestration:
   vendor: claude
   model: opus
   effort: medium
   skills: []
 
-# The clean-up after the validated commit: one orchestrator that plans the concerns of
-# config-orchestration.yaml by policy.md, starts agents on tiers, and keeps their work only
-# through `super-code clean keep`. It never writes the work. Model and effort as above.
+# Plan cleanup and evaluate each concern against the validated result.
 code-clean-orchestration:
   vendor: claude
   model: opus
   effort: medium
   skills: []
 
-# The tiers an orchestrator starts agents on, `super-code run --tier <tier>`; policy.md says
-# which work each is for. Map each to the vendor and model you want. The effort is where the
-# tier starts: the policy's ladder raises it one level after a failure, so start where the
-# vendor says its model does agentic coding, not at its top. Each vendor's current models,
-# from its own docs (docs/policy-evidence.md), and the effort to start each at:
-#
-#   tier      claude        codex, copilot (GPT)    agy, copilot (Gemini)
-#   frontier  fable  medium gpt-6.2-astra  medium*  gemini-4-carbon   medium (high is its top)
-#   strong    opus   medium gpt-6.2-sol    medium*  gemini-4-neon     high
-#   standard  sonnet medium gpt-6.1-terra  medium*  gemini-4-hydrogen high
-#   small     haiku  medium gpt-6-luna     high     gemini-4-hydrogen low (judgement: none smaller in agy)
-#
-# What `super-code vendors <vendor>` lists on the machine this table was written on (2026-12):
-# claude, every model at every level; codex, gpt-6-luna, gpt-5.6-terra, gpt-5.6-luna,
-# gpt-reserve and codex-auto-review, so gpt-5.6-terra (retiring 2026-12-23) stands in for
-# standard; agy, every Gemini model above, Carbon without xhigh and none with max. * = per the
-# vendor's documentation, not checked here: Codex's catalog there may lag it, and Copilot was not
-# installed. A vendor refuses a level its model lacks, and the policy then skips that rung.
+# Summarize the validated change for the commit. Git actions stay with the CLI.
+git-commit:
+  vendor: claude
+  model: haiku
+  effort: medium
+  skills: [git-commit]
+
+# Focused extraction, classification and routine work with a mechanical check.
 tier-small:
   vendor: claude
   model: haiku
   effort: medium
   skills: []
 
+# Bounded changes and tests with a clear acceptance condition.
 tier-standard:
   vendor: claude
   model: sonnet
   effort: medium
   skills: []
 
+# Ambiguous defects, cross-cutting changes and substantial reviews.
 tier-strong:
   vendor: claude
   model: opus
   effort: medium
   skills: []
 
+# Difficult migrations, long-horizon changes and escalation after a failed check.
 tier-frontier:
   vendor: claude
   model: fable
-  effort: medium
+  effort: high
   skills: []
 
-# The policy's `challenger` runs on `--tier challenger`: tier-challenger when a config names
-# it, else tier-frontier. Name it as a top model of another family, for example:
-# tier-challenger: { vendor: codex, model: gpt-6.2-astra, effort: medium, skills: [] }
+# A challenger uses tier-frontier unless a separate tier-challenger is configured.
+# For a second model family, add something like the following if available.
+# tier-challenger: { vendor: codex, model: gpt-6.3-astra, effort: medium, skills: [] }
 
-# Rewrites a prompt that system-1 found needs improving for its model (`run --fit-prompt improve`).
+# Rewrite the brief only when the program finds a major issue in system-1's answer.
 prompt-improve:
   vendor: claude
   model: sonnet
   effort: medium
   skills: []
 
-# Answers `super-code decision`: a small, fast model.
+# Structured decisions, including the prompt check before delegation.
 system-1:
   vendor: claude
   model: haiku
