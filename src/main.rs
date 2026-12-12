@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use super_code::commands::{
-    check, codebase, config, decision, halt, init, orchestrators, packets, run, show, start, tree,
-    vendors, watch,
+    check, codebase, config, decision, halt, init, messages, orchestrators, packets, run, show,
+    start, tree, vendors, watch,
 };
 use super_code::error::{Error, HALT_EXIT};
 
@@ -33,6 +33,9 @@ enum Command {
     Smells(codebase::SmellsOptions),
     Run(Box<run::RunOptions>),
     Show(show::ShowOptions),
+    Sessions(messages::SessionsOptions),
+    Message(messages::MessageOptions),
+    Inbox(messages::InboxOptions),
     Vendors(vendors::VendorsOptions),
     Watch(watch::WatchOptions),
     Config(config::ConfigOptions),
@@ -63,6 +66,9 @@ fn main() -> ExitCode {
         Command::Smells(options) => finish(codebase::smells(&here, options)),
         Command::Run(options) => finish(run::run(&cwd, *options)),
         Command::Show(options) => finish(show::run(&cwd, &options)),
+        Command::Sessions(options) => finish(messages::sessions(&cwd, &options)),
+        Command::Message(options) => finish(messages::send(&cwd, &options)),
+        Command::Inbox(options) => finish(messages::inbox(&cwd, &options)),
         Command::Vendors(options) => finish(vendors::run(&cwd, &options)),
         Command::Watch(options) => finish(watch::run(&cwd, &options)),
         Command::Config(options) => finish(config::run(&cwd, &options)),

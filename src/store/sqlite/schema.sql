@@ -234,3 +234,14 @@ CREATE TABLE IF NOT EXISTS project (
     host       TEXT NOT NULL,
     first_seen TEXT NOT NULL
 );
+
+-- The recipient polls its own inbox. Read receipts tell the lead when to follow up.
+CREATE TABLE IF NOT EXISTS agent_message (
+    id        INTEGER PRIMARY KEY,
+    recipient INTEGER NOT NULL REFERENCES run(id),
+    sender    INTEGER REFERENCES run(id),
+    body      TEXT NOT NULL,
+    sent_at   TEXT NOT NULL,
+    read_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS inbox ON agent_message (recipient, read_at, id);

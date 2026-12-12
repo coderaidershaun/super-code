@@ -337,3 +337,30 @@ pub(super) fn is_alive(pid: i64) -> bool {
         .status()
         .is_ok_and(|status| status.success())
 }
+
+/// The routing details of one run, without its prompt or transcript.
+#[derive(Serialize, Debug)]
+pub struct Session {
+    pub run: i64,
+    pub parent: Option<i64>,
+    pub resumed_from: Option<i64>,
+    pub packet: Option<String>,
+    pub purpose: String,
+    pub label: Option<String>,
+    pub status: String,
+    pub vendor: String,
+    pub model: String,
+    pub effort: String,
+    pub session_id: Option<String>,
+    pub unread: i64,
+}
+
+/// A note sent to a specific run. An absent sender identifies the lead.
+#[derive(Serialize, Debug)]
+pub struct Message {
+    pub id: i64,
+    pub sender: Option<i64>,
+    pub body: String,
+    pub sent_at: String,
+    pub read_at: Option<String>,
+}

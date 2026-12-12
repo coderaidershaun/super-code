@@ -24,8 +24,9 @@ pub use self::postgres::Endpoint;
 pub use self::sqlite::DATABASE_FILE;
 
 pub use self::records::{
-    CheckRecord, CleanStep, FieldValue, JobField, JobRecord, NewCheck, NewCleanStep, NewRun,
-    OpenHalt, PacketField, PacketRecord, RawLine, RunRecord, StepUp, millis_of, now_utc, wall_ms,
+    CheckRecord, CleanStep, FieldValue, JobField, JobRecord, Message, NewCheck, NewCleanStep,
+    NewRun, OpenHalt, PacketField, PacketRecord, RawLine, RunRecord, Session, StepUp, millis_of,
+    now_utc, wall_ms,
 };
 
 /// The back end that holds the records: the only thing a [`Store`] chooses.
@@ -76,6 +77,14 @@ macro_rules! operations {
 }
 
 operations! {
+    /// Lists every run of one job, including ended runs without a session id.
+    fn sessions(&self, job: &str) -> Result<Vec<Session>, Error>;
+    /// Queues a note only if the target is still running.
+    fn send_message(&self, recipient: i64, sender: Option<i64>, body: &str) -> Result<Option<i64>, Error>;
+    /// Reads the messages addressed to a run in send order.
+    fn messages(&self, recipient: i64, all: bool) -> Result<Vec<Message>, Error>;
+    /// Acknowledges a message the recipient has printed.
+    fn acknowledge(&self, recipient: i64, id: i64) -> Result<(), Error>;
     /// Records a run that is about to start and returns its number, the next of the project.
     fn start_run(&self, run: &NewRun<'_>) -> Result<i64, Error>;
     /// Appends one normalised event, already encoded as a JSON line.

@@ -13,6 +13,7 @@ pub mod halt;
 pub mod init;
 mod install;
 mod links;
+pub mod messages;
 mod orchestration;
 pub mod orchestrators;
 pub mod packets;

@@ -6,6 +6,7 @@ mod clean;
 mod endpoint;
 mod halt;
 mod live;
+mod messages;
 mod migrate;
 mod packets;
 mod read;

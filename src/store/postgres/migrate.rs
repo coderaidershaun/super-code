@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("facts.sql"),
     // The rung of the policy's ladder each step-up named.
     "ALTER TABLE step_up ADD COLUMN rung bigint;",
+    include_str!("messages.sql"),
 ];
 
 /// Any number that no other program takes the lock of: the store's changes

@@ -12,6 +12,7 @@ mod codebase;
 mod database;
 mod entry;
 mod languages;
+mod messages;
 mod openings;
 mod packets;
 mod runs;
