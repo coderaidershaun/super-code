@@ -20,12 +20,12 @@ static FACTS: Facts = Facts {
     proof: "real-run",
     effort: "-c model_reasoning_effort=\"<level>\". super-code refuses a level that Codex's \
              own model catalog does not list for the model; Codex's API rejects the rest",
-    models: "a slug of Codex's model catalog, such as gpt-5.6-luna",
+    models: "a slug of Codex's model catalog, such as gpt-6-luna",
     constrains_answer: true,
     refused_schema_keywords: // Proved by a real run: "uniqueItems is not permitted when strict is true".
     &["uniqueItems"],
-    example_model: "gpt-5.6-luna",
-    example_effort: Effort::Low,
+    example_model: "gpt-6-luna",
+    example_effort: Effort::High,
     // Codex also reads `.agents/skills/`, the folder Antigravity reads.
     harness: Some(Harness {
         marker: "CODEX_THREAD_ID",
@@ -35,9 +35,7 @@ static FACTS: Facts = Facts {
         entry_text: AGENTS_SKILL_TEXT,
     }),
     subagent_tools: &["collab_tool_call"],
-    subagent_switch: "none found: in codex-cli 0.171.0, -c features.multi_agent=false and \
-                      features.multi_agent_v2=false both leave the collaboration tools \
-                      (spawn_agent and the rest)",
+    subagent_switch: "-c agents.enabled=false disables the built-in multi-agent tools",
     cost_is_session_total: false,
 };
 

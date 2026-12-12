@@ -15,6 +15,27 @@ fn bare_project() -> Fake {
     fake
 }
 
+#[test]
+fn the_mixed_profile_covers_every_route_without_spending_claude_credits() {
+    use super_code::config::{CHALLENGER, Configs, built_in_purposes};
+    use super_code::vendors::VendorName::{Agy, Codex};
+
+    let fake = bare_project();
+    fake.install_super_skills();
+    fake.write_config("codex-agy", include_str!("../../src/config/codex-agy.yaml"));
+    fake.stdout_of(&["config", "check"]);
+    let configs = Configs::of(&fake.work());
+    for (purpose, default) in built_in_purposes() {
+        let resolved = configs.resolve("codex-agy", &purpose).expect("purpose");
+        assert_eq!(resolved.file, "config-codex-agy.yaml", "{purpose}");
+        assert!(matches!(resolved.agent.vendor, Codex | Agy), "{purpose}");
+        assert_eq!(resolved.agent.skills, default.skills, "{purpose}");
+    }
+    let tier = |name| configs.resolve_tier("codex-agy", name).expect("tier").agent;
+    assert_eq!(tier("frontier").vendor, Codex);
+    assert_eq!(tier(CHALLENGER).vendor, Agy);
+}
+
 /// The error of a run of purpose `code-lens` when `yaml` is the default config.
 fn reading_error(yaml: &str) -> String {
     let fake = Fake::without_vendor();
@@ -93,6 +114,7 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
             "purpose=code-clean-orchestration",
             "purpose=code-lead",
             "purpose=code-orchestration",
+            "purpose=git-commit",
             "purpose=prompt-improve",
             "purpose=system-1",
             "purpose=tier-frontier",
@@ -366,7 +388,7 @@ fn a_purpose_config_is_written_once_read_strictly_and_checked_whole() {
         String::from_utf8_lossy(&in_a_job.stderr),
         "super-code HALT: skill-missing: super-skills does not hold the skill `code-magic`; it \
          holds: design-grill-me, agent-prompt-validation, code-essentials-kit, test-tdd, audit-smells-kit, code-names-and-types, code-simplicity, \
-         audit-architecture-kit, test-kinds, code-comments\n",
+         audit-architecture-kit, test-kinds, code-comments, git-commit\n",
         "a skill super-skills does not hold"
     );
     assert_eq!(

@@ -216,6 +216,12 @@ fn a_model_or_effort_a_vendor_would_change_is_refused_before_it_starts() {
         agy.contains("which states effort low, at effort high"),
         "agy: {agy}"
     );
+    let planner = refusal(
+        "agy",
+        "agy_tool.jsonl",
+        &run_args("ask-agy", "gemini-pro-orchestrator-neon", "medium"),
+    );
+    assert!(planner.contains("adjustable effort"), "agy: {planner}");
 
     let cursor = |model| {
         refusal(

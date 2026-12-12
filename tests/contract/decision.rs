@@ -146,26 +146,54 @@ fn a_decision_prints_one_fitting_value_or_nothing_whichever_vendor_answers() {
         "a refused keyword is taken out, but a property of that name stays"
     );
 
-    // Antigravity: the schema in the prompt, the answer found inside prose and a fence.
+    // Antigravity: --json-schema can concatenate drafts into response. Take
+    // only the final structured output, and keep local validation on retries.
     let fake = deciding("agy", "agy", "gemini-4-hydrogen");
+    let drafts = json!({
+        "event": "result",
+        "result": {
+            "status": "SUCCESS",
+            "response": format!("{BAD}\n{GOOD}\n"),
+            "structured_output": {"verdict":"yes", "reason":"it is"}
+        }
+    });
+    fake.set("stdout", &format!("{drafts}\n"));
+    fake.set(
+        "act",
+        "schema=$(sed -n '/^--json-schema$/{n;p;}' \"$FAKE_STATE/args\"); cp \"$schema\" \"$FAKE_STATE/schema\"\n",
+    );
+    let stdout = fake.stdout_of(&["decision", "--format", SCHEMA, "--prompt", "Is 17 prime?"]);
+    assert_eq!(stdout, format!("{GOOD}\n"), "agy's final answer");
+    assert_eq!(fake.calls(), 1, "the early draft caused no retry");
+    let args = fake.args().expect("agy ran");
+    assert_eq!(args[0], "--print=Is 17 prime?");
+    assert!(
+        args.contains(&"--sandbox".to_owned())
+            && args.contains(&"--disable-slash-commands".to_owned())
+            && !args.contains(&"--dangerously-skip-permissions".to_owned()),
+        "agy's schema run has no blanket tool approval: {args:?}"
+    );
+    let settings = args
+        .iter()
+        .position(|arg| arg == "--settings")
+        .expect("settings");
+    let overrides: serde_json::Value = serde_json::from_str(&args[settings + 1]).expect("json");
+    assert!(
+        overrides["permissions"]["deny"]
+            .as_array()
+            .expect("deny rules")
+            .contains(&json!("command(*)"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(fake.path("state/schema")).expect("schema"),
+        SCHEMA
+    );
+    // A legacy answer with only prose around a fenced value still works.
     fake.set(
         "stdout",
         &agy_stream(&format!("Here it is:\n```json\n{GOOD}\n```\n")),
     );
-    let stdout = fake.stdout_of(&["decision", "--format", SCHEMA, "--prompt", "Is 17 prime?"]);
-    assert_eq!(
-        stdout,
-        format!("{GOOD}\n"),
-        "agy's answer is found inside the fence"
-    );
-    let args = fake.args().expect("agy ran").join("\n");
-    assert!(
-        args.contains(&format!(
-            "--print=Is 17 prime?\n\nAnswer with one JSON value that fits this JSON Schema, and \
-             nothing else: no prose, no code fence.\n{SCHEMA}\n"
-        )) && !args.contains("--json-schema"),
-        "agy gets the schema in the prompt: {args}"
-    );
+    assert_eq!(fake.stdout_of(&decide(&[])), format!("{GOOD}\n"));
 
     // An answer that does not fit is sent back to the same session; each try
     // is a run, and a label keeps its words.

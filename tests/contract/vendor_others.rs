@@ -8,6 +8,49 @@ use super::vendors::{PROMPT, follows, ran, resumed};
 use crate::support::{only, types};
 
 #[test]
+fn agy_reports_native_delegation_and_tool_errors_even_when_the_step_says_done() {
+    let fake = crate::support::Fake::without_vendor();
+    fake.install("agy");
+    let child = json!({"subagents":[{"role":"reader","conversation_id":"child"}]});
+    let done = json!({
+        "step_index":8,"state":"DONE","step_type":"tool",
+        "tool_info":{"name":"run_command","error":{"type":"denied","message":"Not allowed"}}
+    });
+    let stream = [
+        json!({"step_index":7,"state":"ACTIVE","step_type":"subagent","subagent_info":child}),
+        json!({"step_index":7,"state":"DONE","step_type":"subagent","subagent_info":child}),
+        done.clone(),
+        done,
+    ]
+    .map(|step| json!({"event":"step_update","step_update":step}).to_string())
+    .join("\n");
+    let result = json!({"event":"result","result":{"status":"SUCCESS","response":"finished"}});
+    fake.set("stdout", &format!("{stream}\n{result}\n"));
+    let agy = crate::support::events(&fake.stdout_of(&["run", "--purpose", "ask-agy", PROMPT]));
+    assert_eq!(
+        types(&agy),
+        [
+            "started",
+            "tool_call",
+            "tool_result",
+            "tool_call",
+            "tool_result",
+            "result"
+        ]
+    );
+    let names = super_code::vendors::VendorName::Agy
+        .vendor()
+        .facts()
+        .subagent_tools;
+    assert!(names.contains(&agy[1]["name"].as_str().expect("subagent name")));
+    assert_eq!(agy[1]["input"], child);
+    assert_eq!(agy[2]["output"], child.to_string());
+    assert_eq!(agy[3]["name"], "run_command");
+    assert_eq!(agy[4]["is_error"], true);
+    assert_eq!(agy[4]["output"], "Not allowed");
+}
+
+#[test]
 fn agy_cursor_and_copilot_are_started_headless_and_their_streams_become_the_same_events() {
     // Antigravity: the prompt attached to --print, the effort beside a base
     // model, the text pieces joined and the tool steps paired.
