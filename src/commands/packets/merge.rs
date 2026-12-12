@@ -216,6 +216,20 @@ fn only_copy(place: &JobPlace, store: &Store, top: &Path) -> Option<String> {
 /// without `force`, and the errors of git, the store and stdout.
 pub(super) fn remove(place: &JobPlace, store: &Store, force: bool) -> Result<(), Error> {
     let _lock = place.lock()?;
+    // The old branch name is free after a completed merge. Even --force
+    // may not delete a new branch that someone else created there.
+    let status = store.job(&place.job)?.map(|job| job.status);
+    if status.as_deref() == Some("removed")
+        || status.as_deref() == Some("finished")
+            && store.clean_steps(&place.job)?.iter().any(|step| {
+                step.step == "delivery" && matches!(step.status.as_str(), "merged" | "pr_merged")
+            })
+    {
+        return print_to_stdout(&format!(
+            "removed job={} worktrees=0 branches=0\n",
+            place.job
+        ));
+    }
     let packets = packets_of(place, store)?;
     refuse_while_working(place, store, &packets)?;
     let (_, top) = started(place, store)?;

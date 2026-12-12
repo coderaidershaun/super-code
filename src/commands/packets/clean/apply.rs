@@ -66,9 +66,9 @@ fn adopt_base(cleanup: &Cleanup<'_>, branch: &str) -> Option<String> {
 
 /// The worktree that has `branch` checked out, if any does.
 pub(super) fn checked_out_in(top: &Path, branch: &str) -> Result<Option<PathBuf>, GitError> {
-    let listed = git::git(top, &["worktree", "list", "--porcelain"])?;
+    let listed = git::git(top, &["worktree", "list", "--porcelain", "-z"])?;
     let mut path = None;
-    for line in listed.lines() {
+    for line in listed.split_terminator('\0') {
         if let Some(found) = line.strip_prefix("worktree ") {
             path = Some(PathBuf::from(found));
         } else if line.strip_prefix("branch ") == Some(branch) {

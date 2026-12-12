@@ -122,7 +122,8 @@ pub(in crate::commands::packets) fn finish(
             "no prepared result. Complete validation and cleanup with apply: ask first",
         ));
     };
-    if store.job(job)?.is_some_and(|job| job.status == "removed") {
+    let record = store.job(job)?;
+    if record.as_ref().is_some_and(|job| job.status == "removed") {
         return Err(job_error(job, "the result was explicitly removed"));
     }
     if let Some(step) = steps.iter().find(|step| step.step == "delivery") {
@@ -132,7 +133,10 @@ pub(in crate::commands::packets) fn finish(
         }
         if merged || (step.status == "pr" && choice != Delivery::PrMerge) {
             // A crash after recording the merge can interrupt branch removal.
-            if merged && result.current().as_deref() == Some(&result.tip) {
+            if merged
+                && record.is_none_or(|job| job.status != "finished")
+                && result.current().as_deref() == Some(&result.tip)
+            {
                 delete(job, &result)?;
             }
             store.set_job(job, JobField::Status, &"finished")?;
@@ -176,6 +180,11 @@ pub(in crate::commands::packets) fn finish(
             )
         }
     };
+    if matches!(status, "merged" | "pr_merged") {
+        // A successful merge can follow an earlier keep or open PR. Record
+        // that retiring this branch is pending even in that case.
+        store.set_job(job, JobField::Status, &"awaiting_delivery")?;
+    }
     prepare::record(
         place,
         store,
