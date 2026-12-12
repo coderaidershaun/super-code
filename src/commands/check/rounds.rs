@@ -200,6 +200,13 @@ pub(super) fn block(
         "work",
     )?;
     place.set_status("blocked")?;
+    // A job-wide stop reason makes `packets wait` report that the request
+    // stopped. Keep a packet-only block in that packet's check records.
+    if limits(place).on_block == OnBlock::Packet {
+        return Ok(format!(
+            "{id} is blocked. Only this packet stops. Stop now, and end with the reason."
+        ));
+    }
     let job = &place.packet.job;
     let check = place
         .validation
@@ -217,16 +224,13 @@ pub(super) fn block(
     place
         .store
         .set_job(job, JobField::StopReason, &stop.to_string())?;
-    if limits(place).on_block == OnBlock::Request {
-        place.store.set_job(job, JobField::Status, &"stopped")?;
-        for other in place.store.packets(job)? {
-            if other.id != place.packet.id
-                && ["confirmed", "running"].contains(&other.status.as_str())
-            {
-                place
-                    .store
-                    .set_packet(job, &other.id, PacketField::Status, &"stopped")?;
-            }
+    place.store.set_job(job, JobField::Status, &"stopped")?;
+    for other in place.store.packets(job)? {
+        if other.id != place.packet.id && ["confirmed", "running"].contains(&other.status.as_str())
+        {
+            place
+                .store
+                .set_packet(job, &other.id, PacketField::Status, &"stopped")?;
         }
     }
     Ok(format!(

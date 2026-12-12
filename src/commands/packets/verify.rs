@@ -94,23 +94,19 @@ fn descends(runs: &[RunRecord], run: &RunRecord, first: i64) -> bool {
     false
 }
 
-/// Each orchestrator run's use of its vendor's own sub-agent tool, and the
-/// vendors whose tool names are not known.
+/// A worker can bypass the CLI as easily as an orchestrator. Examine the
+/// tool calls of every packet run, including resumed workers.
 fn outside_lines(store: &Store, packets: &[PacketRecord]) -> Result<String, Error> {
     let mut seen = Vec::new();
-    let mut unknown: Vec<&'static str> = Vec::new();
+    let mut unknown = Vec::new();
     for packet in packets {
         for run in store.runs_of_packet(&packet.job, &packet.id)? {
-            if run.purpose != ORCHESTRATION {
-                continue;
-            }
-            let Some(vendor) = VendorName::from_stored(&run.vendor) else {
-                continue;
-            };
-            let names = vendor.vendor().facts().subagent_tools;
+            let names = VendorName::from_stored(&run.vendor)
+                .map(|vendor| vendor.vendor().facts().subagent_tools)
+                .unwrap_or_default();
             if names.is_empty() {
-                if !unknown.contains(&vendor.as_str()) {
-                    unknown.push(vendor.as_str());
+                if !unknown.contains(&run.vendor) {
+                    unknown.push(run.vendor);
                 }
                 continue;
             }
@@ -123,8 +119,17 @@ fn outside_lines(store: &Store, packets: &[PacketRecord]) -> Result<String, Erro
                 }
             }
             if used > 0 {
+                let role = match run.purpose.as_str() {
+                    ORCHESTRATION => "orchestrator",
+                    purpose => purpose,
+                };
+                let times = if used == 1 {
+                    "once".to_owned()
+                } else {
+                    format!("{used} times")
+                };
                 seen.push(format!(
-                    "run {} ({} orchestrator) used its own sub-agent tool {used} times",
+                    "run {} ({} {role}) used its own sub-agent tool {times}",
                     run.run, packet.id
                 ));
             }

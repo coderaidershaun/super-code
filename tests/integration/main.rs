@@ -16,6 +16,7 @@ mod languages;
 mod messages;
 mod openings;
 mod packets;
+mod policy;
 mod runs;
 mod setup;
 mod smells;
