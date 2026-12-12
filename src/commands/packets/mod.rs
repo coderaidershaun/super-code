@@ -198,6 +198,8 @@ pub fn run(cwd: &Path, options: &PacketsOptions) -> Result<(), Error> {
         Action::New { job } => new::run(&JobPlace::of(cwd, job)?, &store),
         Action::Ready { job, config } => {
             let place = JobPlace::of(cwd, job)?;
+            // Keep the fitted files, setup and selected profile in one launch.
+            let _lock = place.lock()?;
             let config = profile::selected(&place.dir, config.as_deref())?;
             ready::ready(&place, &store, &config)?;
             profile::remember(&place.dir, &config)

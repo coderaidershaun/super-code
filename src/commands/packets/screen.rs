@@ -114,12 +114,6 @@ impl Setup {
     }
 }
 
-/// # Errors
-/// The errors of the configs.
-pub(super) fn setup_lines(project: &Path, config: &str) -> Result<Vec<String>, Error> {
-    Ok(Setup::read(project, config)?.lines)
-}
-
 /// The setup recorded for the job, as `packets ready` showed it.
 pub(super) fn recorded_setup(place: &JobPlace) -> String {
     fs::read_to_string(place.dir.join(SETUP_FILE)).unwrap_or_default()

@@ -15,7 +15,7 @@ use serde_json::json;
 use super::super::orchestration::checked_table;
 use super::super::run::ORCHESTRATION;
 use super::super::stdout::print_to_stdout;
-use super::screen::{job_hash, recorded_setup, setup_lines};
+use super::screen::{Setup, job_hash, recorded_setup};
 use super::{JobPlace, job_error, packets_of};
 use crate::config::orchestration::Confirm;
 use crate::config::policy;
@@ -105,15 +105,17 @@ fn refuse_unless_startable(
     store: &Store,
     packets: &[PacketRecord],
     config: &str,
+    retry: bool,
 ) -> Result<(), Error> {
     halt::refuse_if_open(store)?;
     let asked = checked_table(&place.project, store)?.confirm == Confirm::Person;
-    let again = match asked {
-        true => format!(
+    let again = match (retry, asked) {
+        (true, _) => "restore the reviewed setup or start a new job".to_owned(),
+        (false, true) => format!(
             "run `super-code packets ready {}`, show the person the new screen and confirm again",
             place.job
         ),
-        false => format!("run `super-code packets ready {}` again", place.job),
+        (false, false) => format!("run `super-code packets ready {}` again", place.job),
     };
     let job = store.job(&place.job)?;
     let confirmed = job.as_ref().and_then(|job| job.confirmed_hash.clone());
@@ -127,7 +129,7 @@ fn refuse_unless_startable(
         };
         return Err(job_error(&place.job, &problem));
     };
-    if job.is_some_and(|job| job.status != "confirmed") {
+    if !retry && job.is_some_and(|job| job.status != "confirmed") {
         return Err(job_error(&place.job, "it has started already"));
     }
     for packet in packets {
@@ -150,8 +152,8 @@ fn refuse_unless_startable(
             &format!("its files changed since `packets ready` showed them; {again}"),
         ));
     }
-    let setup = setup_lines(&place.project, config)?.join("\n") + "\n";
-    if setup != recorded_setup(place) {
+    let setup = Setup::read(&place.project, config)?;
+    if setup.lines.join("\n") + "\n" != recorded_setup(place) {
         return Err(job_error(
             &place.job,
             &format!(
@@ -160,8 +162,14 @@ fn refuse_unless_startable(
             ),
         ));
     }
-    git::ensure_repository(&place.project)
-        .map_err(|error| job_error(&place.job, &error.to_string()))
+    // Pin delivery only after validating the complete, confirmed setup. A
+    // failed attempt to prepare a different profile cannot grant a merge.
+    store.set_job(&place.job, JobField::ApplyMode, &setup.delivery.as_str())?;
+    if !retry {
+        git::ensure_repository(&place.project)
+            .map_err(|error| job_error(&place.job, &error.to_string()))?;
+    }
+    Ok(())
 }
 
 /// How many orchestrators `packet` has been given.
@@ -214,12 +222,7 @@ pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(),
     let _lock = place.lock()?;
     let packets = packets_of(place, store)?;
     let again = unfinished(place, store, &packets)?;
-    if again.is_empty() {
-        refuse_unless_startable(place, store, &packets, config)?;
-    } else {
-        halt::refuse_if_open(store)?;
-        checked_table(&place.project, store)?;
-    }
+    refuse_unless_startable(place, store, &packets, config, !again.is_empty())?;
     let policy = policy::text(&place.project);
     // What the job is orchestrated by, kept so jobs can be compared by it.
     let policy_hash = crate::packets::sha256(policy.as_bytes());

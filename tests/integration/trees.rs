@@ -114,6 +114,16 @@ fn each_orchestrator_starts_detached_in_its_own_copy_and_stop_ends_them() {
             && waited.contains("Run `super-code packets start 1` to start each once more"),
         "wait says what to do: {waited}"
     );
+    // A retry keeps the exact brief and routes reviewed for this job.
+    fake.write_config("different", crate::support::job::CONFIG);
+    let changed = fake.refused(&["packets", "start", "1", "--config", "different"], 1);
+    assert!(changed.contains("restore the reviewed setup"), "{changed}");
+    let brief = fake.project_file(".super-code/jobs/1/brief.md");
+    let saved = fs::read(&brief).unwrap();
+    fs::write(&brief, "Replace the job.").unwrap();
+    let changed = fake.refused(&["packets", "start", "1"], 1);
+    assert!(changed.contains("files changed"), "{changed}");
+    fs::write(&brief, saved).unwrap();
     let again = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
     assert!(
         again[0].1 == *o1 && again[0].0 != packets[0].0,

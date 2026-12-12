@@ -314,10 +314,12 @@ fn the_result_is_checked_in_isolation_and_again_if_main_moves() {
 const GH: &str = r#"#!/bin/sh
 set -eu
 test "$GH_PROMPT_DISABLED" = 1
+test "$GH_REPO" = github.com/example/test
 log=$FAKE_STATE/gh-log
 echo "$*" >> "$log"
 state=$FAKE_STATE/pr
 url=https://github.com/example/test/pull/1
+if [ -f "$FAKE_STATE/elsewhere" ]; then url=https://github.com/other/test/pull/1; fi
 sha=$(git rev-parse super-code/1/result)
 view() {
   printf '{"state":"%s","url":"%s","headRefOid":"%s","baseRefName":"main","isCrossRepository":false}' "$(cat "$state")" "$url" "$sha"
@@ -352,6 +354,24 @@ esac
 fn fake_github(fake: &Fake) {
     with_remote(fake);
     git(fake, &["push", "-q", "origin", "main"]);
+    // Give the test remote a GitHub identity for URL discovery only. All
+    // fetches and pushes still address a real, local-only bare repository.
+    fake.install("git");
+    fs::write(
+        fake.path("bin/git"),
+        r#"#!/bin/sh
+case "$*" in
+  *"remote get-url "*"--all origin")
+    if [ ! -f "$FAKE_STATE/local" ]; then
+        echo git@github.com:example/test.git
+        exit 0
+    fi ;;
+esac
+PATH=/usr/bin:/bin
+exec git "$@"
+"#,
+    )
+    .unwrap();
     fake.install("gh");
     fs::write(fake.path("bin/gh"), GH).expect("fake GitHub CLI");
 }
@@ -366,6 +386,11 @@ fn pr_creation_and_merge_are_retryable_and_publish_no_private_snapshot() {
     assert!(!fake.path("state/gh-log").exists());
     let checked = git(&fake, &["rev-parse", RESULT]);
     let checked = checked.trim();
+    fake.set("local", "no GitHub identity");
+    let refused = fake.refused(&["packets", "finish", "1", "pr"], 1);
+    assert!(refused.contains("GitHub HTTPS or SSH remote"), "{refused}");
+    assert!(!fake.path("state/gh-log").exists());
+    fs::remove_file(fake.path("state/local")).unwrap();
     fake.set("lost", "simulate a lost response");
     let refused = fake.refused(&["packets", "finish", "1", "pr"], 1);
     assert!(refused.contains("gh pr create failed"), "{refused}");
@@ -395,6 +420,10 @@ fn pr_creation_and_merge_are_retryable_and_publish_no_private_snapshot() {
             .count(),
         2
     );
+    fake.set("elsewhere", "mismatched pull request");
+    let wrong = fake.refused(&["packets", "finish", "1", "pr-merge"], 1);
+    assert!(wrong.contains("no longer matches"), "{wrong}");
+    fs::remove_file(fake.path("state/elsewhere")).unwrap();
     fake.set("queued", "checks pending");
     let queued = fake.refused(&["packets", "finish", "1", "pr-merge"], 1);
     assert!(queued.contains("still open or queued"), "{queued}");

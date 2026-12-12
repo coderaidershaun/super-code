@@ -24,6 +24,7 @@ Then run `super-code packets ready <job>`. Show its output to the person, unchan
 /// [`Error::Job`] when the brief or the list of orchestrators is missing or the
 /// packets exist already, and the errors of the files and the store.
 pub(super) fn run(place: &JobPlace, store: &Store) -> Result<(), Error> {
+    let _lock = place.lock()?;
     let job = &place.job;
     if !place.dir.join(BRIEF_FILE).is_file() {
         return Err(job_error(

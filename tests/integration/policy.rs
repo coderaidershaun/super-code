@@ -14,6 +14,18 @@ fn fitting_follows_the_receiver_profile_and_notes_and_recovers_from_edited_outpu
     let ready = || fake.stdout_of(&["packets", "ready", "1"]);
     let notes = "default:\n  base:\n    checks: {goal: [major, 'Goal?']}\nvendors: {}\n";
     fake.write_config("prompt", notes);
+    let folder = fs::File::open(fake.project_file(".super-code/jobs/1")).unwrap();
+    folder.try_lock().unwrap();
+    for command in [
+        &["packets", "ready", "1"][..],
+        &[
+            "packets", "confirm", "1", "--hash", "abcd1234", "--said", "go ahead",
+        ],
+    ] {
+        let locked = fake.refused(command, 1);
+        assert!(locked.contains("cannot lock the job folder"), "{locked}");
+    }
+    drop(folder);
     let before = ready();
     let calls = fake.calls();
     assert_eq!(calls, 2, "one check per packet");

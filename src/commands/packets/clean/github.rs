@@ -1,7 +1,6 @@
 //! Provides GitHub delivery through git and gh, to support retrying a choice
 //! so that a rejected or queued merge never masquerades as a completed one.
 
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
@@ -49,7 +48,7 @@ struct Remote<'a> {
     job: &'a str,
     result: &'a Prepared,
     name: String,
-    repository: Option<String>,
+    repository: String,
     head: String,
 }
 
@@ -84,10 +83,8 @@ impl<'a> Remote<'a> {
                 "delivery needs a single non-mirror remote URL for both fetch and push",
             ));
         };
-        let repository = repository(&url);
-        if repository.is_none() && !Path::new(&url).is_absolute() {
-            return Err(job_error(job, "use a GitHub HTTPS or SSH remote"));
-        }
+        let repository =
+            repository(&url).ok_or_else(|| job_error(job, "use a GitHub HTTPS or SSH remote"))?;
         Ok(Self {
             job,
             result,
@@ -113,12 +110,9 @@ impl<'a> Remote<'a> {
             .current_dir(&self.result.top)
             .stdin(Stdio::null())
             .env("GH_PROMPT_DISABLED", "1")
-            .env_remove("GH_REPO");
+            .env("GH_REPO", &self.repository);
         for key in git::REPOSITORY_VARIABLES {
             cmd.env_remove(key);
-        }
-        if let Some(repository) = &self.repository {
-            cmd.env("GH_REPO", repository);
         }
         let output = cmd
             .output()
@@ -212,11 +206,20 @@ impl<'a> Remote<'a> {
         Ok(pull)
     }
 
+    // An explicit URL overrides GH_REPO. Only follow pull URLs for the same
+    // repository that received the checked commit.
+    fn owns_url(&self, url: &str) -> bool {
+        let prefix = format!("https://{}/pull/", self.repository).to_ascii_lowercase();
+        url.to_ascii_lowercase()
+            .strip_prefix(&prefix)
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    }
+
     fn check_pull(&self, pull: &Pull) -> Result<(), Error> {
         if pull.is_cross_repository
             || pull.head_ref_oid != self.result.tip
             || pull.base_ref_name != "main"
-            || !pull.url.starts_with("https://")
+            || !self.owns_url(&pull.url)
             || !matches!(pull.state.as_str(), "OPEN" | "MERGED")
         {
             return Err(self.failed(
@@ -227,7 +230,7 @@ impl<'a> Remote<'a> {
     }
 
     fn view(&self, url: &str) -> Result<Pull, Error> {
-        if !url.starts_with("https://") {
+        if !self.owns_url(url) {
             return Err(self.failed("gh did not return a pull request URL"));
         }
         let pull: Pull = self.json(&["pr", "view", url, "--json", FIELDS])?;
@@ -275,7 +278,7 @@ fn repository(url: &str) -> Option<String> {
     [host, owner, repo]
         .iter()
         .all(|part| {
-            !part.is_empty()
+            !matches!(*part, "" | "." | "..")
                 && part
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
@@ -298,7 +301,7 @@ pub(super) fn deliver(
     ])?;
     let (main, existing) = remote.refs()?;
     let head = format!("refs/heads/{}", remote.head);
-    let target = remote.repository.as_deref().unwrap_or(&remote.name);
+    let target = &remote.repository;
     let sent = format!("{} {target}", remote.head);
     if store
         .clean_steps(&place.job)?
