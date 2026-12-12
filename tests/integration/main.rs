@@ -26,4 +26,5 @@ mod smells;
 mod support;
 mod tokens;
 mod trees;
+mod walkthrough;
 mod watch;

@@ -129,6 +129,8 @@ The parent can use `run --summary` to receive the session and result without rea
 
 The review tried to consolidate seven named tests into one table-driven test. The coverage check rejected the edit, recorded the shortfall and kept the original seven. The independent review passed. After local delivery, the project had just `main`, its primary checkout and two tracked Python files. All seven tests passed again and `déjà vu 世界` produced `3`. This is one functional trial, with the lead's brief and validation supplied by the operator. It does not measure relative model quality. Pull-request scenarios used a local bare Git remote and a simulated `gh`, without publishing the sample.
 
+The [offline walkthrough test](../tests/integration/walkthrough.rs) exercises the process on every test run. It uses scripted CLI responses to build and execute a shell word counter in a fresh Git project and verifies the session hierarchy, message acknowledgement, tool routing, commit subject and cleanup.
+
 Use `super-code watch --demo` to walk through a shorter illustrative run with no vendor calls. The example data is synthetic and does not include private run logs.
 
 The [vendor contracts](../tests/contract/vendor_others.rs), [decision contracts](../tests/contract/decision.rs), [prompt rules](../tests/contract/notes.rs) and [packet integration tests](../tests/integration/policy.rs) cover invalid effort, structured answers, native delegation, stale fits, skill preflight and packet-only blocking. Re-run after changing profiles or upgrading a CLI.
