@@ -23,6 +23,8 @@ To adopt the new delivery question, set `apply: ask` in `.super-code/config-orch
 
 ## Watch a job
 
+Try `super-code watch --demo` from any folder. It opens an offline example at Build. Press `p` to step back to the brief or `n` to walk through delivery. Explore the agent tree with the normal controls. The example uses in-memory data and makes no vendor calls or project changes.
+
 Select a job with ↑ or ↓. The summary shows its goal, status and current stage. Green dots mean finished, yellow marks the current stage and gray marks pending work. A paused job says where it stopped. Numbering and the progress line work without color. At 80 columns the steps fit in two columns. Narrower terminals use one.
 
 ```text
@@ -43,7 +45,7 @@ Select a job with ↑ or ↓. The summary shows its goal, status and current sta
 | Esc / `g` | Go back one level / return home. |
 | `?` / `q` | Show help / quit the monitor. The job keeps running. |
 
-The **skills** column counts assignments to that agent. A job shows the lead's recorded assignments. Open an agent to see its status, model and assigned skills in the first three rows. A ✓ beside a skill means a tool call referenced a file in it. Skills supplied directly in a structured prompt need no file read. Scroll for the task, usage, decisions and session ID.
+The **skills** column counts assignments to that agent. A job shows the lead's recorded assignments. Open an agent, including the interactive lead, to see its status, model and assigned skills in the first three rows. A ✓ beside a skill means a tool call referenced a file in it. Skills supplied directly in a structured prompt need no file read. Scroll for the task, usage, decisions and session ID.
 
 The table refreshes every two seconds. A ● in a row marks live work anywhere below it. `≈` marks an estimate. A vendor may omit costs or report tokens only at the end. `watch --once` keeps the plain-text format for scripts, including skill names on each active run.
 

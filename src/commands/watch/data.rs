@@ -163,6 +163,8 @@ pub struct WatchData {
     /// Newest first.
     pub runs: Vec<RunRecord>,
     pub jobs: Vec<JobData>,
+    /// Completed stages in the offline example. Real data never sets this.
+    pub(super) demo: Option<usize>,
     pub(super) details: HashMap<String, Details>,
     /// Each open halt as `code: message`.
     pub halts: Vec<String>,
@@ -194,6 +196,7 @@ impl WatchData {
         let mut data = WatchData {
             runs,
             jobs,
+            demo: None,
             details: HashMap::new(),
             halts,
             store,

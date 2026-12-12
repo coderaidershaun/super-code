@@ -35,7 +35,7 @@ pub struct RowText {
     /// The run's number and purpose, or the job's request.
     pub detail: String,
     /// The number assigned, including skills the run has not opened.
-    pub skill_count: usize,
+    pub skill_count: Option<usize>,
 }
 
 /// What a node and every run below it spent, as far as the store knows.
@@ -198,10 +198,14 @@ pub fn step_word(run: &RunRecord) -> Option<&'static str> {
     use crate::commands::decision::step;
     match run.step.as_deref()? {
         "git-commit" => Some("commit"),
-        step::FIT_REQUEST => Some("fit request"),
-        step::FIT_JOB => Some("fit job"),
-        step::FIT_PROMPT => Some("fit prompt"),
-        step::COUNT_ORCHESTRATORS => Some("sizing"),
+        step::FIT_REQUEST | step::FIT_JOB | step::FIT_PROMPT => {
+            Some(if run.purpose == "prompt-improve" {
+                "rewrite"
+            } else {
+                "check"
+            })
+        }
+        step::COUNT_ORCHESTRATORS => Some("plan"),
         step::ASK => Some("question"),
         _ => None,
     }
@@ -236,12 +240,12 @@ impl WatchData {
         let mut spent = Spent::default();
         let own = match node {
             Node::Run(id) => self.run(*id),
-            Node::Job(_) => None,
+            Node::Job(_) | Node::Lead(_) => None,
         };
         let below = self.below(node);
         let runs = below.iter().filter_map(|(node, _)| match node {
             Node::Run(id) => self.run(*id),
-            Node::Job(_) => None,
+            Node::Job(_) | Node::Lead(_) => None,
         });
         for run in own.into_iter().chain(runs) {
             spent.add(run);
@@ -260,7 +264,7 @@ impl WatchData {
     pub fn is_live(&self, node: &Node) -> bool {
         let running = |node: &Node| match node {
             Node::Run(id) => self.run(*id).is_some_and(|run| run.status == "running"),
-            Node::Job(_) => false,
+            Node::Job(_) | Node::Lead(_) => false,
         };
         running(node) || self.below(node).iter().any(|(node, _)| running(node))
     }
@@ -277,7 +281,7 @@ impl WatchData {
                     name: job.id.clone(),
                     pattern: None,
                     word: None,
-                    state: job.status.clone().unwrap_or_else(|| "preparing".to_owned()),
+                    state: super::workflow::state(job).to_owned(),
                     is_live: self.is_live(node),
                     model: self
                         .lead(id)
@@ -288,13 +292,37 @@ impl WatchData {
                     spend: spend_text(&spent),
                     hit: hit_text(spent.tokens),
                     detail: job.request.clone().unwrap_or_else(dash),
-                    skill_count: self.lead_skills(id).map_or(0, <[String]>::len),
+                    skill_count: self.lead_skills(id).map(<[String]>::len),
+                })
+            }
+            Node::Lead(id) => {
+                let lead = self.lead(id)?;
+                Some(RowText {
+                    kind: Kind::Lead,
+                    name: lead.vendor.clone(),
+                    pattern: None,
+                    word: None,
+                    state: "session".into(),
+                    is_live: false,
+                    model: lead
+                        .model
+                        .as_deref()
+                        .map_or_else(dash, |model| short_model(model).to_owned()),
+                    time: dash(),
+                    tokens: dash(),
+                    spend: dash(),
+                    hit: dash(),
+                    detail: format!("Job {id} · interactive session"),
+                    skill_count: Some(lead.skills.len()),
                 })
             }
             Node::Run(id) => {
                 let run = self.run(*id)?;
                 let spent = WatchData::own_spent(run);
-                let name = run.label.clone().unwrap_or_else(|| run.purpose.clone());
+                let name = super::readable::task(run)
+                    .or(run.label.as_deref())
+                    .unwrap_or(&run.purpose)
+                    .to_owned();
                 Some(RowText {
                     kind: self.kind(node),
                     word: step_word(run),
@@ -314,7 +342,7 @@ impl WatchData {
                     spend: spend_text(&spent),
                     hit: hit_text(spent.tokens),
                     detail: run_detail(run),
-                    skill_count: run.skills.len(),
+                    skill_count: Some(run.skills.len()),
                 })
             }
         }

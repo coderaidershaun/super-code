@@ -8,10 +8,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use super::data::WatchData;
 use crate::store::RunRecord;
 
-/// A thing a screen shows: a job, or one run.
+/// The interactive lead belongs to the job but has no CLI run of its own.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Node {
     Job(String),
+    Lead(String),
     Run(i64),
 }
 
@@ -19,6 +20,7 @@ pub enum Node {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Job,
+    Lead,
     Orchestrator,
     /// A system-1 or prompt-improve run that answers one question.
     Decision,
@@ -36,6 +38,7 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::Job => "job",
+            Kind::Lead => "lead",
             Kind::Orchestrator => "orchestrator",
             Kind::Decision => "decision",
             Kind::CleanUp => "clean-up",
@@ -68,6 +71,7 @@ impl WatchData {
     pub fn parent(&self, node: &Node) -> Option<Node> {
         match node {
             Node::Job(_) => None,
+            Node::Lead(id) => Some(Node::Job(id.clone())),
             Node::Run(id) => self.run(*id).and_then(|run| self.parent_of_run(run)),
         }
     }
@@ -75,6 +79,7 @@ impl WatchData {
     pub fn contains(&self, node: &Node) -> bool {
         match node {
             Node::Job(id) => self.job(id).is_some(),
+            Node::Lead(id) => self.lead(id).is_some(),
             Node::Run(id) => self.run(*id).is_some(),
         }
     }
@@ -100,7 +105,7 @@ impl WatchData {
                 .push((run.run, Node::Run(run.run)));
         }
         let home = kids.entry(None).or_default();
-        for job in &self.jobs {
+        for job in self.jobs.iter().rev() {
             let first = first_run.get(job.id.as_str()).copied().unwrap_or(i64::MAX);
             home.push((first, Node::Job(job.id.clone())));
         }
@@ -143,14 +148,24 @@ impl WatchData {
                 .into_iter()
                 .map(|node| ScreenRow { node, indent: 0 })
                 .collect(),
-            Some(node) => self
-                .below(node)
-                .into_iter()
-                .map(|(node, depth)| ScreenRow {
+            Some(node) => {
+                let mut rows = Vec::new();
+                // The session that receives the request is inspectable without
+                // inventing a run id, cost or event stream for it.
+                if let Node::Job(id) = node
+                    && self.lead(id).is_some()
+                {
+                    rows.push(ScreenRow {
+                        node: Node::Lead(id.clone()),
+                        indent: 0,
+                    });
+                }
+                rows.extend(self.below(node).into_iter().map(|(node, depth)| ScreenRow {
                     node,
                     indent: depth - 1,
-                })
-                .collect(),
+                }));
+                rows
+            }
         }
     }
 
@@ -168,8 +183,10 @@ impl WatchData {
     }
 
     pub fn kind(&self, node: &Node) -> Kind {
-        let Node::Run(id) = node else {
-            return Kind::Job;
+        let id = match node {
+            Node::Job(_) => return Kind::Job,
+            Node::Lead(_) => return Kind::Lead,
+            Node::Run(id) => id,
         };
         let Some(run) = self.run(*id) else {
             return Kind::Helper;
@@ -196,12 +213,19 @@ impl WatchData {
     pub fn tree_depth(&self, at: &Node) -> usize {
         let trail = self.trail(at);
         let top = trail.first().unwrap_or(at);
-        1 + self
+        let depth = 1 + self
             .below(top)
             .iter()
             .map(|(_, depth)| *depth)
             .max()
-            .unwrap_or(0)
+            .unwrap_or(0);
+        if let Node::Job(id) = top
+            && self.lead(id).is_some()
+        {
+            depth.max(2)
+        } else {
+            depth
+        }
     }
 }
 
@@ -216,6 +240,8 @@ pub enum Key {
     ScrollDown,
     PageUp,
     PageDown,
+    PreviousStage,
+    NextStage,
     Help,
     Quit,
     Other,
@@ -241,6 +267,8 @@ impl Key {
             KeyCode::Char(']') => Key::ScrollDown,
             KeyCode::PageUp => Key::PageUp,
             KeyCode::PageDown => Key::PageDown,
+            KeyCode::Char('p') => Key::PreviousStage,
+            KeyCode::Char('n') => Key::NextStage,
             KeyCode::Char('?') => Key::Help,
             KeyCode::Char('q') => Key::Quit,
             _ => Key::Other,

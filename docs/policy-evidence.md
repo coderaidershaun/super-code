@@ -121,6 +121,14 @@ For delivery use `super-code packets finish <JOB>` with `keep`, `pr`, `pr-merge`
 
 The audit checked Codex 0.177.3, Claude Code 2.1.341 and Antigravity 1.5.27, then rechecked the Antigravity help and catalog at 1.5.30. The mixed profile's model and effort pairs were available in the local catalogs. Isolated Antigravity CLI probes verified a schema-constrained decision, a Hydrogen medium standard worker and a Neon medium cleanup coordinator. Each reader retrieved the expected content from a temporary marker file. These checks establish routing and parsing only. They provide no estimate of application-level quality or comparative cost. Claude was checked through documentation, local CLI help and recorded fixtures without consuming Claude credits.
 
+### Disposable application trial
+
+A real run on 12 December 2026 started in an empty directory. A Codex orchestrator delegated the Python word counter and its CLI tests to Antigravity Hydrogen. The orchestrator and its worker each read a message during execution. Antigravity Neon coordinated review, using Codex for the worker prompt checks. The CLI recorded a vendor session ID on all 13 runs, nine Codex and four Antigravity. The commit decision returned `Count words from standard input`.
+
+The review tried to consolidate seven named tests into one table-driven test. The coverage check rejected the edit, recorded the shortfall and kept the original seven. The independent review passed. After local delivery, the project had just `main`, its primary checkout and two tracked Python files. All seven tests passed again and `déjà vu 世界` produced `3`. This is one functional trial, with the lead's brief and validation supplied by the operator. It does not measure relative model quality. Pull-request scenarios used a local bare Git remote and a simulated `gh`, without publishing the sample.
+
+Use `super-code watch --demo` to walk through a shorter illustrative run with no vendor calls. The example data is synthetic and does not include private run logs.
+
 The [vendor contracts](../tests/contract/vendor_others.rs), [decision contracts](../tests/contract/decision.rs), [prompt rules](../tests/contract/notes.rs) and [packet integration tests](../tests/integration/policy.rs) cover invalid effort, structured answers, native delegation, stale fits, skill preflight and packet-only blocking. Re-run after changing profiles or upgrading a CLI.
 
 ```sh

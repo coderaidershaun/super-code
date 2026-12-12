@@ -210,7 +210,7 @@ fn the_tree_hangs_names_and_counts_each_run_and_the_keys_move_through_it() {
     assert_eq!(worker.detail, "run 4  freehand", "the worker's detail");
     assert_eq!(
         (worker.skill_count, clean.skill_count),
-        (3, 1),
+        (Some(3), Some(1)),
         "counts are the assignments, independent of observed reads"
     );
     assert_eq!(

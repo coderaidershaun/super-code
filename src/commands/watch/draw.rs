@@ -14,7 +14,7 @@ use super::view::{breadcrumb, counted, fit_crumbs, rail_text, text_width};
 use super::{summary, theme};
 
 /// The keys and what they do, for the `?` screen.
-const KEYS: [(&str, &str); 13] = [
+const KEYS: [(&str, &str); 14] = [
     (
         "↑ ↓  k j",
         "Select a row, or scroll if there are no child agents.",
@@ -26,6 +26,10 @@ const KEYS: [(&str, &str); 13] = [
     ("home g", "Return to the job list."),
     ("?", "Show or hide this guide."),
     ("q  ctrl-c", "Quit."),
+    (
+        "Workflow",
+        "Green = done, yellow = current, gray = pending.",
+    ),
     ("●", "This row or an agent beneath it is working."),
     ("skills", "Assigned count. Open a run to see the names."),
     (
@@ -64,7 +68,11 @@ pub fn draw(frame: &mut Frame, data: &WatchData, nav: &Nav, age_seconds: u64) ->
 
 /// The badge, then the path from home to the node in view, the last part bright.
 fn top_bar(data: &WatchData, nav: &Nav, width: u16) -> Line<'static> {
-    let badge = " ◆ super-code watch ";
+    let badge = if data.demo.is_some() {
+        " ◆ DEMO  super-code watch "
+    } else {
+        " ◆ super-code watch "
+    };
     let mut spans = vec![Span::styled(badge, theme::badge()), Span::raw("  ")];
     let room = usize::from(width).saturating_sub(text_width(badge) + 2);
     let crumbs = fit_crumbs(&breadcrumb(data, nav), room);
@@ -139,6 +147,9 @@ fn rail_bar(data: &WatchData, nav: &Nav, width: u16) -> Line<'static> {
 /// refresh age when they fit. A tiny terminal keeps the keys alone.
 fn footer_bar(data: &WatchData, nav: &Nav, age_seconds: u64, width: u16) -> Line<'static> {
     let mut keys = Vec::new();
+    if data.demo.is_some() {
+        keys.push(("p/n", "stage"));
+    }
     if nav.selected_node().is_some() {
         keys.extend([("↑↓", "move"), ("enter", "open")]);
     } else if nav.current().is_some() {
@@ -166,6 +177,9 @@ fn footer_bar(data: &WatchData, nav: &Nav, age_seconds: u64, width: u16) -> Line
     let mut line = keys_line(true);
     if line.width() > width {
         return keys_line(false);
+    }
+    if data.demo.is_some() {
+        return line;
     }
     for source in [full, age] {
         if line.width() + text_width(&source) <= width {

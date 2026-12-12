@@ -2,10 +2,12 @@
 //! lines elsewhere, to support people and agents so that they see who works and spends.
 
 pub mod data;
+mod demo;
 mod draw;
 mod facts;
 mod nav;
 mod once;
+mod readable;
 mod rows;
 mod summary;
 mod theme;
@@ -33,6 +35,9 @@ use crate::store::{Place, Store};
 /// Watch every job and agent: a live tree on a terminal, one line per run in progress elsewhere.
 #[derive(clap::Args)]
 #[command(after_help = "\
+Use --demo to explore a sample job offline. Press p for the previous stage or n for
+the next. The demo never opens a store or calls a vendor.
+
 On a terminal, select a job to preview its workflow. Open it to see the agent tree.
 Each row shows an assigned skill count. Open an agent to see its skills by name.
 A ✓ beside a skill means a tool call referenced one of its files.
@@ -61,6 +66,10 @@ pub struct WatchOptions {
     #[arg(long)]
     once: bool,
 
+    /// Explore the workflow with an offline example. Press p or n to change stage
+    #[arg(long)]
+    demo: bool,
+
     #[command(flatten)]
     store: StoreOptions,
 }
@@ -82,7 +91,14 @@ impl Drop for TerminalGuard {
 /// The errors of the store, [`Error::Stdout`], and [`Error::Terminal`] when
 /// the terminal cannot be drawn on or read.
 pub fn run(cwd: &Path, options: &WatchOptions) -> Result<(), Error> {
-    if options.once || !std::io::stdout().is_terminal() {
+    let plain = options.once || !std::io::stdout().is_terminal();
+    if options.demo {
+        if plain {
+            return print_to_stdout(&demo::plain());
+        }
+        return interactive(None, demo::sample(demo::BUILD), Instant::now());
+    }
+    if plain {
         return print_to_stdout(&once::lines(&options.store.open(cwd)?)?);
     }
     let place = options.store.place(cwd)?;
@@ -95,10 +111,18 @@ pub fn run(cwd: &Path, options: &WatchOptions) -> Result<(), Error> {
         .unwrap_or_else(|_| Err(format!("connecting to {shown} ... no answer yet")));
     let mut data = WatchData::new(Vec::new(), Vec::new(), Vec::new(), shown);
     let read = apply(&mut data, first);
+    interactive(Some(&updates), data, read.unwrap_or_else(Instant::now))
+}
+
+fn interactive(
+    updates: Option<&Receiver<Result<WatchData, String>>>,
+    data: WatchData,
+    read: Instant,
+) -> Result<(), Error> {
     // The guard comes first: a start that fails half way can leave raw mode on.
     let _restore = TerminalGuard;
     let terminal = ratatui::try_init().map_err(|source| Error::Terminal { source })?;
-    event_loop(terminal, &updates, data, read.unwrap_or_else(Instant::now))
+    event_loop(terminal, updates, data, read)
 }
 
 /// Reads the store on its own thread, so that a database that is slow or gone
@@ -146,7 +170,7 @@ fn apply(data: &mut WatchData, update: Result<WatchData, String>) -> Option<Inst
 
 fn event_loop(
     mut terminal: DefaultTerminal,
-    updates: &Receiver<Result<WatchData, String>>,
+    updates: Option<&Receiver<Result<WatchData, String>>>,
     first: WatchData,
     read: Instant,
 ) -> Result<(), Error> {
@@ -162,12 +186,24 @@ fn event_loop(
         if event::poll(Duration::from_millis(250)).map_err(terminal_error)?
             && let Event::Key(key) = event::read().map_err(terminal_error)?
         {
-            let (next, action) = on_key(&nav, Key::of(&key), &data);
+            let key = Key::of(&key);
+            if !nav.is_help_shown
+                && let Some(done) = data.demo.and_then(|done| demo::next(done, key))
+            {
+                data = demo::sample(done);
+                // An agent has no workflow. Show the job again when stepping.
+                nav.at.truncate(1);
+                nav.scroll = Default::default();
+                nav = nav.refreshed(&data);
+                continue;
+            }
+            let (next, action) = on_key(&nav, key, &data);
             if action == Action::Quit {
                 return Ok(());
             }
             nav = next;
         }
+        let Some(updates) = updates else { continue };
         while let Ok(update) = updates.try_recv() {
             if let Some(at) = apply(&mut data, update) {
                 refreshed = at;

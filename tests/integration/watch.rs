@@ -165,3 +165,22 @@ fn the_live_view_loads_a_job_with_its_packets_checks_clean_up_agents_and_halt() 
         data.store
     );
 }
+
+#[test]
+fn a_demo_in_a_pipe_bypasses_both_the_store_and_the_vendor() {
+    let fake = crate::support::Fake::without_vendor();
+    // No real vendor is on PATH. Even an unreadable store must be irrelevant.
+    fs::write(
+        fake.project_file(".super-code/database.yaml"),
+        "malformed: [",
+    )
+    .unwrap();
+    let once = fake.stdout_of(&["watch", "--demo", "--once"]);
+    assert_eq!(once, fake.stdout_of(&["watch", "--demo"]));
+    assert!(
+        once.contains("offline demo") && once.contains("1  Brief") && once.contains("8  Deliver")
+    );
+    assert!(!once.contains('\u{1b}'));
+    assert!(!fake.path("store").exists());
+    assert!(!fake.project_file(".super-code/jobs").exists());
+}

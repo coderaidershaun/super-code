@@ -9,7 +9,7 @@ use super::theme;
 use super::view::ellipsis;
 
 /// Keep the complete sentence short enough for half a typical terminal.
-const STEPS: [(&str, &str); 8] = [
+pub(super) const STEPS: [(&str, &str); 8] = [
     ("Brief", "Define the goal."),
     ("Plan", "Split work by feature."),
     ("Prepare", "Set tasks and checks."),
@@ -49,6 +49,7 @@ impl Progress {
                 "blocked" | "failed" | "stopped" | "unfinished"
             )
         });
+        let building = job.packets.iter().any(|p| p.status == "running");
         let done = match status {
             "finished" | "applied" => STEPS.len(),
             "removed" if more.is_some_and(|more| more.delivered.is_some()) => STEPS.len(),
@@ -65,10 +66,10 @@ impl Progress {
         let stopped = matches!(status, "blocked" | "stopped" | "removed");
         let paused = done < STEPS.len()
             && (stopped
-                || (done == 3 && failed)
+                || (done == 3 && (status == "ended" || (failed && !building)))
                 || !data.halts.is_empty()
                 || data.unreadable.is_some());
-        let note = match STEPS.get(done) {
+        let mut note = match STEPS.get(done) {
             None => match more.and_then(|more| more.delivered.as_deref()) {
                 Some("pr") => "Pull request opened",
                 Some("pr_merged") => "Pull request merged",
@@ -79,9 +80,24 @@ impl Progress {
             .to_owned(),
             Some((name, _)) if paused => format!("Paused at {name}"),
             Some(_) if done == 7 => "Awaiting delivery choice".to_owned(),
-            Some(_) if done == 3 && total > 0 => format!("Build · {complete}/{total} tasks passed"),
+            Some(_) if done == 3 && total > 0 => format!("Build · {complete}/{total} complete"),
             Some((name, _)) => format!("Now · {name}"),
         };
+        if done >= 4 {
+            let partial = job
+                .packets
+                .iter()
+                .filter(|p| p.status == "done_with_shortfalls")
+                .count();
+            let unaddressed = job
+                .outcomes
+                .iter()
+                .filter(|o| o.ends_with(" not-done"))
+                .count();
+            if partial + unaddressed > 0 {
+                note.push_str(" · See shortfalls");
+            }
+        }
         Self { done, paused, note }
     }
 
@@ -115,6 +131,29 @@ impl Progress {
             ));
         }
         spans
+    }
+}
+
+/// Use the same labels in the summary and in the jobs list. An orchestrator
+/// exiting says nothing about whether it completed its checks.
+pub(super) fn state(job: &JobData) -> &str {
+    match job.status.as_deref() {
+        Some("written") => "planning",
+        Some("ended")
+            if !job.packets.is_empty()
+                && job
+                    .packets
+                    .iter()
+                    .all(|p| matches!(p.status.as_str(), "done" | "done_with_shortfalls")) =>
+        {
+            "built"
+        }
+        Some("ended") => "paused",
+        Some("merged") => "combined",
+        Some("cleaning") => "reviewing",
+        Some("awaiting_delivery") => "ready",
+        Some(other) => other,
+        None => "preparing",
     }
 }
 

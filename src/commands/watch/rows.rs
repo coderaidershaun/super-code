@@ -100,14 +100,10 @@ fn columns(inner: u16, home: bool, model_width: u16) -> Vec<(Column, u16)> {
 
 fn state_span(row: &RowText) -> Span<'static> {
     let (glyph, style) = match row.kind {
-        Kind::Job => theme::job_status(&row.state),
+        Kind::Job | Kind::Lead => theme::job_status(&row.state),
         _ => theme::run_status(&row.state),
     };
-    let state = match row.state.as_str() {
-        "awaiting_delivery" => "decide",
-        "written" => "planning",
-        other => other,
-    };
+    let state = &row.state;
     Span::styled(format!("{glyph} {state}"), style)
 }
 
@@ -136,19 +132,20 @@ fn name_and_pattern(name: &str, pattern: Option<&str>, room: usize) -> (String, 
     let Some(pattern) = pattern else {
         return (ellipsis(name, room), String::new(), String::new());
     };
-    let wants = text_width(PATTERN_WORD) + text_width(pattern);
+    let separator = if room < text_width(name) + text_width(PATTERN_WORD) + text_width(pattern) {
+        " · "
+    } else {
+        PATTERN_WORD
+    };
+    let wants = text_width(separator) + text_width(pattern);
     let label_room = room
         .saturating_sub(wants)
         .max(LABEL_LEAST.min(text_width(name)))
         .min(room);
     let label = ellipsis(name, label_room);
-    let value_room = room.saturating_sub(text_width(&label) + text_width(PATTERN_WORD));
+    let value_room = room.saturating_sub(text_width(&label) + text_width(separator));
     match value_room > 2 {
-        true => (
-            label,
-            PATTERN_WORD.to_owned(),
-            ellipsis(pattern, value_room),
-        ),
+        true => (label, separator.to_owned(), ellipsis(pattern, value_room)),
         false => (label, String::new(), String::new()),
     }
 }
@@ -195,12 +192,19 @@ fn cell(
         Column::Name => Cell::from(name_cell(text, guide.to_owned(), width, is_selected)),
         Column::State => Cell::from(state_span(text)),
         Column::Skills => {
-            let style = if text.skill_count > 0 {
+            let style = if text.skill_count.is_some_and(|n| n > 0) {
                 theme::accent()
             } else {
                 theme::dim()
             };
-            Cell::from(Line::styled(text.skill_count.to_string(), style).centered())
+            Cell::from(
+                Line::styled(
+                    text.skill_count
+                        .map_or_else(|| "–".into(), |n| n.to_string()),
+                    style,
+                )
+                .centered(),
+            )
         }
         Column::Model => Cell::from(Span::styled(fit(&text.model), theme::model(&text.model))),
         Column::Time => Cell::from(Span::styled(fit(&text.time), theme::dim())),
@@ -258,7 +262,7 @@ pub fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &Nav) {
         .iter()
         .filter_map(|row| match &row.node {
             Node::Run(id) => data.run(*id).map(model_of),
-            Node::Job(id) => data.lead(id)?.model.as_deref(),
+            Node::Job(id) | Node::Lead(id) => data.lead(id)?.model.as_deref(),
         })
         .map(|model| text_width(short_model(model)))
         .max()

@@ -205,11 +205,16 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
         },
     );
     let job_row = lead.row_text(&job_one).unwrap();
-    assert_eq!(job_row.skill_count, 1);
+    assert_eq!(job_row.skill_count, Some(1));
     assert_eq!(job_row.model, "gpt-test");
     let home_text = screen(&lead, &home, 80, 24).join("\n");
     assert!(home_text.contains("gpt-test") && !home_text.contains("lead-kit"));
-    assert!(pages(&lead, nav.clone(), 80, 24).contains("lead-kit"));
+    let overview = pages(&lead, nav.clone(), 80, 24);
+    assert!(overview.contains("lead codex") && !overview.contains("lead-kit"));
+    let lead_view = opened(&[job_one.clone(), Node::Lead("1".into())], &[]);
+    let lead_lines = screen(&lead, &lead_view, 80, 24);
+    assert!(lead_lines[5].contains("skills (1)") && lead_lines[5].contains("lead-kit"));
+    assert!(!lead_lines.join("\n").contains("Workflow"));
     // Varying model names need room when several vendors share a table.
     let mut varied = sample();
     varied
@@ -315,8 +320,8 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
     );
     for (width, shown) in [
         (140, "orchestrator Billing pattern fan-out+critic "),
-        (100, "orch Billing pattern fan-out+c… "),
-        (80, "orch Billing pattern fan… "),
+        (100, "orch Billing · fan-out+critic "),
+        (80, "orch Billing · fan-out+c… "),
     ] {
         let lines = screen(&data, &in_job, width, 30);
         let row = lines
@@ -398,7 +403,7 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
     )
     .join("\n");
     assert!(
-        text.contains("sizing how many orchestrators?"),
+        text.contains("plan Split by feature"),
         "the decision row:\n{text}"
     );
     assert!(

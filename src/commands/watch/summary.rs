@@ -12,7 +12,7 @@ use super::draw::panel;
 use super::facts::{DECISIONS, DETAILS, USAGE};
 use super::nav::{Nav, Node, Scroll};
 use super::view::{OPENED, ellipsis, text_width};
-use super::{theme, workflow};
+use super::{readable, theme, workflow};
 
 /// A steady height keeps the selected agent in view as live facts change.
 /// Even on a short screen leave space for the table header and one agent.
@@ -32,9 +32,14 @@ pub(super) fn draw(frame: &mut Frame, body: Rect, data: &WatchData, nav: &Nav) -
     let (title, full_name) = title(data, node, usize::from(width));
     let lines = lines(data, node, width, preview, full_name);
     let wanted = if matches!(node, Node::Job(_)) {
-        u16::try_from(lines.len())
-            .unwrap_or(u16::MAX)
-            .min(SUMMARY_LINES)
+        // On an 80×24 terminal keep the live worker visible below the
+        // workflow. A single-column workflow needs the full ten rows.
+        let cap = if width >= 76 && body.height < 24 {
+            8
+        } else {
+            SUMMARY_LINES
+        };
+        u16::try_from(lines.len()).unwrap_or(u16::MAX).min(cap)
     } else {
         SUMMARY_LINES
     };
@@ -60,6 +65,7 @@ pub(super) fn draw(frame: &mut Frame, body: Rect, data: &WatchData, nav: &Nav) -
 fn title(data: &WatchData, node: &Node, width: usize) -> (Line<'static>, bool) {
     let kind = data.kind(node);
     let (number, name) = match node {
+        Node::Lead(id) => (format!("of job {id}"), None),
         Node::Job(id) => (
             id.clone(),
             data.job(id).and_then(|job| job.request.as_deref()),
@@ -118,7 +124,7 @@ fn lines(
     let mut lines = Vec::new();
     let run = match node {
         Node::Run(id) => data.run(*id),
-        Node::Job(_) => None,
+        Node::Job(_) | Node::Lead(_) => None,
     };
     for (label, value) in data.facts(node) {
         let (label, value, style) = match label {
@@ -127,13 +133,16 @@ fn lines(
                 continue;
             }
             "status" => {
+                let value = match node {
+                    Node::Job(id) => data.job(id).map(workflow::state).unwrap_or(&value),
+                    _ => &value,
+                };
                 let (mark, style) = match run {
                     Some(run) => theme::run_status(&run.status),
-                    None => theme::job_status(&value),
+                    None => theme::job_status(value),
                 };
-                let status = match value.as_str() {
-                    "written" => "planning",
-                    "awaiting_delivery" => "ready for delivery",
+                let status = match value {
+                    "ready" => "ready for delivery",
                     other => other,
                 };
                 (label, format!("{mark} {status}"), style)
@@ -141,7 +150,9 @@ fn lines(
             "request" if full_name => continue,
             "assigned" => {
                 let count = match node {
-                    Node::Job(id) => data.lead_skills(id).map_or(0, <[String]>::len),
+                    Node::Job(id) | Node::Lead(id) => {
+                        data.lead_skills(id).map_or(0, <[String]>::len)
+                    }
                     Node::Run(_) => run.map_or(0, |run| run.skills.len()),
                 };
                 let label = format!("skills ({count})");
@@ -164,6 +175,22 @@ fn lines(
                 ("skill source", source.to_owned(), Style::new())
             }
             _ if value == "-" => continue,
+            "answer" => {
+                let text = run.map_or_else(|| value.clone(), |run| readable::answer(run, &value));
+                (label, text, Style::new())
+            }
+            "reply preview" => (label, readable::preview(&value), Style::new()),
+            "checks" => (label, readable::checks(&value), Style::new()),
+            "tier" => {
+                let Some(run) = run else { continue };
+                if let Some(tier) = run.purpose.strip_prefix("tier-") {
+                    push_fact(&mut lines, width, label, tier, Style::new());
+                }
+                if crate::commands::chosen::other_model(run).is_some() {
+                    push_fact(&mut lines, width, "requested", &run.model, theme::halt());
+                }
+                continue;
+            }
             "it said" => ("rationale", value, Style::new()),
             _ => (label, value, Style::new()),
         };

@@ -112,10 +112,31 @@ impl WatchData {
     pub fn facts(&self, node: &Node) -> Vec<(&'static str, String)> {
         match node {
             Node::Job(id) => self.job_facts(node, id),
+            Node::Lead(id) => self.lead_facts(id),
             Node::Run(id) => self
                 .run(*id)
                 .map_or_else(Vec::new, |run| self.run_facts(node, run)),
         }
+    }
+
+    fn lead_facts(&self, id: &str) -> Vec<(&'static str, String)> {
+        let mut facts = vec![("status", "interactive session".into())];
+        if let Some(lead) = self.lead(id) {
+            let mut description = lead.vendor.clone();
+            if let Some(model) = &lead.model {
+                description.push_str(&format!(" · {model}"));
+            }
+            if let Some(effort) = &lead.effort {
+                description.push_str(&format!(" · {effort} effort"));
+            }
+            facts.push(("model", description));
+            facts.push(("assigned", list_text(&lead.skills)));
+        }
+        if let Some(job) = self.job(id) {
+            facts.push(("request", or_dash(job.request.as_ref())));
+        }
+        facts.push(("usage", "The host session reports its own usage.".into()));
+        facts
     }
 
     fn job_facts(&self, node: &Node, id: &str) -> Vec<(&'static str, String)> {
@@ -128,29 +149,28 @@ impl WatchData {
             .iter()
             .filter(|(node, _)| match node {
                 Node::Run(id) => self.run(*id).is_some_and(|run| run.status == "running"),
-                Node::Job(_) => false,
+                Node::Job(_) | Node::Lead(_) => false,
             })
             .count();
-        let mut facts = vec![
-            (
-                "status",
-                job.status.clone().unwrap_or_else(|| "preparing".to_owned()),
-            ),
-            ("request", or_dash(job.request.as_ref())),
-        ];
-        if let Some(lead) = self.lead(id) {
-            let mut description = lead.vendor.clone();
-            if let Some(model) = &lead.model {
-                description.push_str(&format!(" · {model}"));
-            }
-            if let Some(effort) = &lead.effort {
-                description.push_str(&format!(" · {effort} effort"));
-            }
-            facts.push(("lead", description));
-            facts.push(("assigned", list_text(&lead.skills)));
-        }
+        let mut facts = vec![(
+            "status",
+            job.status.clone().unwrap_or_else(|| "preparing".to_owned()),
+        )];
         if let Some(reason) = &job.stop_reason {
             facts.push(("stopped", reason.clone()));
+        }
+        for packet in &job.packets {
+            if packet.status == "done_with_shortfalls" {
+                facts.push((
+                    "shortfall",
+                    format!("{} · {} has unmet optional checks", packet.id, packet.label),
+                ));
+            }
+        }
+        for outcome in &job.outcomes {
+            if let Some(concern) = outcome.strip_suffix(" not-done") {
+                facts.push(("shortfall", format!("Review · {concern} left unchanged")));
+            }
         }
         facts.push((
             "agents",
@@ -161,6 +181,7 @@ impl WatchData {
             ),
         ));
         facts.extend(usage(&spent, None));
+        facts.push(("request", or_dash(job.request.as_ref())));
         if let Some(said) = &job.said {
             facts.push(("approval", said.clone()));
         }
