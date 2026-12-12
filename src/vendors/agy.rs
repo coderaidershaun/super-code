@@ -19,7 +19,7 @@ static FACTS: Facts = Facts {
     title: "Antigravity CLI",
     binary: "agy",
     proof: "real-run",
-    effort: "--effort <level> beside an individual model id. Hydrogen and Neon accept low to \
+    effort: "--effort <level> beside a base model id. Hydrogen and Neon accept low to \
              xhigh, Carbon accepts low to high. Orchestrator has no independent effort. \
              An id ending in a level (gemini-4-hydrogen-low) must agree with --effort",
     models: "a base id such as gemini-4-hydrogen with --effort, or a full id of `agy models` \

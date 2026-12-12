@@ -82,6 +82,24 @@ fn missing_skills_on_secondary_routes_are_caught_before_the_first_model_call() {
 }
 
 #[test]
+fn the_commit_route_is_visible_only_when_a_skill_enables_it() {
+    let fake = written(VALIDATION);
+    let ready = || fake.stdout_of(&["packets", "ready", "1"]);
+    let fallback = "Commit subject: generated locally.";
+    assert!(ready().contains(fallback));
+    fake.install_super_skills();
+    let config = format!(
+        "{CONFIG}git-commit: {{ vendor: claude, model: haiku, effort: medium, skills: [] }}\n"
+    );
+    fake.write_config("default", &config);
+    assert!(ready().contains(fallback));
+    fake.write_config("default", &config.replace("[]", "[git-commit]"));
+    let screen = ready();
+    assert!(screen.contains("Commit subject: claude/haiku/medium [git-commit]."));
+    assert!(!screen.contains(fallback));
+}
+
+#[test]
 fn verification_reports_native_delegation_by_an_antigravity_worker() {
     let (fake, packets) = started(VALIDATION, &[]);
     fake.install("agy");
