@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::packets::{JobPlace, artefacts};
 use super::stdout::print_to_stdout;
 use super::store_options::StoreOptions;
 use crate::error::Error;
@@ -80,9 +81,14 @@ fn packet_of(cwd: &Path, options: &TreeOptions) -> Result<(Store, PacketRecord, 
 pub fn run(cwd: &Path, options: &TreeOptions) -> Result<(), Error> {
     let (store, packet, tree) = packet_of(cwd, options)?;
     let failed = |error: GitError| halt::raise(&store, "worktree-failed", &error.to_string());
+    let project =
+        crate::packets::project_of_packet(Path::new(&packet.dir)).ok_or(Error::NoPacket)?;
+    let place = JobPlace::of(&project, &packet.job)?;
+    let top = git::top(&project).map_err(failed)?;
+    let root = git::top(&tree).map_err(failed)?;
+    artefacts::require(&place, &top, &root, &packet.id)?;
     match &options.action {
         Action::New { label } => {
-            let top = git::main_top(&tree).map_err(failed)?;
             let folder = git::trees_root(&top).join(&packet.job);
             // Making the folder is what takes the name: two writers asked for
             // at once each get their own, where a count of the folders there
@@ -109,8 +115,7 @@ pub fn run(cwd: &Path, options: &TreeOptions) -> Result<(), Error> {
                     .unwrap_or_default()
             );
             let start = git::snapshot(&tree, &message).map_err(failed)?;
-            let branch = format!("super-code/{}/{name}", packet.job);
-            git::add_worktree(&top, &path, &branch, &start).map_err(failed)?;
+            artefacts::open(&place, &store, &top, &path, &name, &start)?;
             print_to_stdout(&format!("{}\n", path.display()))
         }
         Action::Merge { path } => {
@@ -120,17 +125,18 @@ pub fn run(cwd: &Path, options: &TreeOptions) -> Result<(), Error> {
             })?;
             let branch = git::git(&path, &["rev-parse", "--abbrev-ref", "HEAD"]).map_err(failed)?;
             let ours = format!("super-code/{}/{}-w", packet.job, packet.id);
-            if !branch.starts_with(&ours) {
+            if !branch.strip_prefix(&ours).is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+            }) {
                 return Err(refused(format!(
                     "{} is not a worktree of packet {}",
                     path.display(),
                     packet.id
                 )));
             }
-            let project = crate::packets::project_of_packet(Path::new(&packet.dir));
-            let never = project
-                .map(|project| crate::config::orchestration::never_of(&project))
-                .unwrap_or_default();
+            let name = branch.rsplit('/').next().ok_or(Error::NoPacket)?;
+            artefacts::require(&place, &top, &path, name)?;
+            let never = crate::config::orchestration::never_of(&project);
             let message = format!("super-code: the work of {branch}");
             git::commit_all(&path, &message, &never).map_err(failed)?;
             let message = "super-code: the orchestrator's work before a merge";
@@ -138,7 +144,10 @@ pub fn run(cwd: &Path, options: &TreeOptions) -> Result<(), Error> {
             match git::merge(&tree, &branch, &format!("super-code: merge {branch}"))
                 .map_err(failed)?
             {
-                Merged::Clean => print_to_stdout(&format!("merged {branch}\n")),
+                Merged::Clean => {
+                    artefacts::included(&place, &store, &top, &path, name)?;
+                    print_to_stdout(&format!("merged {branch}\n"))
+                }
                 Merged::Conflict(files) => {
                     print_to_stdout(&(files.join("\n") + "\n"))?;
                     Err(refused(format!(

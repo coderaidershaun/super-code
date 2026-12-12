@@ -1,15 +1,14 @@
-//! Provides `super-code clean`, the clean-up of a job after its validated commit: one
-//! clean-up orchestrator on the job's branch, driven by the table's concerns and the
-//! policy, whose changes super-code gates and commits, then the push, the apply and the
-//! removal of the job's own worktrees, to
-//! support validated work that is also pruned, readable and well commented so that an
-//! agent plans the clean-up and a program decides what is kept.
+//! Provides checked cleanup and delivery, to support unattended work so that
+//! the person chooses how to deliver the result after seeing its checks.
 
 mod apply;
+mod delivery;
 mod ends;
 mod gate;
+mod github;
 mod keep;
 mod orchestrate;
+mod prepare;
 mod report;
 mod runs;
 mod testing;
@@ -29,19 +28,20 @@ use crate::halt;
 use crate::packets::git::{self, GitError};
 use crate::packets::scope::{self, JobChange};
 use crate::store::{JobField, NewCleanStep, Store};
+pub(super) use delivery::{Delivery, finish, remove_result};
 use gate::Gate;
 pub(in crate::commands) use orchestrate::CLEAN_ORCHESTRATION;
 pub(super) use report::{minutes, spend};
 pub(super) use runs::{Setting, run_in};
 
-/// Clean up a verified job: one clean-up orchestrator on the job's branch, then push it.
+/// Clean up a verified job and prepare its result for delivery.
 #[derive(clap::Args)]
 #[command(
     args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true,
     after_help = "\
 `super-code packets verify` runs this itself after the validated commit; run it alone to
-resume a clean-up that was interrupted, or to push again. A step already recorded is not
+resume a clean-up that was interrupted. A step already recorded is not
 run again.
 
 super-code starts one clean-up orchestrator (purpose code-clean-orchestration) on
@@ -51,15 +51,10 @@ which runs every must and the limits and commits or discards, and ends each conc
 `clean outcome`. A concern with no outcome is reported as not done. A clean-up never undoes
 the validated commit.
 
-At the end the branch is pushed to the remote as super-code/<N>-<7 hex of the base>, never
-by force. With no remote, or when the push is refused, the report says so and the branch
-stays local. Then its commits are brought onto the branch the person had checked out when
-the job started (apply: in config-orchestration.yaml): replayed in a scratch worktree, a
-conflict resolved by one gated agent, then fast-forwarded where git can do it without
-touching an uncommitted change. When that cannot be done, nothing of the person's is
-changed, and running this command again tries once more. Once the result is on that
-branch, the job's worktrees and local branches are removed, and this command shows the
-last report again. The message starts with everything not done."
+With the default apply: ask, the job's changes are replayed on committed files and
+checked again. Temporary worktrees and branches are removed. One local result branch
+remains until the person chooses how to deliver it with `packets finish`.
+Only an explicit PR choice pushes. The report starts with anything left undone."
 )]
 pub struct CleanOptions {
     /// The job number, the name of its folder under .super-code/jobs/
@@ -179,9 +174,11 @@ pub(super) mod position {
     pub(in super::super) const STOPPED: i64 = 2;
     pub(in super::super) const KEEP: i64 = 100;
     pub(in super::super) const CONCERN: i64 = 1000;
-    pub(in super::super) const PUSH: i64 = 9000;
+    pub(in super::super) const PREPARE: i64 = 9000;
     pub(in super::super) const APPLY: i64 = 9001;
     pub(in super::super) const REMOVE: i64 = 9002;
+    pub(in super::super) const PUSH: i64 = 9003;
+    pub(in super::super) const DELIVERY: i64 = 9004;
 }
 
 /// # Errors
@@ -191,6 +188,7 @@ pub fn run(cwd: &Path, options: &CleanOptions) -> Result<(), Error> {
     let config = &crate::commands::profile::inherited(options.config.as_deref());
     let Some(action) = &options.action else {
         let place = JobPlace::of(cwd, options.job.as_deref().unwrap_or_default())?;
+        let _lock = place.lock()?;
         let config = crate::commands::profile::selected(&place.dir, options.config.as_deref())?;
         let cleaned = clean(&place, &store, &config)?;
         return print_to_stdout(&(cleaned.undone + &cleaned.report));
@@ -248,6 +246,7 @@ impl<'a> Cleanup<'a> {
             .clone()
             .map(PathBuf::from)
             .unwrap_or_default();
+        super::artefacts::require(place, &top, &tree, "merged")?;
         let holds_it = git::git(&tree, &["merge-base", "--is-ancestor", &validated, "HEAD"]);
         if !tree.is_dir() || holds_it.is_err() {
             let message = format!(
@@ -311,6 +310,9 @@ impl<'a> Cleanup<'a> {
 /// and the errors of the store.
 pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cleaned, Error> {
     halt::refuse_if_open(store)?;
+    if let Some(cleaned) = prepare::resume(place, store)? {
+        return Ok(cleaned);
+    }
     let report_file = place.dir.join(REPORT_FILE);
     if removed(store, &place.job)?
         && let Ok(report) = fs::read_to_string(&report_file)
@@ -321,6 +323,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
             undone,
             report,
             replayed,
+            prepared: false,
         });
     }
     let cleanup = Cleanup::open(place, store, config)?;
@@ -328,16 +331,17 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
     let apply = checked_table(&place.project, store)?.apply;
     store.set_job(&place.job, JobField::Status, &"cleaning")?;
     let done = |name: &str| {
-        recorded.iter().any(|step| {
-            step.step == name && !["not_pushed", "not_applied"].contains(&step.status.as_str())
-        })
+        recorded
+            .iter()
+            .any(|step| step.step == name && step.status != "not_applied")
     };
     if !done("orchestrate") {
         let ran = orchestrate::orchestrate(&cleanup)?;
         cleanup.record("orchestrate", position::ORCHESTRATE, None, &ran)?;
     }
-    if !done("push") {
-        cleanup.record("push", position::PUSH, None, &ends::push(&cleanup)?)?;
+    prepare::account_for_commits(&cleanup)?;
+    if apply == Apply::Ask {
+        return prepare::prepare(&cleanup);
     }
     if !done("apply") {
         cleanup.record(
@@ -358,14 +362,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
         false => ends::Replayed::none(),
     };
     if replayed.is_removed() {
-        // The pushed branch keeps the job's own commits, so its line keeps their names.
-        let lines = report
-            .split_inclusive('\n')
-            .map(|line| match line.starts_with("Pushed: ") {
-                true => line.to_owned(),
-                false => replayed.named(line),
-            });
-        report = lines.collect();
+        report = replayed.named(&report);
     }
     let saved = format!("{undone}{report}");
     fs::write(&report_file, saved).map_err(|source| Error::Io {
@@ -376,12 +373,12 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
         undone,
         report,
         replayed,
+        prepared: false,
     })
 }
 
 /// What a command is told once the job's worktrees are gone.
-const FINISHED: &str = "it is finished: its result is on your branch, and its worktrees and \
-                        branches were removed";
+const FINISHED: &str = "the job's worktrees have already been removed";
 
 /// Whether the job's worktrees and branches were removed at its end.
 fn removed(store: &Store, job: &str) -> Result<bool, Error> {
@@ -401,11 +398,16 @@ pub(super) struct Cleaned {
     /// The job's commits as the person's branch holds them, when the job's own
     /// branch and worktrees were removed.
     pub(super) replayed: ends::Replayed,
+    pub(super) prepared: bool,
 }
 
 /// The apply step, or the note that the table keeps the result on the job's branch.
 fn apply_step(cleanup: &Cleanup<'_>, switch: Apply) -> Result<Done, Error> {
     match switch {
+        Apply::Ask => Err(job_error(
+            &cleanup.place.job,
+            "delivery needs an explicit choice",
+        )),
         Apply::Commit => apply::apply(cleanup),
         Apply::Branch => {
             let job = &cleanup.place.job;

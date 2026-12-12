@@ -62,6 +62,7 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     grep -v unused lib.sh > lib.tmp; mv lib.tmp lib.sh";
     act(&fake, &orchestrator, agent);
     with_remote(&fake);
+    edit_table(&fake, &[("apply: ask", "apply: commit")]);
 
     let report = fake.stdout_of(&["packets", "verify", "1"]);
 
@@ -92,7 +93,11 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     has(
         "concern architecture: not-applicable: prune, ergonomics, smells, tests; freehand; prune by one tier-small agent\n",
     );
-    has("Pushed: the job's branch to origin as super-code/1-");
+    assert_eq!(
+        git(&fake, &["ls-remote", "--heads", "origin"]),
+        "",
+        "no implicit push"
+    );
     has("Applied: 3 commit(s) on your branch ");
     // The job's tree and branch are removed at its end, so the report names neither,
     // and names each commit as the person's branch holds it.
@@ -197,10 +202,13 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
         ) && kept.contains("\nkept "),
         "{kept}"
     );
-    let files = git(&fake, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    let files = git(
+        &fake,
+        &["ls-tree", "-r", "--name-only", "super-code/1/result"],
+    );
     assert!(files.contains("lib/word.sh\n"), "{files}");
     assert_eq!(
-        git(&fake, &["log", "--format=%s", "HEAD"])
+        git(&fake, &["log", "--format=%s", "super-code/1/result"])
             .matches("Move the word.")
             .count(),
         1,
@@ -271,10 +279,13 @@ fn a_change_that_removes_tests_is_kept_only_while_every_line_they_ran_is_still_r
     // The suite of this project in place of the shipped rule's own, for the same layout.
     edit_table(
         &fake,
-        &[(
-            "when: tests/__init__.py, run: 'python3 -m coverage run -m unittest discover -s tests -t . && python3 -m coverage lcov -o \"$SUPER_CODE_COVERAGE\"' }",
-            "when: tests/__init__.py, run: 'sh cover.sh' }",
-        )],
+        &[
+            ("apply: ask", "apply: commit"),
+            (
+                "when: tests/__init__.py, run: 'python3 -m coverage run -m unittest discover -s tests -t . && python3 -m coverage lcov -o \"$SUPER_CODE_COVERAGE\"' }",
+                "when: tests/__init__.py, run: 'sh cover.sh' }",
+            ),
+        ],
     );
 
     let report = fake.stdout_of(&["packets", "verify", "1"]);
@@ -325,7 +336,7 @@ fn the_plan_takes_the_tables_concerns_and_the_policy_and_runs_inside_its_limits(
         &[
             ("  max_runs: 12", "  max_runs: 1"),
             // The job's branch stays, so a command that comes after its end is still judged.
-            ("apply: commit", "apply: none"),
+            ("apply: ask", "apply: none"),
             (
                 "  minutes: 60",
                 "    - title: docs\n      description: The README says how to greet.\n  minutes: 60",

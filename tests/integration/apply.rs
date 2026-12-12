@@ -18,6 +18,7 @@ fn verify(fake: &Fake) -> String {
 /// A merged job whose agents, but the clean-up orchestrator, do `script`.
 fn acting(script: &str) -> Fake {
     let fake = merged(VALIDATION, &[]);
+    edit_table(&fake, &[("apply: ask", "apply: commit")]);
     act(&fake, "", script);
     fake
 }
@@ -71,9 +72,8 @@ fn the_result_lands_on_the_persons_branch_and_the_message_names_first_what_is_no
     );
     let again = fake.stdout_of(&["clean", "1"]);
     assert!(
-        again.contains(
-            "  - Not pushed: the repository has no remote. The work is on your branch.\n"
-        ) && report.ends_with(&again[again.find("\nClean-up of job 1").expect("the report")..])
+        !again.contains("Not pushed")
+            && report.ends_with(&again[again.find("\nClean-up of job 1").expect("the report")..])
             && report.starts_with(&again[..again.find("\nClean-up of job 1").expect("the report")]),
         "the report is shown again as it was:\n{again}"
     );
@@ -97,6 +97,7 @@ fn the_result_lands_on_the_persons_branch_and_the_message_names_first_what_is_no
     // A repository with no commit yet: the branch starts with the files the
     // person had, and the result goes on top.
     let fake = ready(VALIDATION);
+    edit_table(&fake, &[("apply: ask", "apply: commit")]);
     git(&fake, &["init", "-q"]);
     fs::write(fake.project_file("draft.txt"), "draft\n").expect("draft");
     let packets = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
@@ -198,6 +199,7 @@ fn what_the_person_did_since_the_start_stays_theirs_and_the_result_goes_on_top()
 
     // Uncommitted edits to a file the job changed are put back on top when they fit.
     let (fake, packets) = started(VALIDATION, &[]);
+    edit_table(&fake, &[("apply: ask", "apply: commit")]);
     fs::write(packets[0].1.join("kept.txt"), "kept\nfrom the job\n").expect("the job's edit");
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");

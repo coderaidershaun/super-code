@@ -90,7 +90,7 @@ pub fn stage_new(
         }
     }
     for chunk in files.kept.chunks(100) {
-        let mut add = vec!["add", "--"];
+        let mut add = vec!["--literal-pathspecs", "add", "--"];
         add.extend(chunk.iter().map(String::as_str));
         git(dir, &add)?;
     }

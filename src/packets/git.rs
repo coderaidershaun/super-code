@@ -76,7 +76,7 @@ fn output(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<Output, Git
         })
 }
 
-/// Runs git and returns its stdout, trimmed, or the error with its stderr.
+/// Returns git's stdout, trimmed except for NUL-separated paths, or the error with its stderr.
 ///
 /// # Errors
 /// [`GitError`] when git cannot start or exits with a failure.
@@ -87,7 +87,12 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, GitError> {
 fn checked(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String, GitError> {
     let done = output(dir, args, index)?;
     if done.status.success() {
-        return Ok(String::from_utf8_lossy(&done.stdout).trim().to_owned());
+        let output = String::from_utf8_lossy(&done.stdout);
+        return Ok(if output.ends_with('\0') {
+            output.into_owned()
+        } else {
+            output.trim().to_owned()
+        });
     }
     Err(GitError {
         args: args.join(" "),
@@ -120,6 +125,37 @@ pub fn git_raw(dir: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
 #[must_use]
 pub fn is_repository(dir: &Path) -> bool {
     git(dir, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|answer| answer == "true")
+}
+
+/// Initialize only a new project. A bare, inaccessible or damaged repository
+/// must not turn into another repository nested inside it.
+///
+/// # Errors
+/// [`GitError`] when inspection or initialization fails.
+pub fn ensure_repository(dir: &Path) -> Result<(), GitError> {
+    let args = ["rev-parse", "--is-inside-work-tree"];
+    let inspect = command(dir, &args, None).env("LC_ALL", "C").output();
+    let problem = |reason| GitError {
+        args: args.join(" "),
+        dir: dir.to_owned(),
+        reason,
+    };
+    let inspected = inspect.map_err(|error| problem(error.to_string()))?;
+    if inspected.status.success() {
+        return match inspected.stdout.starts_with(b"true") {
+            true => Ok(()),
+            false => Err(problem("the project is outside a working tree".to_owned())),
+        };
+    }
+    let reason = String::from_utf8_lossy(&inspected.stderr);
+    if !reason.starts_with("fatal: not a git repository")
+        || dir
+            .ancestors()
+            .any(|path| path.join(".git").symlink_metadata().is_ok())
+    {
+        return Err(problem(reason.trim().replace('\n', " ")));
+    }
+    git(dir, &["init", "--quiet", "--initial-branch=main"]).map(|_| ())
 }
 
 /// The git tree of everything in `dir` that git tracks or does not ignore,
@@ -391,26 +427,38 @@ pub fn push_remote(dir: &Path) -> Option<String> {
     }
 }
 
-/// Pushes `local` to the branch `remote_branch` of `remote`, never by force,
-/// and with the repository's hooks. Git may not ask for a password or a
-/// passphrase, so a push that needs one fails instead of waiting.
+/// Push a named local branch explicitly, without forcing remote history.
 ///
 /// # Errors
-/// What git said when it refused or failed.
+/// A refusal or connection failure from git.
 pub fn push(dir: &Path, remote: &str, local: &str, remote_branch: &str) -> Result<(), String> {
     let spec = format!("refs/heads/{local}:refs/heads/{remote_branch}");
-    let mut command = command(dir, &["push", "-q", remote, &spec], None);
+    network(
+        dir,
+        &["push", "-q", "--no-follow-tags", "--", remote, &spec],
+    )
+    .map(|_| ())
+}
+
+/// Runs a remote operation without interactive credential prompts. The
+/// error excludes remote URLs, which can contain credentials.
+///
+/// # Errors
+/// A launch or exit failure from git.
+pub(crate) fn network(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut command = command(dir, args, None);
     command.env("GIT_TERMINAL_PROMPT", "0");
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
     let done = command.output().map_err(|error| error.to_string())?;
     if done.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&done.stdout).trim().to_owned());
     }
-    let said =
-        String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr);
-    Err(super::runner::tail(said.trim(), 1000).replace('\n', " | "))
+    Err(format!(
+        "git {} failed ({}). Check access, remote branches and repository hooks",
+        args[0], done.status
+    ))
 }
 
 /// True when `branch` is already part of `HEAD` in `dir`.

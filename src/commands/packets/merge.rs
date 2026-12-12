@@ -83,6 +83,7 @@ fn marked_files(tree: &Path) -> Vec<String> {
 /// [`Error::Job`] while a packet works or a conflict is open, the halt
 /// `worktree-failed`, and the errors of the store and of stdout.
 pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(), Error> {
+    let _lock = place.lock()?;
     let packets = packets_of(place, store)?;
     refuse_while_working(place, store, &packets)?;
     if store.validated_commit(&place.job)?.is_some() {
@@ -101,11 +102,8 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
     let (job, top) = started(place, store)?;
     let failed = |error: GitError| worktree_failed(store, &error);
     let merged = git::trees_root(&top).join(&place.job).join("merged");
-    let branch = format!("super-code/{}/merged", place.job);
     let base = job.base.clone().unwrap_or_default();
-    if !merged.exists() {
-        git::add_worktree(&top, &merged, &branch, &base).map_err(failed)?;
-    }
+    super::artefacts::open(place, store, &top, &merged, "merged", &base)?;
     let merging = git::git(&merged, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok();
     match (merging, resume) {
         (true, false) => {
@@ -142,13 +140,16 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
         let (Some(tree), Some(packet_branch)) = (&packet.tree, &packet.branch) else {
             continue;
         };
+        let root = git::top(Path::new(tree)).map_err(failed)?;
+        super::artefacts::require(place, &top, &root, &packet.id)?;
         let message = format!("super-code: the work of {} {}", packet.id, packet.label);
-        let files = git::commit_all(Path::new(tree), &message, &never).map_err(failed)?;
+        let files = git::commit_all(&root, &message, &never).map_err(failed)?;
         for file in &files.left_out {
             left_out.push_str(&format!("left_out packet={} file={file}\n", packet.id));
         }
         taken.push(packet.id.clone());
         if git::is_merged(&merged, packet_branch) {
+            super::artefacts::included(place, store, &top, &root, &packet.id)?;
             continue;
         }
         let message = format!("super-code: merge {} {}", packet.id, packet.label);
@@ -167,6 +168,7 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
                 ),
             ));
         }
+        super::artefacts::included(place, store, &top, &root, &packet.id)?;
     }
     let merged_text = merged.display().to_string();
     store.set_job(&place.job, JobField::MergedTree, &merged_text)?;
@@ -213,64 +215,19 @@ fn only_copy(place: &JobPlace, store: &Store, top: &Path) -> Option<String> {
 /// [`Error::Job`] while a packet works, or when the result would be lost
 /// without `force`, and the errors of git, the store and stdout.
 pub(super) fn remove(place: &JobPlace, store: &Store, force: bool) -> Result<(), Error> {
+    let _lock = place.lock()?;
     let packets = packets_of(place, store)?;
     refuse_while_working(place, store, &packets)?;
     let (_, top) = started(place, store)?;
     if let Some(lost) = only_copy(place, store, &top).filter(|_| !force) {
         return Err(job_error(&place.job, &lost));
     }
-    let (removed, deleted) = remove_artefacts(store, &top, &place.job)?;
+    let result = super::clean::remove_result(place, store, force)?;
+    let (removed, mut deleted) = super::artefacts::remove(place, store, &top, force)?;
+    deleted += usize::from(result);
     store.set_job(&place.job, JobField::Status, &"removed")?;
     print_to_stdout(&format!(
         "removed job={} worktrees={removed} branches={deleted}\n",
         place.job
     ))
-}
-
-/// Removes the worktrees, local branches and base ref of `job`, and returns
-/// how many worktrees and branches went. The caller has made sure that the
-/// job's result is not lost with them.
-///
-/// # Errors
-/// The halt `worktree-failed`.
-pub(super) fn remove_artefacts(
-    store: &Store,
-    top: &Path,
-    job: &str,
-) -> Result<(usize, usize), Error> {
-    let failed = |error: GitError| worktree_failed(store, &error);
-    let folder = git::trees_root(top).join(job);
-    // Only what git knows as a worktree is removed: any other file in the
-    // folder is not super-code's, and is no fault of the workflow.
-    git::git(top, &["worktree", "prune"]).map_err(failed)?;
-    let listed = git::git(top, &["worktree", "list", "--porcelain"]).map_err(failed)?;
-    let mut removed = 0;
-    for path in listed
-        .lines()
-        .filter_map(|line| line.strip_prefix("worktree "))
-        .filter(|path| Path::new(path).starts_with(&folder))
-    {
-        git::git(top, &["worktree", "remove", "--force", path]).map_err(failed)?;
-        removed += 1;
-    }
-    let prefix = format!("refs/heads/super-code/{job}/");
-    let branches =
-        git::git(top, &["for-each-ref", "--format=%(refname:short)", &prefix]).map_err(failed)?;
-    let mut deleted = 0;
-    for branch in branches.lines().filter(|line| !line.is_empty()) {
-        git::git(top, &["branch", "-q", "-D", branch]).map_err(failed)?;
-        deleted += 1;
-    }
-    let base_ref = format!("refs/super-code/{job}/base");
-    git::git(top, &["update-ref", "-d", &base_ref]).map_err(failed)?;
-    git::git(top, &["worktree", "prune"]).map_err(failed)?;
-    // An empty folder left behind harms nothing; a full one is the person's.
-    let _ = fs::remove_dir(&folder);
-    // The folder beside the repository goes with its last job, unless the person chose it.
-    if std::env::var_os("SUPER_CODE_TREES").is_none_or(|root| root.is_empty())
-        && let Some(root) = folder.parent()
-    {
-        let _ = fs::remove_dir(root);
-    }
-    Ok((removed, deleted))
 }

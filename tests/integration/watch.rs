@@ -46,7 +46,7 @@ fn the_live_view_loads_a_job_with_its_packets_checks_clean_up_agents_and_halt() 
             job.outcomes.join(", ").as_str(),
         ),
         (
-            Some("finished"),
+            Some("awaiting_delivery"),
             Some("Say hello."),
             Some("no approval asked (confirm: none)"),
             Some("prune only; freehand"),

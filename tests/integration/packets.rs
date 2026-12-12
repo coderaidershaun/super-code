@@ -289,12 +289,10 @@ fn a_build_starts_only_on_the_files_and_models_shown_and_a_person_confirms_only_
         stderr_of(&confirmed)
     );
 
-    // A folder without git is refused at the start.
-    let no_git = fake.refused(&["packets", "start", "1"], 1);
-    assert!(
-        no_git.contains("is not a git repository; a job needs git"),
-        "start without git: {no_git}"
-    );
+    // Starting from packets alone initializes a fresh project, too.
+    fake.stdout_of(&["packets", "start", "1"]);
+    fake.wait_for_runs_to_end();
+    assert!(fake.project_file(".git").is_dir());
 
     // With no approval asked, start refuses what changed since `ready`.
     let fake = written(VALIDATION);

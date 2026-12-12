@@ -11,6 +11,7 @@ mod clean;
 mod codebase;
 mod database;
 mod delegation;
+mod delivery;
 mod entry;
 mod languages;
 mod messages;

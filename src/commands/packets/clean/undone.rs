@@ -1,6 +1,5 @@
 //! Provides the section of a job's final message that lists everything not done, to
-//! support a pipeline that asks the person nothing so that each concern not done, each
-//! check not met and each step that did not happen is still seen, first, at the end.
+//! support an informed delivery choice so that any gaps in the work are visible first.
 
 use std::path::Path;
 
@@ -164,10 +163,7 @@ pub(super) fn section(cleanup: &Cleanup<'_>, in_the_result: Vec<String>) -> Resu
     items.extend(concerns(cleanup, &steps));
     items.extend(in_the_result);
     if items.is_empty() {
-        return Ok(
-            "Not done: nothing. Every check is met, every concern is done, and every step finished.\n\n"
-                .to_owned(),
-        );
+        return Ok("All checks passed and every cleanup concern was addressed.\n\n".to_owned());
     }
     let mut text = format!(
         "NOT DONE: {} thing(s) were left undone. Read these first.\n",

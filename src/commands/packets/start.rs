@@ -79,7 +79,7 @@ Loop:
 Do this loop UNTIL `super-code check done` accepts the job, OR a must is blocked.
 
 Stops:
-- IF you know that a must cannot pass, THEN run `super-code check block <ID> --reason \"<why>\"`, and stop. This stops the whole request.
+- IF you know that a must cannot pass, THEN run `super-code check block <ID> --reason \"<why>\"`, and stop. The loop.on_block setting determines whether other packets stop too.
 - IF super-code says that a must is blocked, THEN stop.
 - IF super-code prints a line that starts with `super-code HALT:`, THEN stop at once, and end with that line.
 
@@ -160,16 +160,8 @@ fn refuse_unless_startable(
             ),
         ));
     }
-    if !git::is_repository(&place.project) {
-        let message = format!("{} is not a git repository", place.project.display());
-        return Err(job_error(
-            &place.job,
-            &format!(
-                "{message}; a job needs git for its worktrees and its commit, so run `git init` first"
-            ),
-        ));
-    }
-    Ok(())
+    git::ensure_repository(&place.project)
+        .map_err(|error| job_error(&place.job, &error.to_string()))
 }
 
 /// How many orchestrators `packet` has been given.
@@ -219,6 +211,7 @@ fn unfinished(
 /// The refusals and halts of [`refuse_unless_startable`], and the errors of
 /// starting the runs.
 pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
+    let _lock = place.lock()?;
     let packets = packets_of(place, store)?;
     let again = unfinished(place, store, &packets)?;
     if again.is_empty() {
@@ -262,7 +255,7 @@ pub(super) fn start(place: &JobPlace, store: &Store, config: &str) -> Result<(),
             let path = place.dir.join(START_BRANCH_FILE);
             fs::write(&path, format!("{branch}\n")).map_err(|source| Error::Io { path, source })?;
             let base_ref = format!("refs/super-code/{}/base", place.job);
-            git::git(&top, &["update-ref", &base_ref, &base]).map_err(worktree_failed)?;
+            git::git(&top, &["update-ref", &base_ref, &base, ""]).map_err(worktree_failed)?;
             store.set_job(&place.job, JobField::Base, &base)?;
             base
         }
@@ -299,8 +292,6 @@ fn start_each(
     top: &Path,
     base: &str,
 ) -> Result<String, Error> {
-    let worktree_failed =
-        |error: git::GitError| halt::raise(store, "worktree-failed", &error.to_string());
     let inside = place
         .project
         .strip_prefix(top)
@@ -317,9 +308,7 @@ fn start_each(
         }
         let worktree = git::trees_root(top).join(&place.job).join(&packet.id);
         let branch = format!("super-code/{}/{}", place.job, packet.id);
-        if !worktree.exists() {
-            git::add_worktree(top, &worktree, &branch, base).map_err(worktree_failed)?;
-        }
+        super::artefacts::open(place, store, top, &worktree, &packet.id, base)?;
         store.set_packet(&packet.job, &packet.id, PacketField::Branch, &branch)?;
         let tree = match inside.as_os_str().is_empty() {
             true => worktree,
