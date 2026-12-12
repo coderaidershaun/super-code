@@ -7,8 +7,10 @@ mod facts;
 mod nav;
 mod once;
 mod rows;
+mod summary;
 mod theme;
 mod view;
+mod workflow;
 
 pub use nav::Node;
 
@@ -31,17 +33,17 @@ use crate::store::{Place, Store};
 /// Watch every job and agent: a live tree on a terminal, one line per run in progress elsewhere.
 #[derive(clap::Args)]
 #[command(after_help = "\
-On a terminal: every job and every run of the store, newest first, each run under the run
-whose agent started it, else under its job. A row shows the run's kind (orchestrator,
-worker, helper, decision, clean-up, agent), its label else its purpose, state, model,
-time, tokens, spend and cache hit, and a run given skills has a line under its row that
-names each, ✓ before each it opened; the panel above the rows gives the facts of
-the job or run in view, the skills it was given and the skill files it opened. Tokens
-with ≈ are a tally of each model call while the run goes (Claude, agy); the vendor's
-total replaces it at the end. Codex and Cursor report tokens only at the end, Copilot
-not at all. The data is read again every 2 seconds. Up and Down (or k and j) move,
-Enter (or Right, l) goes into a row, Esc (or Left, h, Backspace) goes up, Home or g
-goes home, ? shows the keys, q quits.
+On a terminal, select a job to preview its workflow. Open it to see the agent tree.
+Each row shows an assigned skill count. Open an agent to see its skills by name.
+A ✓ beside a skill means a tool call referenced one of its files.
+
+Use ↑ ↓ (or k j) to select a row, Enter to open it, Esc to go back and g to go home.
+Use [ and ] to scroll the summary by line or Page Up and Page Down to move by page.
+With no child agents, ↑ ↓ also scroll the summary. Press ? for all keys or q to quit.
+
+The screen refreshes every 2 seconds. A ● marks a row with work in progress,
+including child agents. A ≈ marks a live token estimate until the vendor's final
+total arrives. Some vendors provide counts only at the end or omit them entirely.
 
 Elsewhere, or with --once: one line for each run in progress: purpose, label, run, status,
 vendor, model, effort, then job and packet when it has them, the orchestrator of a packet
@@ -155,7 +157,7 @@ fn event_loop(
     loop {
         let age = refreshed.elapsed().as_secs();
         terminal
-            .draw(|frame| draw::draw(frame, &data, &nav, age))
+            .draw(|frame| nav.scroll = draw::draw(frame, &data, &nav, age))
             .map_err(terminal_error)?;
         if event::poll(Duration::from_millis(250)).map_err(terminal_error)?
             && let Event::Key(key) = event::read().map_err(terminal_error)?

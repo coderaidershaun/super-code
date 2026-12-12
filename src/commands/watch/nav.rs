@@ -212,6 +212,10 @@ pub enum Key {
     In,
     Out,
     Home,
+    ScrollUp,
+    ScrollDown,
+    PageUp,
+    PageDown,
     Help,
     Quit,
     Other,
@@ -233,6 +237,10 @@ impl Key {
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => Key::In,
             KeyCode::Esc | KeyCode::Left | KeyCode::Backspace | KeyCode::Char('h') => Key::Out,
             KeyCode::Home | KeyCode::Char('g') => Key::Home,
+            KeyCode::Char('[') => Key::ScrollUp,
+            KeyCode::Char(']') => Key::ScrollDown,
+            KeyCode::PageUp => Key::PageUp,
+            KeyCode::PageDown => Key::PageDown,
             KeyCode::Char('?') => Key::Help,
             KeyCode::Char('q') => Key::Quit,
             _ => Key::Other,
@@ -246,6 +254,37 @@ pub enum Action {
     Quit,
 }
 
+/// The visible rows of the summary. Bound the offset after every draw because
+/// both a terminal resize and a live update can change how many lines fit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Scroll {
+    pub offset: usize,
+    pub room: usize,
+    pub total: usize,
+}
+
+impl Scroll {
+    pub fn resized(self, total: usize, room: usize) -> Self {
+        Self {
+            offset: self.offset.min(total.saturating_sub(room)),
+            room,
+            total,
+        }
+    }
+
+    fn move_by(&mut self, key: Key) {
+        let page = self.room.saturating_sub(1).max(1);
+        self.offset = match key {
+            Key::Up | Key::ScrollUp => self.offset.saturating_sub(1),
+            Key::Down | Key::ScrollDown => self.offset.saturating_add(1),
+            Key::PageUp => self.offset.saturating_sub(page),
+            Key::PageDown => self.offset.saturating_add(page),
+            _ => self.offset,
+        }
+        .min(self.total.saturating_sub(self.room));
+    }
+}
+
 /// The node in view and the selected row, each as its path from home, so both
 /// survive a refresh that drops them: they fall back to their nearest parent.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -255,6 +294,7 @@ pub struct Nav {
     /// The path to the selected row; equal to `at` when the screen has no row.
     pub selected: Vec<Node>,
     pub is_help_shown: bool,
+    pub scroll: Scroll,
 }
 
 impl Nav {
@@ -267,6 +307,23 @@ impl Nav {
         (self.selected.len() > self.at.len())
             .then(|| self.selected.last())
             .flatten()
+    }
+
+    /// Home previews the selected job, never a run's skill list.
+    pub fn summary_node(&self) -> Option<&Node> {
+        self.current().or_else(|| {
+            self.selected_node()
+                .filter(|node| matches!(node, Node::Job(_)))
+        })
+    }
+
+    fn keep_position(mut self, old: &Nav) -> Self {
+        if self.summary_node() == old.summary_node() {
+            self.scroll = old.scroll;
+        } else {
+            self.scroll = Scroll::default();
+        }
+        self
     }
 
     /// The same place in new data: a node that is gone gives way to its nearest parent.
@@ -289,7 +346,9 @@ impl Nav {
             at,
             selected,
             is_help_shown: self.is_help_shown,
+            ..Nav::default()
         }
+        .keep_position(self)
     }
 }
 
@@ -302,7 +361,7 @@ fn first_row(data: &WatchData, at: &[Node]) -> Vec<Node> {
 
 /// The place after one key. The selection stops at the first and last row.
 pub fn on_key(nav: &Nav, key: Key, data: &WatchData) -> (Nav, Action) {
-    let nav = nav.refreshed(data);
+    let mut nav = nav.refreshed(data);
     if key == Key::Quit {
         return (nav, Action::Quit);
     }
@@ -314,6 +373,14 @@ pub fn on_key(nav: &Nav, key: Key, data: &WatchData) -> (Nav, Action) {
         return (closed, Action::Continue);
     }
     let rows = data.rows(nav.current());
+    if matches!(
+        key,
+        Key::ScrollUp | Key::ScrollDown | Key::PageUp | Key::PageDown
+    ) || rows.is_empty() && matches!(key, Key::Up | Key::Down)
+    {
+        nav.scroll.move_by(key);
+        return (nav, Action::Continue);
+    }
     let index = nav
         .selected_node()
         .and_then(|node| rows.iter().position(|row| &row.node == node));
@@ -324,6 +391,7 @@ pub fn on_key(nav: &Nav, key: Key, data: &WatchData) -> (Nav, Action) {
                 .map_or_else(|| nav.at.clone(), |row| data.trail(&row.node)),
             ..nav.clone()
         }
+        .keep_position(&nav)
     };
     let next = match key {
         Key::Up => select(index.unwrap_or(0).saturating_sub(1)),
@@ -334,7 +402,7 @@ pub fn on_key(nav: &Nav, key: Key, data: &WatchData) -> (Nav, Action) {
                 Nav {
                     selected: first_row(data, &at),
                     at,
-                    is_help_shown: false,
+                    ..Nav::default()
                 }
             }
             None => nav,
@@ -345,7 +413,7 @@ pub fn on_key(nav: &Nav, key: Key, data: &WatchData) -> (Nav, Action) {
                 Nav {
                     selected: nav.at.clone(),
                     at,
-                    is_help_shown: false,
+                    ..Nav::default()
                 }
             } else {
                 nav
@@ -355,7 +423,7 @@ pub fn on_key(nav: &Nav, key: Key, data: &WatchData) -> (Nav, Action) {
             Some(top) => Nav {
                 at: Vec::new(),
                 selected: vec![top.clone()],
-                is_help_shown: false,
+                ..Nav::default()
             },
             None => nav,
         },
@@ -363,7 +431,7 @@ pub fn on_key(nav: &Nav, key: Key, data: &WatchData) -> (Nav, Action) {
             is_help_shown: true,
             ..nav
         },
-        Key::Quit | Key::Other => nav,
+        _ => nav,
     };
     (next, Action::Continue)
 }

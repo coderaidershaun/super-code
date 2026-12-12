@@ -208,15 +208,10 @@ fn the_tree_hangs_names_and_counts_each_run_and_the_keys_move_through_it() {
     assert!(row.is_live, "a run below the job is at work");
     assert_eq!(worker.tokens, "1.2k", "the worker's own count");
     assert_eq!(worker.detail, "run 4  freehand", "the worker's detail");
-    let opened = |name: &str, opened| (name.to_owned(), opened);
     assert_eq!(
-        worker.skills,
-        [
-            opened("code-essentials-kit", false),
-            opened("test-tdd", true),
-            opened("code-simplicity", false)
-        ],
-        "the worker's skills, the opened one marked"
+        (worker.skill_count, clean.skill_count),
+        (3, 1),
+        "counts are the assignments, independent of observed reads"
     );
     assert_eq!(
         worker.model, "haiku-5-5",
@@ -250,6 +245,34 @@ fn the_tree_hangs_names_and_counts_each_run_and_the_keys_move_through_it() {
         Some(&Node::Run(4)),
         "its worker is selected"
     );
+    // A scroll belongs to the current node. Moving the selection below
+    // it or refreshing its data does not lose the reader's place.
+    let mut nav = nav;
+    nav.scroll = nav.scroll.resized(34, 10);
+    let press = |nav: &Nav, code| {
+        let key = Key::of(&KeyEvent::new(code, KeyModifiers::NONE));
+        on_key(nav, key, &data).0
+    };
+    let nav = press(&nav, KeyCode::Char(']'));
+    assert_eq!(nav.scroll.offset, 1);
+    let nav = press(&nav, KeyCode::PageDown);
+    assert_eq!(nav.scroll.offset, 10, "one line overlaps each page");
+    assert_eq!(nav.selected_node(), Some(&Node::Run(4)));
+    let nav = press(&nav, KeyCode::Down);
+    assert_eq!(nav.selected_node(), Some(&Node::Run(5)));
+    assert_eq!(nav.refreshed(&data).scroll.offset, 10);
+    assert_eq!(press(&nav, KeyCode::Char('[')).scroll.offset, 9);
+    assert_eq!(press(&nav, KeyCode::PageUp).scroll.offset, 1);
+    assert_eq!(press(&nav, KeyCode::Esc).scroll.offset, 0);
+    assert_eq!(nav.scroll.resized(11, 10).offset, 1, "resize clamps");
+    let mut leaf = press(&nav, KeyCode::Enter);
+    assert_eq!(leaf.scroll.offset, 0, "opening a new run starts at the top");
+    leaf.scroll = leaf.scroll.resized(11, 10);
+    for _ in 0..3 {
+        leaf = press(&leaf, KeyCode::Down);
+    }
+    assert_eq!(leaf.scroll.offset, 1, "arrows stop at the end on a leaf");
+    assert_eq!(press(&leaf, KeyCode::Up).scroll.offset, 0);
     let without_orchestrator = WatchData::new(
         vec![
             run(7, "freehand", None, None),
@@ -265,6 +288,7 @@ fn the_tree_hangs_names_and_counts_each_run_and_the_keys_move_through_it() {
         Some(&Node::Job("1".into())),
         "the orchestrator gone, the view falls back to its job"
     );
+    assert_eq!(fallen.scroll.offset, 0);
     let (home, action) = on_key(&nav, Key::Home, &data);
     assert_eq!((home.current(), action), (None, Action::Continue), "home");
     assert_eq!(on_key(&home, Key::Quit, &data).1, Action::Quit, "quit");

@@ -5,13 +5,15 @@ use super::super::chosen;
 use super::data::{PacketData, WatchData};
 use super::nav::{Kind, Node};
 use super::view::{
-    Spent, counted, dash, duration_text, hit_text, model_of, short_count, short_model, spend_text,
-    started_text, step_sentence,
+    OPENED, Spent, counted, dash, duration_text, hit_text, model_of, short_count, short_model,
+    skills_of, spend_text, started_text, step_sentence, total_text,
 };
 use crate::store::RunRecord;
 
 /// The label of the line that heads the facts of the choices made.
 pub const DECISIONS: &str = "Decisions";
+pub const USAGE: &str = "Usage";
+pub const DETAILS: &str = "Run details";
 
 /// `a, b`, or `none` for an empty list.
 fn list_text(items: &[String]) -> String {
@@ -26,23 +28,19 @@ fn or_dash(value: Option<&String>) -> String {
     value.cloned().unwrap_or_else(dash)
 }
 
-/// `in 1.2k  cache-w 160.0k  cache-r 2.1M  out 30.5k  hit 92%`, `≈` in front
-/// while a part is a tally; with no count, why there is none.
+/// Total tokens include cache traffic. The next line accounts for it.
 fn tokens_text(spent: &Spent) -> String {
     let Some(counts) = spent.tokens else {
         return match spent.uncounted {
             0 => dash(),
-            _ => "none yet: the vendor reports tokens only when the run ends".to_owned(),
+            _ => "waiting for the vendor".to_owned(),
         };
     };
     let mut text = format!(
-        "{}in {}  cache-w {}  cache-r {}  out {}  hit {}",
-        if spent.has_tally { "≈ " } else { "" },
+        "{} total  ·  {} in  ·  {} out",
+        total_text(spent),
         short_count(counts.input),
-        short_count(counts.cache_write),
-        short_count(counts.cache_read),
         short_count(counts.output),
-        hit_text(Some(counts)),
     );
     if spent.uncounted > 0 {
         text.push_str(&format!(
@@ -53,19 +51,45 @@ fn tokens_text(spent: &Spent) -> String {
     text
 }
 
+fn usage(spent: &Spent, run: Option<&RunRecord>) -> Vec<(&'static str, String)> {
+    let tokens = match run {
+        Some(run) if spent.tokens.is_none() => counted_from(run),
+        _ => tokens_text(spent),
+    };
+    let mut facts = vec![("tokens", tokens)];
+    if let Some(tokens) = spent.tokens
+        && (tokens.cache_read > 0 || tokens.cache_write > 0)
+    {
+        facts.push((
+            "cache",
+            format!(
+                "{} read  ·  {} written  ·  {} hit",
+                short_count(tokens.cache_read),
+                short_count(tokens.cache_write),
+                hit_text(Some(tokens)),
+            ),
+        ));
+    }
+    if let Some(run) = run.filter(|_| spent.has_tally && spent.tokens.is_some()) {
+        facts.push(("estimate", counted_from(run)));
+    }
+    if spent.cost_usd.is_some() {
+        facts.push(("spend", spend_text(spent)));
+    }
+    facts
+}
+
 /// Where a run's counts come from, said so a person can trust them.
 fn counted_from(run: &RunRecord) -> String {
     match (run.tokens_from.as_deref(), run.status.as_str()) {
         (Some("turns"), "running") if run.vendor == "claude" => {
-            "a tally of each model call so far; Claude tells a call's output only at the \
-             end, so out stays low until then"
-                .to_owned()
+            "Live estimate. Claude reports full output at the end.".to_owned()
         }
-        (Some("turns"), "running") => "a tally of each model call so far".to_owned(),
-        (Some("turns"), _) => "a tally of each model call; the vendor gave no total".to_owned(),
-        (Some("end"), _) => "the vendor's own total at the end".to_owned(),
-        (_, "running") => format!("{} reports tokens only when the run ends", run.vendor),
-        _ => format!("{} reported no tokens", run.vendor),
+        (Some("turns"), "running") => "Live estimate from each model call.".to_owned(),
+        (Some("turns"), _) => "Estimate from model calls. No final total.".to_owned(),
+        (Some("end"), _) => "Final vendor total.".to_owned(),
+        (_, "running") => "Waiting for the vendor.".to_owned(),
+        _ => format!("{} reported no tokens.", run.vendor),
     }
 }
 
@@ -110,34 +134,35 @@ impl WatchData {
         let mut facts = vec![
             (
                 "status",
-                job.status.clone().unwrap_or_else(|| {
-                    "a job folder only: no packet has been made for it yet".to_owned()
-                }),
+                job.status.clone().unwrap_or_else(|| "preparing".to_owned()),
             ),
             ("request", or_dash(job.request.as_ref())),
         ];
         if let Some(reason) = &job.stop_reason {
             facts.push(("stopped", reason.clone()));
         }
-        facts.extend([
-            (
-                "agents",
-                format!(
-                    "{}, {} at work",
-                    counted(below.len(), "run", "runs"),
-                    running
-                ),
+        facts.push((
+            "agents",
+            format!(
+                "{}, {} at work",
+                counted(below.len(), "run", "runs"),
+                running
             ),
-            ("tokens", tokens_text(&spent)),
-            ("spend", spend_text(&spent)),
-            ("said", or_dash(job.said.as_ref())),
-            ("base", or_dash(job.base.as_ref())),
-        ]);
+        ));
+        facts.extend(usage(&spent, None));
+        if let Some(said) = &job.said {
+            facts.push(("approval", said.clone()));
+        }
+        if let Some(base) = &job.base {
+            facts.push(("base", base.clone()));
+        }
         for packet in &job.packets {
             facts.push(("packet", packet_text(packet)));
         }
-        facts.push((DECISIONS, String::new()));
-        facts.push(("policy", chosen::short(job.policy_hash.as_deref())));
+        if job.policy_hash.is_some() || !job.packets.is_empty() {
+            facts.push((DECISIONS, String::new()));
+            facts.push(("policy", chosen::short(job.policy_hash.as_deref())));
+        }
         for packet in &job.packets {
             let pattern = packet
                 .decided
@@ -208,37 +233,34 @@ impl WatchData {
         facts
     }
 
-    /// The tokens line is the run's own; the line after it adds every run below.
+    /// Show assigned skills first, then only the sections this run has recorded.
     fn run_facts(&self, node: &Node, run: &RunRecord) -> Vec<(&'static str, String)> {
         let own = WatchData::own_spent(run);
+        let assigned = skills_of(run)
+            .into_iter()
+            .map(|(name, opened)| {
+                if opened {
+                    format!("{OPENED}{name}")
+                } else {
+                    name
+                }
+            })
+            .collect::<Vec<_>>();
         let mut facts = vec![
             (
-                "run",
-                format!(
-                    "{}  {}  {}",
-                    run.run,
-                    run.purpose,
-                    or_dash(run.label.as_ref())
-                ),
+                "status",
+                format!("{}  ·  {}", run.status, duration_text(run.elapsed_ms)),
             ),
             (
-                "ran",
+                "model",
                 format!(
-                    "{} {} {}",
+                    "{}  ·  {}  ·  {} effort",
                     run.vendor,
                     short_model(model_of(run)),
                     run.effort
                 ),
             ),
-            (
-                "state",
-                format!(
-                    "{}  {}  started {}",
-                    run.status,
-                    duration_text(run.elapsed_ms),
-                    started_text(&run.started_at)
-                ),
-            ),
+            ("assigned", list_text(&assigned)),
         ];
         if let Some(sentence) = step_sentence(run) {
             facts.push(("for", sentence));
@@ -257,9 +279,10 @@ impl WatchData {
         } else if run.step.is_none() && run.purpose == "system-1" {
             facts.push((
                 "for",
-                "A question asked without saying what it is for: no step was recorded with it."
-                    .to_owned(),
+                "An agent asked a question without recording the step.".to_owned(),
             ));
+        } else if let Some(why) = &run.why {
+            facts.push(("task", why.clone()));
         }
         let job = run.job.as_deref().and_then(|job| self.job(job));
         if let (Kind::CleanUp, Some(job)) = (self.kind(&Node::Run(run.run)), job) {
@@ -274,30 +297,40 @@ impl WatchData {
             };
             facts.push(("concerns", outcomes));
         }
-        facts.extend([
-            ("tokens", tokens_text(&own)),
-            ("counted", counted_from(run)),
-            ("spend", spend_text(&own)),
-        ]);
-        if !self.below(node).is_empty() {
+        if run.step.is_none()
+            && let Some(message) = run
+                .final_message
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+        {
+            facts.push(("reply preview", message.to_owned()));
+        }
+        facts.push((USAGE, String::new()));
+        facts.extend(usage(&own, Some(run)));
+        if !self.children(Some(node)).is_empty() {
             let all = self.spent(node);
-            facts.push((
-                "with below",
-                format!("{}  spend {}", tokens_text(&all), spend_text(&all)),
-            ));
+            let mut combined = tokens_text(&all);
+            if all.cost_usd.is_some() {
+                combined.push_str(&format!("  ·  {} spent", spend_text(&all)));
+            }
+            facts.push(("incl. children", combined));
         }
         facts.extend([
-            ("seen opening", list_text(&run.skills_read)),
+            (DETAILS, String::new()),
+            ("run", format!("{}  ·  {}", run.run, run.purpose)),
+            ("started", started_text(&run.started_at)),
             (
                 "started by",
                 match (run.parent, &run.job) {
                     (Some(parent), _) => format!("run {parent}"),
-                    (None, Some(job)) => format!("a session or super-code, for job {job}"),
+                    (None, Some(job)) => format!("job {job}"),
                     (None, None) => "a session".to_owned(),
                 },
             ),
-            ("packet", or_dash(run.packet.as_ref())),
         ]);
+        if let Some(packet) = &run.packet {
+            facts.push(("packet", packet.clone()));
+        }
         let packet = run.packet.as_deref().and_then(|packet| {
             let job = self.job(run.job.as_deref()?)?;
             job.packets.iter().find(|data| packet == data.id)
@@ -305,17 +338,13 @@ impl WatchData {
         if let Some(packet) = packet.filter(|packet| !packet.checks.is_empty()) {
             facts.push(("checks", packet.checks.join("  ")));
         }
-        facts.extend([
-            ("cwd", run.cwd.clone()),
-            ("session", or_dash(run.session_id.as_ref())),
-            (
-                "said last",
-                run.final_message
-                    .as_deref()
-                    .and_then(|message| message.lines().find(|line| !line.trim().is_empty()))
-                    .map_or_else(dash, str::to_owned),
-            ),
-        ]);
+        facts.push(("folder", run.cwd.clone()));
+        if let Some(session) = &run.session_id {
+            facts.push(("session", session.clone()));
+        }
+        if !run.skills_read.is_empty() {
+            facts.push(("files opened", list_text(&run.skills_read)));
+        }
         if run.step.is_none() {
             facts.extend(self.decision_facts(run));
         }

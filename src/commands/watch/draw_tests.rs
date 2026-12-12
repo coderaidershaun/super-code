@@ -11,18 +11,42 @@ use crate::commands::watch::data::{Decided, PacketData, WatchData};
 
 /// The screen as text, one string per line, at `width` by `height`.
 fn screen(data: &WatchData, nav: &Nav, width: u16, height: u16) -> Vec<String> {
+    render(data, nav, width, height).1
+}
+
+fn render(data: &WatchData, nav: &Nav, width: u16, height: u16) -> (Scroll, Vec<String>) {
+    let mut scroll = Scroll::default();
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
     terminal
-        .draw(|frame| crate::commands::watch::draw::draw(frame, data, nav, 1))
+        .draw(|frame| scroll = crate::commands::watch::draw::draw(frame, data, nav, 1))
         .expect("draw");
     let buffer = terminal.backend().buffer().clone();
-    (0..height)
+    let rows = (0..height)
         .map(|y| {
             (0..width)
                 .map(|x| buffer[(x, y)].symbol().to_owned())
                 .collect::<String>()
         })
-        .collect()
+        .collect();
+    (scroll, rows)
+}
+
+/// Follow each page as a user would, checking that the selection never moves.
+fn pages(data: &WatchData, mut nav: Nav, width: u16, height: u16) -> String {
+    let mut text = String::new();
+    loop {
+        let (scroll, rows) = render(data, &nav, width, height);
+        text.push_str(&rows.join("\n"));
+        text.push('\n');
+        if scroll.offset + scroll.room >= scroll.total {
+            return text;
+        }
+        nav.scroll = scroll;
+        let (next, _) = on_key(&nav, Key::PageDown, data);
+        assert!(next.scroll.offset > scroll.offset, "a page advances");
+        assert_eq!(next.selected_node(), nav.selected_node());
+        nav = next;
+    }
 }
 
 /// The sample with its orchestrator, run 3, as the packet o1 of job 1, whose
@@ -69,7 +93,7 @@ fn opened(at: &[Node], selected: &[Node]) -> Nav {
     Nav {
         at: at.to_vec(),
         selected: selected.to_vec(),
-        is_help_shown: false,
+        ..Nav::default()
     }
 }
 
@@ -96,12 +120,14 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
         "the level:\n{text}"
     );
     assert!(
-        text.contains("tokens         ≈ in 20  cache-w 0  cache-r 2.0k  out 700"),
+        pages(&data, nav.clone(), 140, 30)
+            .contains("tokens         ≈2.7k total  ·  20 in  ·  700 out"),
         "the job's tokens:\n{text}"
     );
     let row = |needle: &str| {
         lines
             .iter()
+            .skip_while(|line| !line.contains("name") || !line.contains("state"))
             .find(|line| line.contains(needle))
             .unwrap_or_else(|| panic!("no `{needle}` row:\n{text}"))
             .clone()
@@ -116,40 +142,106 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
         helper.contains("● ") && helper.contains("▶ running") && helper.contains("≈1.5k"),
         "the helper row: {helper}"
     );
-    // Under a run with skills, one line names each in full, the opened ones
-    // marked, inside the tree and joined to its child; it wraps only when the
-    // width forces it.
-    let at = |needle: &str| lines.iter().position(|line| line.contains(needle));
-    let worker_at = at("└─ worker freehand 4").expect("a worker row");
+    // An overview never reveals skill names, and a skilled worker keeps
+    // the same single row as a run given none, even on a narrow screen.
+    for width in [140, 80, 50, 40] {
+        let rows = screen(&data, &nav, width, 30);
+        let screen = rows.join("\n");
+        assert!(!screen.contains("test-tdd") && !screen.contains("audit-smells-kit"));
+        let at = rows
+            .iter()
+            .position(|r| r.contains("└─ worker"))
+            .expect("worker");
+        assert!(rows[at + 1].contains("helper"), "{screen}");
+        let header = rows
+            .iter()
+            .find(|r| r.contains("name") && r.contains("state"))
+            .expect("header");
+        let skills = header
+            .split_once("skills")
+            .expect("skills column")
+            .0
+            .chars()
+            .count();
+        let counts = (at - 2..=at + 2)
+            .map(|i| {
+                rows[i]
+                    .chars()
+                    .skip(skills)
+                    .take(6)
+                    .find(char::is_ascii_digit)
+                    .expect("skill count")
+            })
+            .collect::<String>();
+        assert_eq!(
+            counts, "00301",
+            "correct assigned count in each row:\n{screen}"
+        );
+    }
+    for (width, height) in [(1, 1), (10, 6), (20, 9), (32, 11)] {
+        let _ = screen(&data, &nav, width, height);
+    }
+    let home = opened(&[], std::slice::from_ref(&job_one));
+    let preview = screen(&data, &home, 80, 24).join("\n");
     assert!(
-        lines[worker_at + 1]
-            .contains("   │ skills code-essentials-kit  ✓test-tdd  code-simplicity "),
-        "the worker's skills line:\n{text}"
+        preview.contains("job 1 · Add") && preview.contains("status"),
+        "{preview}"
     );
-    let clean_at = at("code-clean-orchestration").expect("a clean-up row");
+    assert!(!preview.contains("test-tdd"), "{preview}");
+    // Varying model names need room when several vendors share a table.
+    let mut varied = sample();
+    varied
+        .runs
+        .iter_mut()
+        .find(|r| r.run == 3)
+        .unwrap()
+        .model_reported = Some("gemini-4-hydrogen".to_owned());
+    let mixed = screen(&varied, &nav, 80, 24).join("\n");
     assert!(
-        lines[clean_at + 1].contains("  skills ✓audit-smells-kit "),
-        "the clean-up's skills line:\n{text}"
+        mixed.contains("gemini-4-hydrogen") && mixed.contains("haiku-5-5"),
+        "{mixed}"
     );
-    let narrow = screen(&data, &nav, 50, 30);
-    let worker_at = narrow
-        .iter()
-        .position(|line| line.contains("worker"))
-        .expect("a narrow worker row");
+    let worker = opened(
+        &[job_one.clone(), Node::Run(3), Node::Run(4)],
+        &[job_one.clone(), Node::Run(3), Node::Run(4), Node::Run(5)],
+    );
+    let help = screen(&data, &on_key(&worker, Key::Help, &data).0, 80, 24).join("\n");
+    assert!(help.contains("Scroll the summary") && help.contains("Assigned count"));
+    let (scroll, rows) = render(&data, &worker, 80, 24);
+    assert!(rows[3].contains("status") && rows[4].contains("model"));
     assert!(
-        narrow[worker_at + 1].contains("skills code-essentials-kit  ✓test-tdd")
-            && narrow[worker_at + 2]
-                .trim_end_matches([' ', '│'])
-                .ends_with("code-simplicity"),
-        "the skills wrap only when the width forces it:\n{}",
-        narrow.join("\n")
+        rows[5].contains("skills (3)")
+            && rows[5].contains("code-essentials-kit, ✓test-tdd, code-simplicity")
     );
+    assert!(rows[13].contains("[ ] scroll") && rows[13].contains("PgUp PgDn"));
+    assert_eq!(scroll.room, 10);
+    assert!(scroll.total > scroll.room);
+    let mut worker = worker;
+    worker.scroll = scroll;
+    let (next, _) = on_key(&worker, Key::PageDown, &data);
+    let scrolled = screen(&data, &next, 80, 24);
+    assert_ne!(scrolled[3], rows[3], "paging advances the summary");
+    assert_eq!(scrolled[14..], rows[14..], "the tree is stationary");
+    let (back, _) = on_key(&next, Key::PageUp, &data);
+    assert_eq!(screen(&data, &back, 80, 24), rows);
+    let narrow = pages(&data, worker, 40, 18);
+    for fact in [
+        "code-essentials-kit",
+        "✓test-tdd",
+        "code-simplicity",
+        "test-tdd/SKILL.md",
+    ] {
+        assert!(
+            narrow.contains(fact),
+            "no skill or path disappears:\n{narrow}"
+        );
+    }
     assert!(
         lines[29].contains("store /project/.super-code/runs.db"),
         "the store:\n{text}"
     );
 
-    // A short terminal keeps half the body for the rows and says what it hid.
+    // A short terminal keeps a table row and scrolling for hidden details.
     let short = screen(
         &data,
         &opened(
@@ -160,10 +252,7 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
         11,
     )
     .join("\n");
-    assert!(
-        short.contains("more lines; a taller terminal shows them"),
-        "the short screen:\n{short}"
-    );
+    assert!(short.contains("[ ] scroll"), "the short screen:\n{short}");
     assert!(
         short.contains("system-1"),
         "the short screen keeps rows:\n{short}"
@@ -203,7 +292,7 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
     );
     for (width, shown) in [
         (140, "orchestrator Billing pattern fan-out+critic "),
-        (100, "orch Billing pattern fan-out+cri… "),
+        (100, "orch Billing pattern fan-out+c… "),
         (80, "orch Billing pattern fan… "),
     ] {
         let lines = screen(&data, &in_job, width, 30);
@@ -219,12 +308,12 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
     let header = |width| {
         screen(&data, &in_job, width, 30)
             .into_iter()
-            .find(|line| line.contains("name"))
+            .find(|line| line.contains("name") && line.contains("state"))
             .unwrap_or_else(|| panic!("a header row at {width}"))
     };
     for (width, kept, gone) in [
         (55, "tokens", "model"),
-        (45, "hit", "tokens"),
+        (45, "skills", "tokens"),
         (20, "state", "hit"),
     ] {
         let header = header(width);
@@ -239,16 +328,15 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
         "a worker has no pattern, and marks for its resume, step-up and role: {}",
         worker.name
     );
-    let text = screen(
+    let text = pages(
         &data,
-        &opened(
+        opened(
             &[job_one.clone(), Node::Run(3)],
             &[job_one.clone(), Node::Run(3), Node::Run(4)],
         ),
         140,
         60,
-    )
-    .join("\n");
+    );
     // The facts of its choices follow their own line; what it said is marked so.
     assert!(
         text.contains("│ Decisions ")
@@ -256,10 +344,10 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
                 "pattern        fan-out+critic by step 4: two or more parts share no files"
             )
             && text.contains("additions      critic")
-            && text.contains("it said        billing and export share no files"),
+            && text.contains("rationale      billing and export share no files"),
         "the opened orchestrator:\n{text}"
     );
-    let job_text = screen(&data, &in_job, 140, 30).join("\n");
+    let job_text = pages(&data, in_job, 140, 30);
     assert!(
         job_text.contains("o1 Billing  running  pattern fan-out+critic  musts 0/2"),
         "the job's packets:\n{job_text}"
@@ -302,7 +390,7 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
     )
     .join("\n");
     assert!(
-        text.contains("for            Sizing the work, after the brief")
+        text.contains("for            Names one orchestrator per feature in the brief.")
             && text.contains("answer         {\"count\": 1}"),
         "the opened decision:\n{text}"
     );
