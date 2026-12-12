@@ -1,8 +1,9 @@
-Status: final
+# Prompt research archive, 8 December 2026
 
-# Prompt guidance per vendor, model and effort for `super-code`
-
-Researched and written on 2026-12-08. This file is the evidence and the draft for `config-prompt.yaml`. No code or other file was changed.
+This research preceded the current [prompt rules](../src/config/prompt.yaml) and
+[delegation audit](policy-evidence.md). The proposed YAML and instructions below
+are historical drafts. In particular, a rewrite must preserve prohibitions,
+required approvals, read-only scope and budgets exactly.
 
 ## How to read the evidence marks
 
