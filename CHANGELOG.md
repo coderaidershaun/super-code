@@ -1,0 +1,15 @@
+# Changelog
+
+## 0.2.0 - 2026-12-12
+
+- Explore an eight-stage job offline with `super-code watch --demo`. From a clone, run `cargo run --quiet -- watch --demo`.
+- Filter the watch list with `/`, show live work with `a`, preview agents with Space and expand summaries with Tab. Esc returns to your previous selection. Wide terminals show the list and summary side by side.
+- Use `sessions`, `message` and `inbox` to find agents in a job, send them notes across vendors and check read receipts.
+- Select the `codex-agy` profile to delegate work to Codex and Antigravity. Jobs retain the selected profile across commands and worktrees. Commit routes can use the `git-commit` skill from super-skills 0.6.0.
+- Review a verified result in isolation before choosing whether to keep it, open a pull request or merge it. Existing projects can enable the delivery prompt with `apply: ask` in `.super-code/config-orchestration.yaml`.
+- Recheck delegated prompts and reviewed packet settings before starting work. Detect native delegation and guard against concurrent attempts to resume the same vendor session.
+- Read SQLite and PostgreSQL records consistently. Concurrent first opens now agree on a project ID even when multiple threads create the project settings at once.
+
+## 0.1.0 - 2026-12-09
+
+- First crates.io release of the CLI for mapping a codebase, running coding agents, checking their work and recording jobs in SQLite or PostgreSQL.

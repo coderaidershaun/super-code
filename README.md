@@ -4,7 +4,7 @@ Run a coding job across vendor CLIs and follow every agent in the terminal. The 
 
 ## Start a project
 
-Install Git, [super-skills](https://github.com/coderaidershaun/super-skills) and the vendor CLIs you plan to use. Sign in to those CLIs. From this repository, `cargo install --path . --locked` installs `super-code`. Start jobs only in a trusted project. Agent CLIs can execute commands with broad permissions.
+Install Git, [super-skills](https://github.com/coderaidershaun/super-skills) and the vendor CLIs you plan to use. Sign in to those CLIs. Install `super-code` from crates.io with `cargo install super-code --locked` or from this repository with `cargo install --path . --locked`. Start jobs only in a trusted project. Agent CLIs can execute commands with broad permissions.
 
 ```sh
 # In your project, choose one setup.
@@ -25,7 +25,13 @@ To adopt the new delivery question, set `apply: ask` in `.super-code/config-orch
 
 ## Watch a job
 
-Run `super-code watch --demo` from any folder to try the controls offline. The example starts at Build. Press `n` to advance or `p` to go back. It uses no store or vendor.
+Run `super-code watch --demo` from any folder to try the controls offline. To run the demo directly from a clone, open a terminal in the repository root and run
+
+```sh
+cargo run --quiet -- watch --demo
+```
+
+The example starts at Build. Press `n` to advance or `p` to go back. It uses no store or vendor.
 
 To find a running worker, open a job with **Enter**, press **a** to show live work, then press **Space**. Move with ↑ and ↓ to compare agents without leaving the list. Press **Tab** to read the full summary. At 160 columns or wider the list and summary sit side by side.
 
