@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use crate::support::job::{
     VALIDATION, as_orchestrator, commit_base, edit_table, finish, git, packets_of, ready, started,
+    started_with_mode,
 };
 use crate::support::{Fake, stderr_of, wait_until};
 
@@ -272,7 +273,7 @@ fn a_writer_gets_its_own_worktree_and_a_run_that_outlives_done_holds_the_merge()
 #[test]
 fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_end() {
     // Merge, verify with `apply: none`, then apply and remove by hand.
-    let (fake, packets) = started(VALIDATION, &[]);
+    let (fake, packets) = started_with_mode(VALIDATION, &[], "none");
     fs::create_dir_all(packets[0].1.join("__pycache__")).expect("cache folder");
     fs::write(packets[0].1.join("__pycache__/out.cpython-314.pyc"), "x").expect("cache");
     fs::create_dir_all(packets[0].1.join("calc.egg-info")).expect("build folder");
@@ -283,13 +284,7 @@ fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_en
     fs::write(packets[0].1.join("café notes.txt"), "hello\n").expect("a name that is not ASCII");
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");
-    edit_table(
-        &fake,
-        &[
-            ("never: [", "never: [\"*-cache-*.tmp\", "),
-            ("apply: ask", "apply: none"),
-        ],
-    );
+    edit_table(&fake, &[("never: [", "never: [\"*-cache-*.tmp\", ")]);
     let merged = fake.stdout_of(&["packets", "merge", "1"]);
     assert!(
         merged.starts_with("merged job=1 tree=")

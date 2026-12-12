@@ -127,7 +127,13 @@ pub(in crate::commands) fn improve(calls: &Calls<'_>, receiver: &Receiver, promp
     }
 }
 
-fn try_improve(calls: &Calls<'_>, receiver: &Receiver, prompt: &str) -> Result<Fitted, Error> {
+/// A delegated worker may start only after its configured prompt checks
+/// succeed. Its parent can then retry or choose another supported route.
+pub(in crate::commands) fn try_improve(
+    calls: &Calls<'_>,
+    receiver: &Receiver,
+    prompt: &str,
+) -> Result<Fitted, Error> {
     let (file, notes) = notes_for(calls.cwd, receiver)?;
     let resolved = &notes.resolved;
     let has_major = notes

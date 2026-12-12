@@ -212,3 +212,46 @@ esac
         "{log}"
     );
 }
+
+/// A caller cannot turn a broken prompt checker into an unchecked worker launch.
+#[test]
+fn a_failed_classifier_refuses_the_delegation_before_starting_the_worker() {
+    let fake = Fake::without_vendor();
+    fake.install("agy");
+    fake.write_config(
+        "mixed",
+        "system-1: {vendor: codex, model: gpt-6-luna, effort: high}
+tier-standard: {vendor: agy, model: gemini-4-hydrogen, effort: medium}
+",
+    );
+    fake.write_config(
+        "prompt",
+        "texts: {}
+default:
+  base:
+    checks:
+      goal: [major, Is the outcome unclear?]
+vendors: {}
+",
+    );
+    let result = fake
+        .super_code(&[
+            "run",
+            "--tier",
+            "standard",
+            "--fit-prompt",
+            "none",
+            "Count words.",
+        ])
+        .env("SUPER_CODE_RUN", "42")
+        .env("SUPER_CODE_JOB", "3")
+        .env("SUPER_CODE_CONFIG", "mixed")
+        .assert()
+        .failure();
+    let message = String::from_utf8_lossy(&result.get_output().stderr);
+    assert!(
+        message.contains("No worker was launched") && message.contains("codex"),
+        "{message}"
+    );
+    assert_eq!(fake.calls(), 0, "the available worker was never called");
+}

@@ -34,12 +34,13 @@ impl JobField {
             JobField::StopReason => "stop_reason = $3::text::jsonb",
             JobField::PolicyHash => "policy_hash = $3",
             JobField::TableHash => "table_hash = $3",
+            JobField::ApplyMode => "apply_mode = $3",
         }
     }
 }
 
 const JOB_COLUMNS: &str = "id, dir, status, confirmed_hash, said, base, merged_tree, \
-                           stop_reason::text AS stop_reason, policy_hash, table_hash";
+                           stop_reason::text AS stop_reason, policy_hash, table_hash, apply_mode";
 const PACKET_COLUMNS: &str = "job, id, label, dir, status, job_hash, fit, decision, \
                               validation_hash, run_id, tree, branch";
 
@@ -55,6 +56,7 @@ fn job_of(row: &Row) -> Result<JobRecord, postgres::Error> {
         stop_reason: row.try_get("stop_reason")?,
         policy_hash: row.try_get("policy_hash")?,
         table_hash: row.try_get("table_hash")?,
+        apply_mode: row.try_get("apply_mode")?,
     })
 }
 

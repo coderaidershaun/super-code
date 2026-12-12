@@ -184,7 +184,7 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
     let prompt = prompt::read_prompt(options.prompt.as_deref(), options.prompt_file.as_deref())?;
     let store = options.store.open(cwd)?;
     let cwd = super::profile::project(cwd, &store);
-    // The fitting below never fails, so a halt must be met here, not in it.
+    // Refuse halted work before spending a model call on its prompt.
     crate::halt::refuse_if_open(&store)?;
     let plan = plan::plan(cwd, &options, &store)?;
     limits::refuse_too_many_skills(cwd, options.skills.as_deref())?;

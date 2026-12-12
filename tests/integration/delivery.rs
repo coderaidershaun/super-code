@@ -5,8 +5,8 @@ use std::fs;
 
 use crate::support::Fake;
 use crate::support::job::{
-    CONFIG, VALIDATION, as_orchestrator, finish, finish_in, git, merged, packets_of, ready,
-    started, with_remote,
+    CONFIG, VALIDATION, as_orchestrator, edit_table, finish, finish_in, git, merged, packets_of,
+    ready, started, with_remote,
 };
 use crate::support::streams::claude_stream;
 
@@ -70,6 +70,8 @@ fn a_new_project_stays_on_unborn_main_until_the_first_local_merge() {
         );
     }
     fake.stdout_of(&["packets", "merge", "1"]);
+    // A change made for the next job must not auto-apply this job.
+    edit_table(&fake, &[("apply: ask", "apply: commit")]);
     let report = verify(&fake);
     assert!(
         report.contains("How would you like to finish job 1?"),

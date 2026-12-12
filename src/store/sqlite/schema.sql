@@ -127,7 +127,8 @@ CREATE TABLE IF NOT EXISTS job (
     -- sha256 of the policy and of config-orchestration.yaml when the job's
     -- orchestrators started: what the job was orchestrated by.
     policy_hash    TEXT,
-    table_hash     TEXT
+    table_hash     TEXT,
+    apply_mode     TEXT
 );
 
 -- Each policy text a job started under, kept once by its sha256, so a job can

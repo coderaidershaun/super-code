@@ -128,6 +128,8 @@ pub struct JobRecord {
     /// sha256 of the policy and of the orchestration table the job started under.
     pub policy_hash: Option<String>,
     pub table_hash: Option<String>,
+    /// The delivery choice on the ready screen, before any worker starts.
+    pub apply_mode: Option<String>,
 }
 
 /// One orchestrator's packet.
@@ -214,6 +216,7 @@ pub enum JobField {
     StopReason,
     PolicyHash,
     TableHash,
+    ApplyMode,
 }
 
 /// What is known about a run when it starts.

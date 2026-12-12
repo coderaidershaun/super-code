@@ -156,7 +156,20 @@ pub fn packets_of(printed: &str) -> Vec<(i64, PathBuf)> {
 /// not yet committed; returns each packet's orchestrator run and worktree once
 /// the fake orchestrators have ended.
 pub fn started(validation: &str, files: &[(&str, &str)]) -> (Fake, Vec<(i64, PathBuf)>) {
-    let fake = ready(validation);
+    started_with_mode(validation, files, "ask")
+}
+
+/// Choose the delivery mode before review, just as a project does.
+pub fn started_with_mode(
+    validation: &str,
+    files: &[(&str, &str)],
+    apply: &str,
+) -> (Fake, Vec<(i64, PathBuf)>) {
+    let fake = written(validation);
+    if apply != "ask" {
+        edit_table(&fake, &[("apply: ask", &format!("apply: {apply}"))]);
+    }
+    fake.stdout_of(&["packets", "ready", "1"]);
     commit_files(&fake, files);
     fs::write(fake.project_file("draft.txt"), "draft\n").expect("draft");
     let printed = fake.stdout_of(&["packets", "start", "1"]);
@@ -215,7 +228,11 @@ pub fn act(fake: &Fake, orchestrator: &str, agent: &str) {
 /// A job whose both packets wrote `hello\n` to out.txt and are merged, ready
 /// for `verify`, the files `base` in its first commit.
 pub fn merged(validation: &str, base: &[(&str, &str)]) -> Fake {
-    let (fake, packets) = started(validation, base);
+    merged_with_mode(validation, base, "ask")
+}
+
+pub fn merged_with_mode(validation: &str, base: &[(&str, &str)], apply: &str) -> Fake {
+    let (fake, packets) = started_with_mode(validation, base, apply);
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");
     fake.stdout_of(&["packets", "merge", "1"]);

@@ -6,7 +6,7 @@
 use std::fs;
 
 use crate::support::job::{
-    VALIDATION, act, edit_table, finish, finish_in, git, started, with_remote,
+    VALIDATION, act, edit_table, finish, finish_in, git, started, started_with_mode, with_remote,
 };
 use crate::support::{Fake, stderr_of};
 
@@ -21,8 +21,8 @@ unused() { echo never; }
 ";
 
 /// A job merged and ready for `verify`, with lib.sh added by o1.
-fn merged_with(base: &[(&str, &str)]) -> Fake {
-    let (fake, packets) = started(VALIDATION, base);
+fn merged_with(base: &[(&str, &str)], apply: &str) -> Fake {
+    let (fake, packets) = started_with_mode(VALIDATION, base, apply);
     fs::write(packets[0].1.join("lib.sh"), LIB).expect("lib");
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");
@@ -32,7 +32,7 @@ fn merged_with(base: &[(&str, &str)]) -> Fake {
 
 #[test]
 fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept() {
-    let fake = merged_with(&[("kept.txt", "kept\n")]);
+    let fake = merged_with(&[("kept.txt", "kept\n")], "commit");
     fake.install_super_skills();
     let log = fake.path("keeps.log");
     let orchestrator = format!(
@@ -62,7 +62,6 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     grep -v unused lib.sh > lib.tmp; mv lib.tmp lib.sh";
     act(&fake, &orchestrator, agent);
     with_remote(&fake);
-    edit_table(&fake, &[("apply: ask", "apply: commit")]);
 
     let report = fake.stdout_of(&["packets", "verify", "1"]);
 
@@ -244,7 +243,7 @@ fn a_change_that_removes_tests_is_kept_only_while_every_line_they_ran_is_still_r
         "negotiable:",
         "  - id: M2\n    check: \"sub subtracts.\"\n    run: sh cover.sh subtracts\nnegotiable:",
     );
-    let (fake, packets) = started(&validation, &[("cover.sh", COVER)]);
+    let (fake, packets) = started_with_mode(&validation, &[("cover.sh", COVER)], "commit");
     let tree = &packets[0].1;
     fs::write(
         tree.join("calc.sh"),
@@ -279,13 +278,10 @@ fn a_change_that_removes_tests_is_kept_only_while_every_line_they_ran_is_still_r
     // The suite of this project in place of the shipped rule's own, for the same layout.
     edit_table(
         &fake,
-        &[
-            ("apply: ask", "apply: commit"),
-            (
-                "when: tests/__init__.py, run: 'python3 -m coverage run -m unittest discover -s tests -t . && python3 -m coverage lcov -o \"$SUPER_CODE_COVERAGE\"' }",
-                "when: tests/__init__.py, run: 'sh cover.sh' }",
-            ),
-        ],
+        &[(
+            "when: tests/__init__.py, run: 'python3 -m coverage run -m unittest discover -s tests -t . && python3 -m coverage lcov -o \"$SUPER_CODE_COVERAGE\"' }",
+            "when: tests/__init__.py, run: 'sh cover.sh' }",
+        )],
     );
 
     let report = fake.stdout_of(&["packets", "verify", "1"]);
@@ -311,7 +307,7 @@ fn a_change_that_removes_tests_is_kept_only_while_every_line_they_ran_is_still_r
 
 #[test]
 fn the_plan_takes_the_tables_concerns_and_the_policy_and_runs_inside_its_limits() {
-    let fake = merged_with(&[]);
+    let fake = merged_with(&[], "none");
     let count = fake.path("orchestrators");
     let log = fake.path("refusals.log");
     let orchestrator = format!(
@@ -335,8 +331,6 @@ fn the_plan_takes_the_tables_concerns_and_the_policy_and_runs_inside_its_limits(
         &fake,
         &[
             ("  max_runs: 12", "  max_runs: 1"),
-            // The job's branch stays, so a command that comes after its end is still judged.
-            ("apply: ask", "apply: none"),
             (
                 "  minutes: 60",
                 "    - title: docs\n      description: The README says how to greet.\n  minutes: 60",

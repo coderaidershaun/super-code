@@ -8,7 +8,8 @@ use std::fs;
 
 use crate::support::Fake;
 use crate::support::job::{
-    VALIDATION, act, edit_table, finish, git, merged, packets_of, ready, started,
+    VALIDATION, act, edit_table, finish, git, merged_with_mode, packets_of, started_with_mode,
+    written,
 };
 
 fn verify(fake: &Fake) -> String {
@@ -17,8 +18,7 @@ fn verify(fake: &Fake) -> String {
 
 /// A merged job whose agents, but the clean-up orchestrator, do `script`.
 fn acting(script: &str) -> Fake {
-    let fake = merged(VALIDATION, &[]);
-    edit_table(&fake, &[("apply: ask", "apply: commit")]);
+    let fake = merged_with_mode(VALIDATION, &[], "commit");
     act(&fake, "", script);
     fake
 }
@@ -79,8 +79,8 @@ fn the_result_lands_on_the_persons_branch_and_the_message_names_first_what_is_no
     );
 
     // `apply: none` keeps the result on the job's branch, and so its worktrees.
-    let fake = acting("");
-    edit_table(&fake, &[("apply: commit", "apply: none")]);
+    let fake = merged_with_mode(VALIDATION, &[], "none");
+    act(&fake, "", "");
     let report = verify(&fake);
     assert!(
         report.contains("  - Not applied: config-orchestration.yaml says `apply: none`")
@@ -96,8 +96,9 @@ fn the_result_lands_on_the_persons_branch_and_the_message_names_first_what_is_no
 
     // A repository with no commit yet: the branch starts with the files the
     // person had, and the result goes on top.
-    let fake = ready(VALIDATION);
+    let fake = written(VALIDATION);
     edit_table(&fake, &[("apply: ask", "apply: commit")]);
+    fake.stdout_of(&["packets", "ready", "1"]);
     git(&fake, &["init", "-q"]);
     fs::write(fake.project_file("draft.txt"), "draft\n").expect("draft");
     let packets = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
@@ -198,8 +199,7 @@ fn what_the_person_did_since_the_start_stays_theirs_and_the_result_goes_on_top()
     );
 
     // Uncommitted edits to a file the job changed are put back on top when they fit.
-    let (fake, packets) = started(VALIDATION, &[]);
-    edit_table(&fake, &[("apply: ask", "apply: commit")]);
+    let (fake, packets) = started_with_mode(VALIDATION, &[], "commit");
     fs::write(packets[0].1.join("kept.txt"), "kept\nfrom the job\n").expect("the job's edit");
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");

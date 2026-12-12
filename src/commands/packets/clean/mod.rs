@@ -141,6 +141,7 @@ pub(super) struct Cleanup<'a> {
     change: JobChange,
     gate: Gate,
     settings: orchestration::Cleanup,
+    apply: Apply,
     /// The patterns of new files never committed.
     never: Vec<String>,
     /// The job's folder for the clean-up's prompts, logs and coverage.
@@ -275,6 +276,12 @@ impl<'a> Cleanup<'a> {
             change,
             gate,
             settings: table.clean(),
+            apply: match job.apply_mode {
+                // A job prepared by an earlier version has no snapshot.
+                None => table.apply,
+                Some(mode) => serde_json::from_value(mode.into())
+                    .map_err(|_| job_error(&place.job, "the recorded delivery mode is invalid"))?,
+            },
             never: table.never(),
             folder,
         })
@@ -328,7 +335,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
     }
     let cleanup = Cleanup::open(place, store, config)?;
     let recorded = store.clean_steps(&place.job)?;
-    let apply = checked_table(&place.project, store)?.apply;
+    let apply = cleanup.apply;
     store.set_job(&place.job, JobField::Status, &"cleaning")?;
     let done = |name: &str| {
         recorded

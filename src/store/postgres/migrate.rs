@@ -18,6 +18,8 @@ const MIGRATIONS: &[&str] = &[
     // The rung of the policy's ladder each step-up named.
     "ALTER TABLE step_up ADD COLUMN rung bigint;",
     include_str!("messages.sql"),
+    // Delivery cannot switch from a question to auto-apply mid-build.
+    "ALTER TABLE job ADD COLUMN apply_mode text;",
 ];
 
 /// Any number that no other program takes the lock of: the store's changes

@@ -398,7 +398,7 @@ fn the_tables_are_made_once_by_many_processes_at_once_and_a_newer_store_is_refus
         .iter()
         .map(|row| row.get(0))
         .collect();
-    assert_eq!(versions, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7]);
     // And they all took the one identity the first of them made for the project.
     let projects: i64 = client
         .query_one("SELECT count(*) FROM project", &[])

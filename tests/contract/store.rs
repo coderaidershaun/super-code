@@ -404,7 +404,7 @@ fn a_store_of_an_older_version_keeps_its_runs_and_one_of_another_version_is_refu
     let version: i64 = upgraded
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 13, "the store is of the current version");
+    assert_eq!(version, 14, "the store is of the current version");
     let unread: i64 = upgraded
         .query_row(
             "SELECT count(*) FROM pragma_table_info('clean_step') WHERE name = 'commit_hash'",

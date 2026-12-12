@@ -33,6 +33,7 @@ impl JobField {
             JobField::StopReason => "stop_reason",
             JobField::PolicyHash => "policy_hash",
             JobField::TableHash => "table_hash",
+            JobField::ApplyMode => "apply_mode",
         }
     }
 }
@@ -54,6 +55,7 @@ fn job_of(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
         stop_reason: row.get("stop_reason")?,
         policy_hash: row.get("policy_hash")?,
         table_hash: row.get("table_hash")?,
+        apply_mode: row.get("apply_mode")?,
     })
 }
 

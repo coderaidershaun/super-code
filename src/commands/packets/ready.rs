@@ -19,7 +19,7 @@ use crate::packets::{
     FITTED_FILE, JOB_FILE, MAX_JOB_WORDS, VALIDATION_FILE, file_hash, read_validation, sha256,
 };
 use crate::skills;
-use crate::store::{PacketRecord, Store};
+use crate::store::{JobField, PacketRecord, Store};
 
 /// The first line of the fixed text every orchestrator gets after its job.
 pub(in crate::commands) const FIXED_TEXT_HEAD: &str = "## How this job runs";
@@ -124,6 +124,8 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         fit_packet(store, &calls, &setup, packet)?;
     }
     let packets = packets_of(place, store)?;
+    // Keep the reviewed delivery mode even when the project is edited later.
+    store.set_job(&place.job, JobField::ApplyMode, &setup.delivery.as_str())?;
     let setup = setup.lines.join("\n") + "\n";
     let path = place.dir.join(SETUP_FILE);
     fs::write(&path, setup).map_err(|source| Error::Io { path, source })?;

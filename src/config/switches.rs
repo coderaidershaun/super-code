@@ -32,3 +32,22 @@ pub enum Apply {
     #[serde(rename = "none")]
     Branch,
 }
+
+impl Apply {
+    /// The spelling used by the project configuration and the job record.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Commit => "commit",
+            Self::Branch => "none",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Ask => "Prepare one local branch, then ask how to deliver it.",
+            Self::Commit => "Apply locally to the starting branch without a delivery question.",
+            Self::Branch => "Leave the result in the merged worktree.",
+        }
+    }
+}

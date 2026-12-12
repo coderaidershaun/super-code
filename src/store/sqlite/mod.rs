@@ -27,7 +27,7 @@ const VIEWS: &str = include_str!("views.sql");
 
 pub const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 /// The oldest store that can still be brought up to date.
 const OLDEST_UPGRADABLE: i64 = 2;
 /// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
@@ -50,6 +50,7 @@ const UPGRADES: &[(i64, &str)] = &[
 const ADDED: &[(&str, &str, &str)] = &[
     ("job", "policy_hash", "TEXT"),
     ("job", "table_hash", "TEXT"),
+    ("job", "apply_mode", "TEXT"),
     ("run", "skills_from", "TEXT"),
     ("run", "role", "TEXT"),
     ("run", "why", "TEXT"),

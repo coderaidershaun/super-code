@@ -72,11 +72,12 @@ pub(super) fn prepare(
             FitMode::None
         })
     };
-    let (mut text, record) = fit_prompt(cwd, store, plan, mode, prompt)?;
+    let (mut text, record) = fit_prompt(cwd, store, plan, mode, delegated, prompt)?;
     if delegated || plan.job.is_some() {
         let role = plan.role.as_deref().unwrap_or(&plan.purpose);
         text = format!(
             "You are the {role} agent via {} CLI ({} at {} effort). \
+             You are already in a run. Do not invoke the interactive Super Code entry skill or start a new job. \
              Read `super-code inbox` before starting, between work stages and before reporting. \
              Follow updates within the assigned scope. If you delegate, use only `super-code run`, \
              never native subagents. Use `super-code sessions` to find job runs and \
@@ -98,6 +99,7 @@ fn fit_prompt(
     store: &Store,
     plan: &Plan,
     mode: FitMode,
+    delegated: bool,
     prompt: &str,
 ) -> Result<(String, Option<serde_json::Value>), Error> {
     let receiver = Receiver {
@@ -118,10 +120,16 @@ fn fit_prompt(
                 step: crate::commands::decision::step::FIT_PROMPT,
                 subject: "the prompt",
             };
-            let mut fitted = fit::improve(&calls, &receiver, prompt);
+            let mut fitted = if delegated {
+                fit::try_improve(&calls, &receiver, prompt).map_err(|error| Error::CheckRefused {
+                    reason: format!("the delegated prompt check failed. No worker was launched. Fix the route and retry. {error}"),
+                })?
+            } else {
+                fit::improve(&calls, &receiver, prompt)
+            };
             // Only the caller's task is rewritten. Always add the configured
             // operating instructions afterwards on delegated turns.
-            if crate::halt::calling_run().is_some() || plan.job.is_some() {
+            if delegated || plan.job.is_some() {
                 let appended = fit::append(cwd, &receiver, &fitted.prompt)?;
                 fitted.record["texts"] = appended.record["texts"].clone();
                 fitted.prompt = appended.prompt;

@@ -33,6 +33,7 @@ pub(super) const SETUP_FILE: &str = "setup.txt";
 /// resolution for preflight, prompt reuse and the screen checked at launch.
 pub(super) struct Setup {
     pub lines: Vec<String>,
+    pub delivery: orchestration::Apply,
     pub skills: Vec<String>,
     pub receiver: Receiver,
     pub fit_context: Value,
@@ -78,6 +79,7 @@ impl Setup {
         skills.dedup();
         let notes = file_hash(&prompt::path(project));
         let rules = file_hash(&orchestration::path(project));
+        let delivery = Table::load(project)?.apply;
         let lines = vec![
             format!(
                 "Orchestrators: {build}, and the clean-up {clean}, by .super-code/{} (sha {}).",
@@ -90,10 +92,16 @@ impl Setup {
                 &notes[..SHORT_HASH]
             ),
             format!("Commit subject: {commit}."),
+            format!(
+                "Delivery (apply: {}): {}",
+                delivery.as_str(),
+                delivery.description()
+            ),
             format!("Tiers they start agents on: {}.", tiers.join(", ")),
         ];
         Ok(Self {
             lines,
+            delivery,
             skills,
             receiver: Receiver {
                 vendor: target.vendor,
