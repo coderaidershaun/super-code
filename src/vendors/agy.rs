@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::event::{Event, Normaliser, Outcome, Usage, count_at, string_at};
+use super::event::{Event, Normaliser, Outcome, Usage, count_at, output_text, string_at};
 use super::probe::output_within;
 use super::{
     AGENTS_SKILL_PATH, AGENTS_SKILL_TEXT, Effort, Facts, Harness, Invocation, PROMPT_SLOT,
@@ -24,7 +24,7 @@ static FACTS: Facts = Facts {
              it, so super-code refuses a different --effort beside it",
     models: "a base id such as gemini-4-hydrogen with --effort, or a full id of `agy models` \
              such as gemini-4-hydrogen-low",
-    constrains_answer: false,
+    constrains_answer: true,
     refused_schema_keywords: &[],
     example_model: "gemini-4-hydrogen",
     example_effort: Effort::Low,
@@ -35,10 +35,22 @@ static FACTS: Facts = Facts {
         entry_path: AGENTS_SKILL_PATH,
         entry_text: AGENTS_SKILL_TEXT,
     }),
-    subagent_tools: &[],
-    subagent_switch: "none: agy has no option for it",
+    subagent_tools: &[
+        "invoke_subagent",
+        "define_subagent",
+        "manage_subagents",
+        "browser_subagent",
+    ],
+    subagent_switch: "no dedicated switch in agy 1.5.27. Use the CLI policy and inspect tool events",
     cost_is_session_total: false,
 };
+
+/// A decision needs only its prompt. These deny rules last for this invocation
+/// and do not change the person's settings.
+const DECISION_SETTINGS: &str = concat!(
+    r#"{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","#,
+    r#""mcp(*)","read_url(*)","execute_url(*)"]}}"#,
+);
 
 /// The effort a model id ends in, as `agy models` writes its ids.
 fn effort_in_model(model: &str) -> Option<Effort> {
@@ -59,6 +71,15 @@ impl Vendor for Agy {
         let (Some(model), Some(effort)) = (request.model, request.effort) else {
             return Ok(());
         };
+        // Antigravity's built-in planner/executor pair chooses two efforts
+        // internally. A single requested level cannot describe such a run.
+        if model == "gemini-pro-orchestrator" || model.starts_with("gemini-pro-orchestrator-") {
+            return Err(Refusal {
+                vendor: "agy",
+                problem: format!("model {model} at effort {}", effort.as_str()),
+                accepts: "an individual model from `agy models` with adjustable effort".to_owned(),
+            });
+        }
         match effort_in_model(model) {
             Some(stated) if stated != effort => Err(Refusal {
                 vendor: "agy",
@@ -83,8 +104,18 @@ impl Vendor for Agy {
             format!("--print={PROMPT_SLOT}"),
             "--output-format".to_owned(),
             "stream-json".to_owned(),
-            "--dangerously-skip-permissions".to_owned(),
         ];
+        match request.answer_schema {
+            Some(schema) => args.extend([
+                "--json-schema".to_owned(),
+                schema.file.display().to_string(),
+                "--disable-slash-commands".to_owned(),
+                "--sandbox".to_owned(),
+                "--settings".to_owned(),
+                DECISION_SETTINGS.to_owned(),
+            ]),
+            None => args.push("--dangerously-skip-permissions".to_owned()),
+        }
         if let Some(model) = request.model {
             args.extend(["--model".to_owned(), model.to_owned()]);
         }
@@ -158,6 +189,7 @@ struct AgyStream {
     /// response in pieces, and one whole message is reported when it is done.
     responses: HashMap<u64, String>,
     started_tools: HashSet<u64>,
+    ended_tools: HashSet<u64>,
     /// The steps whose usage is in the tally, so a step reported twice counts once.
     counted_steps: HashSet<u64>,
 }
@@ -232,6 +264,9 @@ impl AgyStream {
                 }]
             }
             Some("tool") => self.tool(step, index, state),
+            _ if step.get("subagent_info").is_some_and(Value::is_object) => {
+                self.tool(step, index, state)
+            }
             _ => Vec::new(),
         }
     }
@@ -240,23 +275,39 @@ impl AgyStream {
         let id = index.to_string();
         let mut events = Vec::new();
         if self.started_tools.insert(index) {
+            let subagent = step.get("subagent_info").filter(|info| info.is_object());
+            let name = match subagent {
+                Some(_) => "invoke_subagent".to_owned(),
+                None => string_at(step, "tool_name")
+                    .or_else(|| string_at(&step["tool_info"], "name"))
+                    .unwrap_or_default(),
+            };
             events.push(Event::ToolCall {
                 id: id.clone(),
-                name: string_at(step, "tool_name").unwrap_or_default(),
-                input: step
-                    .pointer("/tool_info/parameters")
+                name,
+                input: subagent
+                    .or_else(|| step.pointer("/tool_info/parameters"))
                     .cloned()
                     .unwrap_or(Value::Null),
             });
         }
-        if state != "ACTIVE" {
+        if state != "ACTIVE" && self.ended_tools.insert(index) {
+            let error = step
+                .pointer("/tool_info/error")
+                .filter(|value| !value.is_null());
             events.push(Event::ToolResult {
                 id,
-                output: step
-                    .pointer("/tool_info/output")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                is_error: state != "DONE",
+                output: error
+                    .and_then(|value| string_at(value, "message"))
+                    .or_else(|| step.pointer("/tool_info/output").and_then(output_text))
+                    .or_else(|| error.and_then(output_text))
+                    // The child conversation ids can arrive after the call.
+                    .or_else(|| {
+                        step.get("subagent_info")
+                            .filter(|v| v.is_object())
+                            .map(Value::to_string)
+                    }),
+                is_error: state != "DONE" || error.is_some(),
             });
         }
         events
@@ -278,7 +329,13 @@ fn result_events(result: &Value, outcome: &mut Outcome) -> Vec<Event> {
     if let Some(session_id) = string_at(result, "conversation_id").filter(|id| !id.is_empty()) {
         outcome.session_id = Some(session_id);
     }
-    outcome.final_message = string_at(result, "response")
+    // A schema run can concatenate several draft answers in `response`.
+    // Only the terminal structured value names the answer agy selected.
+    outcome.final_message = result
+        .get("structured_output")
+        .filter(|value| !value.is_null())
+        .map(Value::to_string)
+        .or_else(|| string_at(result, "response"))
         .map(|response| response.trim_end_matches('\n').to_owned())
         .filter(|response| !response.is_empty());
     if let Some(usage) = result.get("usage") {
