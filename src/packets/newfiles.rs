@@ -76,6 +76,26 @@ pub fn stage_new(
     never: &[String],
     allowed: &dyn Fn(&str) -> bool,
 ) -> Result<NewFiles, GitError> {
+    // A worker may have run `git add` already. Reclassify additions on
+    // this temporary branch so staging cannot bypass the job's file rules.
+    let staged = git(
+        dir,
+        &[
+            "diff",
+            "--cached",
+            "--no-renames",
+            "--diff-filter=A",
+            "--name-only",
+            "-z",
+            "HEAD",
+        ],
+    )?;
+    let additions: Vec<_> = staged.split_terminator('\0').collect();
+    for files in additions.chunks(100) {
+        let mut reset = vec!["--literal-pathspecs", "reset", "-q", "HEAD", "--"];
+        reset.extend(files);
+        git(dir, &reset)?;
+    }
     // `-z` gives each name as it is, also one with a quote or a line end.
     let listed = git(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     let mut files = NewFiles::default();

@@ -146,6 +146,15 @@ fn a_new_project_stays_on_unborn_main_until_the_first_local_merge() {
     );
     assert_eq!(git(&fake, &["log", "main", "--", "private"]), "");
     assert_eq!(git(&fake, &["branch", "--list"]), "* main\n");
+    // Once delivery finished, the person owns even a recreated branch
+    // with the same name and commit.
+    git(&fake, &["branch", RESULT, "main"]);
+    assert_eq!(deliver(&fake, "merge"), merged);
+    fake.stdout_of(&["packets", "remove", "1", "--force"]);
+    assert_eq!(
+        git(&fake, &["rev-parse", RESULT]),
+        git(&fake, &["rev-parse", "main"])
+    );
     let greet = std::process::Command::new("sh")
         .arg(fake.project_file("greet.sh"))
         .arg("Ada")
@@ -171,6 +180,7 @@ fn writers_are_cleaned_up_and_unrelated_branches_and_worktrees_survive() {
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("super-code tree merge"));
     fs::write(std::path::Path::new(path).join("temporary.pyc"), "cache").expect("build output");
+    git(&fake, &["-C", path, "add", "-A"]);
     as_orchestrator(&fake, "o1", run, &["tree", "merge", path])
         .assert()
         .success();
@@ -200,6 +210,20 @@ fn writers_are_cleaned_up_and_unrelated_branches_and_worktrees_survive() {
     );
     assert!(late.exists());
     assert_eq!(git(&fake, &["show", "super-code/1/result:writer"]), "ok");
+    assert_eq!(
+        git(
+            &fake,
+            &[
+                "ls-tree",
+                "-r",
+                "--name-only",
+                RESULT,
+                "--",
+                "temporary.pyc"
+            ]
+        ),
+        ""
+    );
     fs::remove_file(&late).expect("saved elsewhere");
     let calls = fake.calls();
     let report = fake.stdout_of(&["clean", "1"]);
