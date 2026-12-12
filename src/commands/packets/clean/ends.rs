@@ -1,50 +1,12 @@
-//! Provides the two steps around the apply at a job's end: the push of the job's branch,
-//! and the removal of the job's own worktrees and branches once its result is on the
-//! person's branch, to support a job that leaves nothing behind so that what is removed
-//! is never the only copy of the work.
+//! Provides the removal of temporary branches after applying a job, to support clean
+//! handoff so that the report names only commits that a branch still reaches.
 
 use std::fs;
 
-use super::super::merge::{LEFT_OUT_FILE, remove_artefacts, worktree_failed};
-use super::{Cleanup, Done, position};
+use super::super::merge::LEFT_OUT_FILE;
+use super::{Cleanup, Done};
 use crate::error::Error;
 use crate::packets::git;
-
-/// Where a push that did not happen leaves the work, until the branch is removed.
-const ON_BRANCH: &str = " The work is on the local branch ";
-
-/// Pushes the job's branch to the remote, never by force. No remote and a
-/// refused push are reported, not halted: the work is safe on its local branch.
-pub(super) fn push(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
-    let job = &cleanup.place.job;
-    let local = format!("super-code/{job}/merged");
-    // A piece of the base keeps two clones of one remote from pushing the
-    // same name for their own job N.
-    let base = &cleanup.base[..cleanup.base.len().min(7)];
-    let remote_branch = format!("super-code/{job}-{base}");
-    let hash = git::git(&cleanup.top, &["rev-parse", &local])
-        .map_err(|error| worktree_failed(cleanup.store, &error))?;
-    let short = &hash[..hash.len().min(10)];
-    let Some(remote) = git::push_remote(&cleanup.top) else {
-        let detail =
-            format!("Not pushed: the repository has no remote.{ON_BRANCH}{local}, at {short}.");
-        return Ok(Done::new("not_pushed", &[], detail));
-    };
-    let (status, detail) = match git::push(&cleanup.top, &remote, &local, &remote_branch) {
-        Ok(()) => (
-            "pushed",
-            format!("Pushed: the job's branch to {remote} as {remote_branch}, at {short}."),
-        ),
-        Err(said) => (
-            "not_pushed",
-            format!(
-                "Not pushed to {remote}: {said}.{ON_BRANCH}{local}, at {short}; run `super-code \
-                 clean {job}` to try the push again."
-            ),
-        ),
-    };
-    Ok(Done::new(status, &[], detail))
-}
 
 /// The last step: the job's worktrees and local branches are removed once
 /// its result is on the person's branch, where nothing removed is the only
@@ -75,18 +37,8 @@ pub(super) fn remove(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
         0 => String::new(),
         count => format!(", and with them the {count} new file(s) left out of it"),
     };
-    let (trees, branches) = remove_artefacts(store, &cleanup.top, job)?;
-    // A push that did not happen no longer has the job's branch to name or to try again.
-    for push in steps.iter().filter(|step| step.status == "not_pushed") {
-        let why = push.detail.split(ON_BRANCH).next().unwrap_or_default();
-        let detail = format!("{why} The work is on your branch.");
-        cleanup.record(
-            "push",
-            position::PUSH,
-            None,
-            &Done::new("not_pushed", &[], detail),
-        )?;
-    }
+    let (trees, branches) =
+        super::super::artefacts::remove(cleanup.place, store, &cleanup.top, false)?;
     let detail = format!(
         "Removed: {trees} worktree(s) and {branches} local branch(es) of job {job}, now that \
          its result is on your branch{left_out}."

@@ -59,8 +59,7 @@ pub struct Table {
     /// Who approves the build; a table written before it existed asks no one.
     #[serde(default)]
     pub confirm: Confirm,
-    /// Whether the result is committed onto the person's branch; a table
-    /// written before it existed commits it.
+    /// How to deliver the result. When absent the lead asks at the end.
     #[serde(default)]
     pub apply: Apply,
 }

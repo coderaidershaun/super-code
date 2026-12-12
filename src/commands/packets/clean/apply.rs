@@ -11,6 +11,7 @@ use super::runs::run_agent_in;
 use super::{Cleanup, Done};
 use crate::error::Error;
 use crate::packets::git::{self, GitError};
+use crate::packets::scratch_path;
 
 /// The purpose of the agent that resolves a conflict between the job's
 /// commits and what the person's branch gained since the job started.
@@ -64,7 +65,7 @@ fn adopt_base(cleanup: &Cleanup<'_>, branch: &str) -> Option<String> {
 }
 
 /// The worktree that has `branch` checked out, if any does.
-fn checked_out_in(top: &Path, branch: &str) -> Result<Option<PathBuf>, GitError> {
+pub(super) fn checked_out_in(top: &Path, branch: &str) -> Result<Option<PathBuf>, GitError> {
     let listed = git::git(top, &["worktree", "list", "--porcelain"])?;
     let mut path = None;
     for line in listed.lines() {
@@ -79,7 +80,6 @@ fn checked_out_in(top: &Path, branch: &str) -> Result<Option<PathBuf>, GitError>
 
 /// Removes the scratch worktree the commits were replayed in.
 fn remove_scratch(top: &Path, scratch: &Path) {
-    // A scratch worktree left behind harms nothing; the next apply removes it.
     let _ = git::git(
         top,
         &[
@@ -89,7 +89,6 @@ fn remove_scratch(top: &Path, scratch: &Path) {
             &scratch.display().to_string(),
         ],
     );
-    let _ = git::git(top, &["worktree", "prune"]);
 }
 
 /// The step: replays the job's commits on the start branch in a scratch
@@ -116,8 +115,7 @@ pub(super) fn apply(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
             return Ok(not_applied(cleanup, &reason));
         }
     };
-    let scratch = git::trees_root(&cleanup.top).join(job).join("apply");
-    remove_scratch(&cleanup.top, &scratch);
+    let scratch = scratch_path("apply");
     let replayed = replay(cleanup, &scratch, &before, &local);
     remove_scratch(&cleanup.top, &scratch);
     let (tip, picked, note) = match replayed? {
@@ -343,10 +341,7 @@ fn resolve(
 /// Whether the newest stash applies cleanly on `tip`, tried in a scratch worktree.
 fn stash_fits(cleanup: &Cleanup<'_>, tip: &str) -> bool {
     let top = &cleanup.top;
-    let trial = git::trees_root(top)
-        .join(&cleanup.place.job)
-        .join("apply-trial");
-    remove_scratch(top, &trial);
+    let trial = scratch_path("apply-trial");
     let trial_text = trial.display().to_string();
     let fits = git::git(
         top,

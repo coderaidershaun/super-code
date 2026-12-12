@@ -81,6 +81,7 @@ fn the_validated_commit_holds_the_persons_tree_and_the_hooks_say_and_nothing_a_c
             .contains("Committed: "),
         "verify once the hook allows it"
     );
+    fake.stdout_of(&["packets", "finish", "1", "merge"]);
     assert_ne!(
         git(&fake, &["rev-parse", "HEAD"]),
         head,
@@ -113,6 +114,7 @@ fn the_validated_commit_holds_the_persons_tree_and_the_hooks_say_and_nothing_a_c
         "verify under a rewriting hook:\n{report}{}",
         stderr_of(&verified)
     );
+    fake.stdout_of(&["packets", "finish", "1", "merge"]);
     assert_eq!(
         git(&fake, &["show", "HEAD:out.txt"]),
         "hello\n",
@@ -133,7 +135,10 @@ fn the_validated_commit_holds_the_persons_tree_and_the_hooks_say_and_nothing_a_c
     )
     .expect("ignore");
     fs::write(top.join("shared.txt"), "shared\n").expect("a file outside the project");
-    git(&fake, &["init", "-q", top.to_str().expect("utf8")]);
+    git(
+        &fake,
+        &["init", "-q", "-b", "main", top.to_str().expect("utf8")],
+    );
     git(&fake, &["-C", "..", "add", "-A"]);
     git(&fake, &["-C", "..", "commit", "-q", "-m", "base"]);
     let packets = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
@@ -160,6 +165,7 @@ fn the_validated_commit_holds_the_persons_tree_and_the_hooks_say_and_nothing_a_c
         report.contains("   M1 pass  run by super-code on the merged tree\n"),
         "a nested check:\n{report}"
     );
+    fake.stdout_of(&["packets", "finish", "1", "merge"]);
     let files = git(
         &fake,
         &["ls-tree", "-r", "--full-tree", "--name-only", "HEAD"],

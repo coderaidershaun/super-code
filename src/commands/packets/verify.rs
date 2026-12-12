@@ -295,6 +295,7 @@ fn check_all(
 /// `check-cannot-run`, and the errors of the store.
 pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
     halt::refuse_if_open(store)?;
+    let _lock = place.lock()?;
     if store.validated_commit(&place.job)?.is_some() {
         // A second commit from the base would fold the clean-up's commits into it.
         return Err(job_error(
@@ -318,6 +319,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
         ));
     };
     let base = job.base.clone().unwrap_or_default();
+    super::artefacts::require(place, &top, Path::new(&merged), "merged")?;
     let checked_in = super::merge::project_in(Path::new(&merged), place, &top);
     let head = format!("Job {}, merged tree {merged}\n", place.job)
         + &super::screen::recorded_setup(place);
@@ -356,15 +358,19 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
                             return Err(error);
                         }
                     };
-                    if cleaned.replayed.is_removed() {
+                    if cleaned.replayed.is_removed() || cleaned.prepared {
                         // The merged tree and the job's branch are gone: the report
                         // names neither, and each commit as the person's branch holds it.
                         let tree = format!(", merged tree {}", merged.display());
                         let branch = format!(" on super-code/{}/merged.", place.job);
+                        let destination = match cleaned.prepared {
+                            true => format!(" on super-code/{}/result.", place.job),
+                            false => ", now on your branch.".to_owned(),
+                        };
                         text = cleaned
                             .replayed
                             .named(&text.replacen(&tree, "", 1))
-                            .replacen(&branch, ", now on your branch.", 1);
+                            .replacen(&branch, &destination, 1);
                     }
                     // What was not done comes first: the person reads it before anything else.
                     return print_to_stdout(&(cleaned.undone + &text + &cleaned.report));

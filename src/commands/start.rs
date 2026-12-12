@@ -100,6 +100,8 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
         })?
         .map(|ingested| ingested.preface());
     let receiver = receiver(&options, &lead)?;
+    crate::packets::git::ensure_repository(cwd)
+        .map_err(|error| not_started(error.to_string(), "Check git and the project folder"))?;
 
     // The folder first, so that the runs that check the request show under its job.
     let job = create_job(cwd)?;

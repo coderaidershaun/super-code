@@ -178,7 +178,9 @@ pub(super) fn wait(place: &JobPlace, store: &Store, timeout: Option<u64>) -> Res
             }
             if !stopped {
                 text.push_str(&unfinished_text(place, store, &packets)?);
-                store.set_job(&place.job, JobField::Status, &"ended")?;
+                if job.as_ref().is_some_and(|job| job.status == "running") {
+                    store.set_job(&place.job, JobField::Status, &"ended")?;
+                }
             }
             return print_to_stdout(&text);
         }
@@ -202,6 +204,12 @@ pub(super) fn wait(place: &JobPlace, store: &Store, timeout: Option<u64>) -> Res
 /// The errors of the store and of stdout.
 pub(super) fn stop(place: &JobPlace, store: &Store) -> Result<(), Error> {
     let packets = packets_of(place, store)?;
+    if store.validated_commit(&place.job)?.is_some() {
+        return Err(job_error(
+            &place.job,
+            "the job has already passed validation. No orchestrators remain to stop",
+        ));
+    }
     let reason = json!({"by": "the person", "reason": "the person asked to stop"});
     store.set_job(&place.job, JobField::StopReason, &reason.to_string())?;
     store.set_job(&place.job, JobField::Status, &"stopped")?;

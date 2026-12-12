@@ -1,6 +1,6 @@
 //! Provides the two switches of the orchestration table, who approves a build and
-//! whether its result is committed onto the person's branch, to support a pipeline
-//! that asks nothing by default so that a project can still turn each step back on.
+//! how its result is delivered, to support unattended work so that the person can
+//! choose how it reaches main after seeing the result.
 
 use serde::Deserialize;
 
@@ -21,10 +21,11 @@ pub enum Confirm {
 /// What happens to a job's result once its clean-up ends.
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Apply {
-    /// super-code brings the job's commits onto the branch the person had
-    /// checked out when the job started. The owner wants every result
-    /// committed, with anything not done named at the end, not asked about.
+    /// Keep one clean result branch and ask how to deliver it.
     #[default]
+    #[serde(rename = "ask")]
+    Ask,
+    /// Replay the job's commits locally on the original branch.
     #[serde(rename = "commit")]
     Commit,
     /// The result stays on the job's own branch.

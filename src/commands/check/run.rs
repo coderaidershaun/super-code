@@ -128,6 +128,7 @@ pub(super) fn done(place: &PacketPlace) -> Result<(), Error> {
     halt::refuse_if_open(&place.store)?;
     place.refuse_unless_working()?;
     place.refuse_unless_orchestrator()?;
+    crate::commands::packets::artefacts::writers_done(&place.store, &place.packet)?;
     let before = rounds::tree_hash(&place.tree);
     let ran = run_all(place, &[], "done")?;
     let said = rounds::count(place, &ran, before)?;

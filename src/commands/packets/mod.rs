@@ -2,6 +2,7 @@
 //! its job, prompt and validation and start it, to support validation shown to the
 //! person once so that every orchestrator is held to what the screen showed.
 
+pub(super) mod artefacts;
 pub(super) mod choice;
 pub mod clean;
 mod mend;
@@ -31,16 +32,13 @@ person reads; then start, then wait.
 With `confirm: person` in config-orchestration.yaml the screen ends with a choice instead,
 and start runs only after confirm, given the hash the screen shows, when the person
 chooses `Build it`. Either way start refuses files, models or a policy changed since ready.
-start prints one JSON line per packet, with its packet, run and tree. A must that
-cannot be met stops the whole request (loop.on_block in config-orchestration.yaml); wait
-then prints why, for the lead to tell the person. Then merge, then verify: a must that
-fails only on the merged tree goes to one agent there, within the table's loop limits;
-when all pass, verify commits the validated work, runs the clean-up (`super-code clean`),
-pushes the job's branch, and commits the result onto the branch the person started on
-(apply: in the table). Its
-message lists first everything not done; the lead shows it and asks nothing. Once the
-result is on the person's branch, the job's worktrees and local branches are removed;
-when it is not, they stay, and remove removes them.
+start prints one JSON line per packet, with its packet, run and tree. An unmet must
+stops the request or the affected packet according to loop.on_block. Wait reports why.
+Then merge and verify. If a must fails only on the merged tree, an agent tries to fix
+it within the configured limits. On success verify commits the work, runs `super-code clean`
+and prepares a single local result branch. The default apply: ask removes temporary
+worktrees and branches, then asks how to deliver the result. Repeat the person's choice
+with `packets finish <N> pr|pr-merge|merge|keep`. Only a PR choice pushes a branch.
 
 Each orchestrator works in its own worktree, beside the repository in <repo>-super-code/<N>/
 (SUPER_CODE_TREES moves it), on the branch super-code/<N>/o<k>, from a snapshot of the
@@ -104,12 +102,19 @@ enum Action {
         #[arg(long = "continue")]
         resume: bool,
     },
-    /// Run every command check again on the merged tree, commit the validated work, clean it up and push it
+    /// Recheck the merged tree, commit and clean the work, then show delivery options
     Verify {
         job: String,
         /// The config to read the clean-up's purposes from [default: default]
         #[arg(long, value_name = "NAME")]
         config: Option<String>,
+    },
+    /// Deliver a prepared result after the person chooses how to finish
+    Finish {
+        /// The number of the job whose result is ready
+        job: String,
+        #[arg(value_enum)]
+        choice: clean::Delivery,
     },
     /// Remove the job's worktrees, local branches and base; refused while its result exists nowhere else
     Remove {
@@ -135,10 +140,26 @@ pub(super) struct JobPlace {
 }
 
 impl JobPlace {
+    /// Only one process should prepare, remove or deliver this job at a time.
+    /// A file lock on the folder goes away even if the process is killed.
+    pub(super) fn lock(&self) -> Result<fs::File, Error> {
+        let file = fs::File::open(&self.dir).map_err(|source| Error::Io {
+            path: self.dir.clone(),
+            source,
+        })?;
+        file.try_lock().map_err(|error| {
+            job_error(&self.job, &format!("cannot lock the job folder: {error}"))
+        })?;
+        Ok(file)
+    }
+
     /// # Errors
     /// [`Error::Job`] when the folder does not exist, [`Error::Io`] when the
     /// project folder cannot be found.
     pub(super) fn of(cwd: &Path, job: &str) -> Result<JobPlace, Error> {
+        if job.is_empty() || !job.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(job_error(job, "expected a job number"));
+        }
         let project = fs::canonicalize(cwd).map_err(|source| Error::Io {
             path: cwd.to_path_buf(),
             source,
@@ -195,6 +216,7 @@ pub fn run(cwd: &Path, options: &PacketsOptions) -> Result<(), Error> {
             &store,
             config.as_deref().unwrap_or(crate::config::DEFAULT_NAME),
         ),
+        Action::Finish { job, choice } => clean::finish(&JobPlace::of(cwd, job)?, &store, *choice),
         Action::Remove { job, force } => merge::remove(&JobPlace::of(cwd, job)?, &store, *force),
         Action::Show { job, all } => screen::show(&JobPlace::of(cwd, job)?, &store, *all),
     }

@@ -125,7 +125,15 @@ pub fn git(fake: &Fake, args: &[&str]) -> String {
 
 /// Makes the project a repository whose one commit holds `kept.txt`.
 pub fn commit_base(fake: &Fake) {
-    git(fake, &["init", "-q"]);
+    commit_files(fake, &[]);
+}
+
+fn commit_files(fake: &Fake, files: &[(&str, &str)]) {
+    git(fake, &["init", "-q", "--initial-branch=main"]);
+    for (name, text) in files {
+        fs::write(fake.project_file(name), text).expect("a file of the base");
+        git(fake, &["add", "--", name]);
+    }
     fs::write(fake.project_file("kept.txt"), "kept\n").expect("kept");
     git(fake, &["add", "kept.txt"]);
     git(fake, &["commit", "-q", "-m", "base"]);
@@ -149,10 +157,7 @@ pub fn packets_of(printed: &str) -> Vec<(i64, PathBuf)> {
 /// the fake orchestrators have ended.
 pub fn started(validation: &str, files: &[(&str, &str)]) -> (Fake, Vec<(i64, PathBuf)>) {
     let fake = ready(validation);
-    for (name, text) in files {
-        fs::write(fake.project_file(name), text).expect("a file of the base");
-    }
-    commit_base(&fake);
+    commit_files(&fake, files);
     fs::write(fake.project_file("draft.txt"), "draft\n").expect("draft");
     let printed = fake.stdout_of(&["packets", "start", "1"]);
     // What a test does next must not depend on how soon the orchestrators end.

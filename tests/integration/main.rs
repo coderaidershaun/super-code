@@ -10,6 +10,7 @@ mod check;
 mod clean;
 mod codebase;
 mod database;
+mod delivery;
 mod entry;
 mod languages;
 mod openings;

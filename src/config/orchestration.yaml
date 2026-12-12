@@ -22,13 +22,12 @@ loop: { block_after: 5, max_rounds: 10, on_block: request }
 #   "Build it" and the lead runs `super-code packets confirm`.
 confirm: none
 
-# What happens to the result when the clean-up ends.
-# commit: super-code brings the job's commits onto the branch you had checked out when the
-#   job started, leaving your uncommitted work uncommitted; when it cannot, the job's branch
-#   stands and the final message says why and how to apply it. A table written before this
-#   key existed behaves as commit.
-# none: the result stays on the job's branch, super-code/<N>/merged.
-apply: commit
+# After cleanup, ask (the default) prepares one local branch and removes temporary
+# branches and worktrees. The lead asks whether to open a PR, open and merge it,
+# merge locally into main or keep the result. Only a PR choice pushes anything.
+# Use commit to apply locally to the starting branch without asking. Use none
+# to keep the original working branches and worktrees for manual inspection.
+apply: ask
 
 # The clean-up of a job, after the validated commit. super-code starts one clean-up
 # orchestrator on the job's branch with these concerns and policy.md. It plans which concerns
