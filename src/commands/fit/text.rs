@@ -117,17 +117,14 @@ pub(super) fn improve_request(
          this model needs them and the order comes from the user.\n\n\
          You may: state the goal and the evidence of done in terms the user already gave; say \
          whether to change things or only report, when the user's words show which; mark pasted \
-         text as data; replace \"never X\" with \"ask before X\" when X is sometimes needed; \
-         remove force words, repetition, thinking instructions and token budgets{}.\n\n\
+         text as data and remove repetition. Preserve prohibitions, permission checks, \
+         resource budgets and conditions verbatim. Never turn a question into permission. \
+         Leave missing decisions unresolved.\n\n\
          If a finding cannot be fixed without inventing facts, leave it and list it as \
          unresolved. Keep the result short: no longer than needed to fix the findings. Reply \
          only with JSON that matches the schema.\n\n\
          Guidance: {}\n\n{never}Findings to fix:\n{}{minors}\n\n{}",
         audience(attended),
-        match attended {
-            true => "",
-            false => "; turn a question to the user into an assumption the agent must state",
-        },
         notes.guide,
         findings.join("\n"),
         quoted(prompt)

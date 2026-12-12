@@ -4,18 +4,57 @@
 
 /// Why the improved prompt is not used, or `None` when it may be.
 pub(super) fn fault(original: &str, improved: &str, fixed_texts: &[&str]) -> Option<String> {
-    if let Some(lost) = exact_tokens(original)
-        .into_iter()
-        .find(|token| !improved.contains(token.as_str()))
+    if improved.trim().is_empty() {
+        return Some("the rewrite is empty".to_owned());
+    }
+    let before_tokens = exact_tokens(original);
+    let after_tokens = exact_tokens(improved);
+    if let Some(lost) = before_tokens
+        .iter()
+        .find(|token| !after_tokens.contains(token))
     {
         return Some(format!("it drops `{lost}`"));
     }
     // A path, command or number the person never wrote is an invented fact.
-    if let Some(added) = exact_tokens(improved)
-        .into_iter()
-        .find(|token| !original.contains(token.as_str()))
+    if let Some(added) = after_tokens
+        .iter()
+        .find(|token| !before_tokens.contains(token))
     {
         return Some(format!("it adds `{added}`"));
+    }
+    // If a protected instruction was paraphrased we cannot prove that
+    // its scope survived. Keep the original in that case.
+    let normal = |text: &str| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let after = normal(improved);
+    for line in original.lines() {
+        for sentence in line.split(". ") {
+            let part = normal(without_list_marker(sentence));
+            let words = format!(" {part} ");
+            if [
+                " never ",
+                " do not ",
+                " must not ",
+                " don't ",
+                " only ",
+                " permission ",
+                " approval",
+                " ask before ",
+                " budget",
+                " at most ",
+                " without ",
+            ]
+            .iter()
+            .any(|phrase| words.contains(phrase))
+                && !after.contains(&part)
+            {
+                return Some("it changes a restriction or permission".to_owned());
+            }
+        }
     }
     let (before, after) = (word_count(original), word_count(improved));
     if after > 2 * before + 150 {
@@ -58,7 +97,7 @@ fn exact_tokens(text: &str) -> Vec<String> {
         .map(without_list_marker)
         .flat_map(|line| line.split(|c: char| c.is_whitespace() || c == '`'))
         .map(|word| word.trim_matches(|c: char| "\"'()[]{}<>,;:!?".contains(c)))
-        .map(|word| word.trim_end_matches('.'))
+        .map(|word| word.trim_end_matches(|c: char| "\"'()[]{}<>,;:!?.".contains(c)))
         .filter(|word| is_exact(word));
     tokens.extend(words.map(str::to_owned));
     tokens.sort();
@@ -108,6 +147,18 @@ mod tests {
                         the command no longer panics.";
         assert_eq!(fault(original, improved, &[]), None, "every name is kept");
 
+        for (before, after) in [
+            ("Never push.", "Ask before you push."),
+            ("Do not change tests.", "Change tests."),
+            ("Use at most 50 tokens.", "Use 50 tokens or more."),
+            ("Use 1 and 12.", "Use 12."),
+            ("Keep x/abc and x/abcd.", "Keep x/abcd."),
+        ] {
+            assert!(
+                fault(before, after, &[]).is_some(),
+                "{before} became {after}"
+            );
+        }
         let original = "Speed up parse.rs by 30 percent.";
         assert_eq!(
             fault(original, "Speed up the parser by 30 percent.", &[]),

@@ -51,6 +51,7 @@ pub(super) fn refuse_past_the_clean_up_cap(cwd: &Path, store: &Store) -> Result<
         .iter()
         .filter(|record| {
             record.run != orchestrator
+                && record.step.as_deref() != Some(crate::commands::decision::step::FIT_PROMPT)
                 && record
                     .parent
                     .and_then(|parent| clean_up_above(&recent, parent))
@@ -102,7 +103,10 @@ pub(super) fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), E
     let Some(packet) = store.packet_by_dir(dir)? else {
         return Ok(());
     };
-    if packet.status == "blocked" || packet.status == "stopped" {
+    if matches!(
+        packet.status.as_str(),
+        "blocked" | "stopped" | "done" | "done_with_shortfalls"
+    ) {
         return Err(Error::CheckRefused {
             reason: format!(
                 "packet {} of job {} is {}; it starts nothing more",
@@ -111,7 +115,7 @@ pub(super) fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), E
         });
     }
     // The orchestrator only reads its worktree; every other run there writes.
-    if plan.purpose == ORCHESTRATION || plan.session.is_some() {
+    if plan.purpose == ORCHESTRATION {
         return Ok(());
     }
     store.close_abandoned_runs()?;

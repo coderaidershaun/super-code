@@ -13,10 +13,10 @@ mod skill_reads;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::fit::{self, FitMode};
+use super::fit::FitMode;
 use super::store_options::StoreOptions;
 use crate::config::is_purpose_name;
-use crate::config::prompt::Receiver;
+
 use crate::error::Error;
 use crate::halt;
 use crate::skills::{self, SkillsError};
@@ -125,10 +125,10 @@ pub struct RunOptions {
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<u64>,
 
-    /// How the prompt of a new session is fitted to its model: none; append, the
+    /// How a standalone prompt is fitted to its model: none; append, the
     /// fixed texts that config-prompt.yaml names for the model, with no model call;
     /// or improve, a check by system-1 and on yes a rewrite by prompt-improve
-    /// [default: append]
+    /// [default: append for a new session]. Agent-to-agent prompts always use improve.
     #[arg(long, value_enum, value_name = "HOW")]
     fit_prompt: Option<FitMode>,
 
@@ -183,6 +183,7 @@ fn purpose_name(text: &str) -> Result<String, String> {
 pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
     let prompt = prompt::read_prompt(options.prompt.as_deref(), options.prompt_file.as_deref())?;
     let store = options.store.open(cwd)?;
+    let cwd = super::profile::project(cwd, &store);
     // The fitting below never fails, so a halt must be met here, not in it.
     crate::halt::refuse_if_open(&store)?;
     let plan = plan::plan(cwd, &options, &store)?;
@@ -193,12 +194,7 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
         skills::check_names(given)?;
     }
     limits::refuse_if_packet_ended(&store, &plan)?;
-    let fit_mode = options.fit_prompt.unwrap_or(FitMode::Append);
-    let (prompt, prompt_fit) = match &plan.session {
-        // A resumed session was fitted when it started.
-        Some(_) => (prompt, None),
-        None => fit_prompt(cwd, &store, &plan, fit_mode, &prompt)?,
-    };
+    let (prompt, prompt_fit) = prompt::prepare(cwd, &store, &plan, options.fit_prompt, &prompt)?;
     let finished = execute(Execution {
         store: &store,
         plan,
@@ -217,48 +213,6 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
         run: finished.run,
         status: finished.status.as_str(),
     })
-}
-
-/// The prompt fitted to the plan's model as `mode` says, and the record of it.
-///
-/// # Errors
-/// The errors of reading the prompt notes.
-fn fit_prompt(
-    cwd: &Path,
-    store: &Store,
-    plan: &Plan,
-    mode: FitMode,
-    prompt: &str,
-) -> Result<(String, Option<serde_json::Value>), Error> {
-    let receiver = Receiver {
-        vendor: plan.vendor.name(),
-        model: Some(plan.model.clone()),
-        effort: Some(plan.effort),
-        attended: false,
-    };
-    let fitted = match mode {
-        FitMode::None => return Ok((prompt.to_owned(), None)),
-        FitMode::Append => fit::append(cwd, &receiver, prompt)?,
-        FitMode::Improve => {
-            let calls = fit::Calls {
-                cwd,
-                store,
-                config: &plan.config,
-                job: plan.job.as_deref(),
-                step: super::decision::step::FIT_PROMPT,
-                subject: "the prompt",
-            };
-            let fitted = fit::improve(&calls, &receiver, prompt);
-            // The record holds the same; stderr tells the caller now.
-            let mut stderr = std::io::stderr();
-            let _ = writeln!(stderr, "note: {}", fitted.note);
-            for advice in &fitted.advice {
-                let _ = writeln!(stderr, "advice: {advice}");
-            }
-            fitted
-        }
-    };
-    Ok((fitted.prompt, Some(fitted.record)))
 }
 
 /// One settled run with its prompt and how it reports.
@@ -295,7 +249,9 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         cwd: &plan.cwd,
         session: plan.session.as_deref(),
         answer_schema: execution.answer_schema,
-        no_subagents: [ORCHESTRATION, CLEAN_ORCHESTRATION].contains(&plan.purpose.as_str()),
+        no_subagents: plan.job.is_some()
+            || halt::calling_run().is_some()
+            || [ORCHESTRATION, CLEAN_ORCHESTRATION].contains(&plan.purpose.as_str()),
     };
 
     let inexact = match plan.vendor.check(&request) {
@@ -324,6 +280,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
             .map_err(|error| no_skills(store, &plan, error))?,
     };
     let prompt = match &ingested {
+        Some(ingested) if execution.answer_schema.is_some() => ingested.inline()? + &prompt,
         Some(ingested) => ingested.preface() + &prompt,
         None => prompt,
     };
@@ -423,7 +380,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         cwd: &plan.cwd,
         stdin,
         env_remove: invocation.env_remove,
-        env_set: environment(store, run, &plan),
+        env_set: environment(store, run, &plan)?,
         timeout_seconds: execution.timeout_seconds,
         packet: plan.packet.as_deref(),
         skills: skill_files,
@@ -450,8 +407,9 @@ pub(in crate::commands) use super::packets::clean::CLEAN_ORCHESTRATION;
 /// What the agent and every tool it starts are told: its own run, so a run it
 /// starts names it as parent; the database and project, so they all record in
 /// one place; and the job and packet it works for.
-fn environment(store: &Store, run: i64, plan: &Plan) -> Vec<(String, String)> {
+fn environment(store: &Store, run: i64, plan: &Plan) -> Result<Vec<(String, String)>, Error> {
     let mut set = vec![(halt::RUN_VARIABLE.to_owned(), run.to_string())];
+    set.push((super::profile::VARIABLE.to_owned(), plan.config.clone()));
     for (name, value) in store.child_environment() {
         set.push((name.to_owned(), value));
     }
@@ -461,7 +419,10 @@ fn environment(store: &Store, run: i64, plan: &Plan) -> Vec<(String, String)> {
     if let Some(packet) = &plan.packet {
         set.push((plan::PACKET_VARIABLE.to_owned(), packet.clone()));
     }
-    set
+    // Delegate through this build even when another version is installed.
+    let (_, path) = super::packets::start::this_binary()?;
+    set.push(("PATH".to_owned(), path.to_string_lossy().into_owned()));
+    Ok(set)
 }
 
 /// A skill that cannot be had is a fault of the workflow, not of the work: the

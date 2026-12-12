@@ -17,6 +17,7 @@ pub mod messages;
 mod orchestration;
 pub mod orchestrators;
 pub mod packets;
+mod profile;
 pub mod run;
 pub mod show;
 pub mod start;

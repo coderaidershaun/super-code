@@ -99,7 +99,12 @@ esac
 /// What a vendor's session, or a `super-code run` around it, sets in the
 /// environment of the commands it runs: a test must not record into the
 /// database of the run it is part of.
-const HARNESS_VARIABLES: [&str; 7] = [
+const HARNESS_VARIABLES: [&str; 12] = [
+    "SUPER_CODE_CONFIG",
+    "SUPER_CODE_JOB",
+    "SUPER_CODE_RUN",
+    "SUPER_CODE_PACKET",
+    "SUPER_CODE_BASE",
     "CLAUDECODE",
     "CLAUDE_EFFORT",
     "CLAUDE_CODE_SESSION_ATTENDED",

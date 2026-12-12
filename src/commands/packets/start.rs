@@ -380,7 +380,7 @@ fn start_one(
         .arg(tree)
         .arg("--prompt-file")
         .arg(&prompt_path)
-        .args(["--fit-prompt", "none"])
+        .args(["--fit-prompt", "append"])
         .current_dir(tree)
         .env("SUPER_CODE_JOB", &packet.job)
         .env("SUPER_CODE_PACKET", &packet.dir)
@@ -426,7 +426,7 @@ fn start_one(
 ///
 /// # Errors
 /// [`Error::Io`] when the binary or the PATH cannot be known.
-pub(super) fn this_binary() -> Result<(PathBuf, std::ffi::OsString), Error> {
+pub(in crate::commands) fn this_binary() -> Result<(PathBuf, std::ffi::OsString), Error> {
     let binary = std::env::current_exe().map_err(|source| Error::Io {
         path: PathBuf::from("super-code"),
         source,

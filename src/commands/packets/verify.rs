@@ -338,7 +338,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
         let mut failures = checked.failures;
         if failures.is_empty() && checked.unfinished.is_empty() {
             let merged = Path::new(&merged);
-            match validated::commit(place, store, merged, &base, &checked.tallies)? {
+            match validated::commit(place, store, merged, &base, &checked.tallies, config)? {
                 Ok(line) => {
                     store.set_job(&place.job, JobField::Status, &"verified")?;
                     text.push_str(&line);

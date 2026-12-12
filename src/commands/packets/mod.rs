@@ -9,7 +9,7 @@ mod merge;
 mod new;
 mod ready;
 mod screen;
-mod start;
+pub(super) mod start;
 mod validated;
 mod verify;
 mod wait;
@@ -17,6 +17,7 @@ mod wait;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::profile;
 use super::store_options::StoreOptions;
 use crate::error::Error;
 use crate::packets::job_dir;
@@ -174,27 +175,28 @@ pub fn run(cwd: &Path, options: &PacketsOptions) -> Result<(), Error> {
     let store = options.store.open(cwd)?;
     match &options.action {
         Action::New { job } => new::run(&JobPlace::of(cwd, job)?, &store),
-        Action::Ready { job, config } => ready::ready(
-            &JobPlace::of(cwd, job)?,
-            &store,
-            config.as_deref().unwrap_or(crate::config::DEFAULT_NAME),
-        ),
+        Action::Ready { job, config } => {
+            let place = JobPlace::of(cwd, job)?;
+            let config = profile::selected(&place.dir, config.as_deref())?;
+            ready::ready(&place, &store, &config)?;
+            profile::remember(&place.dir, &config)
+        }
         Action::Confirm { job, hash, said } => {
             ready::confirm(&JobPlace::of(cwd, job)?, &store, hash, said)
         }
-        Action::Start { job, config } => start::start(
-            &JobPlace::of(cwd, job)?,
-            &store,
-            config.as_deref().unwrap_or(crate::config::DEFAULT_NAME),
-        ),
+        Action::Start { job, config } => {
+            let place = JobPlace::of(cwd, job)?;
+            let config = profile::selected(&place.dir, config.as_deref())?;
+            start::start(&place, &store, &config)
+        }
         Action::Wait { job, timeout } => wait::wait(&JobPlace::of(cwd, job)?, &store, *timeout),
         Action::Stop { job } => wait::stop(&JobPlace::of(cwd, job)?, &store),
         Action::Merge { job, resume } => merge::merge(&JobPlace::of(cwd, job)?, &store, *resume),
-        Action::Verify { job, config } => verify::verify(
-            &JobPlace::of(cwd, job)?,
-            &store,
-            config.as_deref().unwrap_or(crate::config::DEFAULT_NAME),
-        ),
+        Action::Verify { job, config } => {
+            let place = JobPlace::of(cwd, job)?;
+            let config = profile::selected(&place.dir, config.as_deref())?;
+            verify::verify(&place, &store, &config)
+        }
         Action::Remove { job, force } => merge::remove(&JobPlace::of(cwd, job)?, &store, *force),
         Action::Show { job, all } => screen::show(&JobPlace::of(cwd, job)?, &store, *all),
     }

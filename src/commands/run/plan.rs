@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use super::super::config::configs_of;
 use super::RunOptions;
-use crate::config::DEFAULT_NAME;
+use crate::commands::profile;
 use crate::error::Error;
 use crate::store::Store;
 use crate::vendors::{Effort, Vendor, VendorName};
@@ -121,7 +121,7 @@ fn skills_source(cwd: &Path, given: &[String], store: &Store) -> Result<String, 
 
 fn from_config(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, Error> {
     let configs = configs_of(cwd)?;
-    let config = options.config.as_deref().unwrap_or(DEFAULT_NAME);
+    let config = &profile::inherited(options.config.as_deref());
     let resolved = match (&options.purpose, &options.tier) {
         (Some(purpose), _) => configs.resolve(config, purpose)?,
         (None, Some(tier)) => configs.resolve_tier(config, tier)?,
@@ -170,7 +170,22 @@ fn real_path(dir: &str) -> String {
 /// A resumed run continues as it was recorded: the config is not read again,
 /// so a config edited since cannot change a session half way.
 fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error> {
+    store.close_abandoned_runs()?;
     let recorded = store.run(Some(run))?;
+    if let Some(job) = from_environment(JOB_VARIABLE)
+        && recorded.job.as_ref() != Some(&job)
+    {
+        return Err(Error::CheckRefused {
+            reason: "cannot resume a session outside this job".to_owned(),
+        });
+    }
+    if recorded.status == "running" {
+        return Err(Error::CheckRefused {
+            reason: format!(
+                "run {run} is active. Use `super-code message {run} <text>` to steer it"
+            ),
+        });
+    }
     let unknown_vendor = || Error::UnknownVendor {
         run,
         vendor: recorded.vendor.clone(),

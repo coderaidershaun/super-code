@@ -188,13 +188,11 @@ pub(super) mod position {
 /// The errors of [`clean`], of the orchestrator's commands, and of stdout.
 pub fn run(cwd: &Path, options: &CleanOptions) -> Result<(), Error> {
     let store = options.store.open(cwd)?;
-    let config = options
-        .config
-        .as_deref()
-        .unwrap_or(crate::config::DEFAULT_NAME);
+    let config = &crate::commands::profile::inherited(options.config.as_deref());
     let Some(action) = &options.action else {
         let place = JobPlace::of(cwd, options.job.as_deref().unwrap_or_default())?;
-        let cleaned = clean(&place, &store, config)?;
+        let config = crate::commands::profile::selected(&place.dir, options.config.as_deref())?;
+        let cleaned = clean(&place, &store, &config)?;
         return print_to_stdout(&(cleaned.undone + &cleaned.report));
     };
     let (Action::Plan { job, .. } | Action::Keep { job, .. } | Action::Outcome { job, .. }) =

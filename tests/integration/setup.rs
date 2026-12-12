@@ -45,10 +45,12 @@ fn init_sets_a_project_up_once_and_never_overwrites_a_persons_file() {
             "super-code orchestrators --brief-file <job folder>/brief.md",
             "give them a choice they answer with one keystroke",
             "Claude Code: AskUserQuestion; Codex: request_user_input",
-            "Do not ask the person to approve the brief, the build, or the result",
+            "Resolve routine questions from the project",
             "When the screen ends with \"To start:\", run `super-code packets start <N>`",
-            "Ask nothing after it: super-code commits the result onto their branch itself",
-            "The one time you come back to the person with a choice is a stopped request",
+            "super-code sessions <N>",
+            "super-code message <RUN> <TEXT>",
+            "super-code packets finish <N> <choice>",
+            "Never infer permission to publish from approval to build",
         ] {
             assert!(text.contains(said), "the {name} entry lacks `{said}`");
         }

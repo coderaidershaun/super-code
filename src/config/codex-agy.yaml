@@ -1,0 +1,74 @@
+# A complete Codex and Antigravity profile. No purpose falls back to Claude.
+# Check available models with `super-code vendors codex` and `super-code vendors agy`.
+# Keep system-1, prompt-improve, git-commit and all tiers explicit if you edit it.
+# The lead still runs in the session that launched the job.
+
+code-lead:
+  vendor: codex
+  model: gpt-6.2-sol
+  effort: high
+  skills: [agent-prompt-validation]
+
+# Sol plans the build. Neon gets a fresh context to direct cleanup.
+code-orchestration:
+  vendor: codex
+  model: gpt-6.2-sol
+  effort: medium
+  skills: []
+
+code-clean-orchestration:
+  vendor: agy
+  model: gemini-4-neon
+  effort: medium
+  skills: []
+
+git-commit:
+  vendor: codex
+  model: gpt-6-luna
+  effort: high
+  skills: [git-commit]
+
+# Extraction and classification, then routine changes with clear checks.
+tier-small:
+  vendor: codex
+  model: gpt-6-luna
+  effort: high
+  skills: []
+
+tier-standard:
+  vendor: agy
+  model: gemini-4-hydrogen
+  effort: medium
+  skills: []
+
+# Multi-file debugging and design, then the hardest long-running tasks.
+tier-strong:
+  vendor: agy
+  model: gemini-4-neon
+  effort: high
+  skills: []
+
+tier-frontier:
+  vendor: codex
+  model: gpt-6.3-astra
+  effort: medium
+  skills: []
+
+# Use a separate family to challenge a frontier plan.
+tier-challenger:
+  vendor: agy
+  model: gemini-4-carbon
+  effort: high
+  skills: []
+
+prompt-improve:
+  vendor: codex
+  model: gpt-6.2-sol
+  effort: medium
+  skills: []
+
+system-1:
+  vendor: codex
+  model: gpt-6-luna
+  effort: high
+  skills: []

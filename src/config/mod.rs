@@ -32,6 +32,8 @@ pub fn tier_purpose(tier: &str) -> String {
     format!("tier-{tier}")
 }
 const DEFAULT_TEXT: &str = include_str!("default.yaml");
+pub const MIXED_PROFILE: &str = "codex-agy";
+const MIXED_TEXT: &str = include_str!("codex-agy.yaml");
 
 /// Whether `text` is the default config exactly as `super-code` writes it.
 #[must_use]
@@ -175,11 +177,38 @@ impl Configs {
     /// # Errors
     /// [`ConfigError::Write`].
     pub fn write_default(&self) -> Result<bool, ConfigError> {
+        self.write_missing(DEFAULT_NAME, DEFAULT_TEXT)
+    }
+
+    /// Installs the Claude-free profile as the default for a fresh project.
+    /// Existing projects keep their settings and get a named profile.
+    ///
+    /// # Errors
+    /// Returns the path of any file that could not be written.
+    pub fn write_mixed(&self) -> Result<(&'static str, bool), ConfigError> {
         let path = self.path(DEFAULT_NAME);
+        let name =
+            if !path.exists() || fs::read_to_string(path).is_ok_and(|text| text == MIXED_TEXT) {
+                DEFAULT_NAME
+            } else {
+                MIXED_PROFILE
+            };
+        Ok((name, self.write_missing(name, MIXED_TEXT)?))
+    }
+
+    fn write_missing(&self, name: &str, text: &str) -> Result<bool, ConfigError> {
+        let path = self.path(name);
         if path.exists() {
             return Ok(false);
         }
-        let written = ensure_folder(&self.folder).and_then(|()| fs::write(&path, DEFAULT_TEXT));
+        let written = ensure_folder(&self.folder)
+            .and_then(|()| {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+            })
+            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
         written.map_err(|source| ConfigError::Write { path, source })?;
         Ok(true)
     }

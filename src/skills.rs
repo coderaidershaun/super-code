@@ -26,6 +26,13 @@ pub enum SkillsError {
     )]
     NotInstalled { skills: String },
 
+    #[error("failed to read the decision skill at {}", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("failed to run `super-skills call {tool}`")]
     Run {
         tool: &'static str,
@@ -219,6 +226,24 @@ pub fn ingest(root: &Path, skills: &[String]) -> Result<Option<Ingested>, Skills
 }
 
 impl Ingested {
+    /// A schema-only decision cannot open a skill with a tool. Supply the
+    /// exact installed text in config order, without exposing a working tree.
+    ///
+    /// # Errors
+    /// A skill's entry file could not be read.
+    pub fn inline(&self) -> Result<String, SkillsError> {
+        let mut text =
+            String::from("Follow these skills for the structured answer. Use no tools.\n");
+        for name in &self.skills {
+            let path = self.dir.join(name).join("SKILL.md");
+            let skill = std::fs::read_to_string(&path)
+                .map_err(|source| SkillsError::Read { path, source })?;
+            text.push_str(&format!("\n{skill}\n"));
+        }
+        text.push_str("Your task follows.\n\n");
+        Ok(text)
+    }
+
     /// The fixed text put before the caller's prompt: the path of each
     /// skill's `SKILL.md`, never the text of a skill.
     #[must_use]

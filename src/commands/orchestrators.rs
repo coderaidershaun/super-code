@@ -9,11 +9,11 @@ use serde_json::{Value, json};
 
 use super::decision::{Ask, PURPOSE, decide};
 use super::fields::field;
+use super::profile;
 use super::run::LABEL_LIMIT;
 use super::run::prompt::read_prompt;
 use super::stdout::print_to_stdout;
 use super::store_options::StoreOptions;
-use crate::config::DEFAULT_NAME;
 use crate::error::Error;
 use crate::packets::{ORCHESTRATORS_FILE, job_of_dir};
 
@@ -86,7 +86,12 @@ pub fn run(cwd: &Path, options: &OrchestratorsOptions) -> Result<(), Error> {
     let brief = read_prompt(options.brief.as_deref(), options.brief_file.as_deref())?;
     let store = options.store.open(cwd)?;
     let text = format!("{INSTRUCTION}\n\n<brief>\n{}\n</brief>", brief.trim());
-    let job = job_folder(options.brief_file.as_deref()).and_then(|folder| job_of_dir(&folder));
+    let folder = job_folder(options.brief_file.as_deref());
+    let job = folder.as_deref().and_then(job_of_dir);
+    let config = match &folder {
+        Some(dir) => profile::selected(dir, options.config.as_deref())?,
+        None => profile::inherited(options.config.as_deref()),
+    };
     let decided = decide(
         cwd,
         &store,
@@ -94,7 +99,7 @@ pub fn run(cwd: &Path, options: &OrchestratorsOptions) -> Result<(), Error> {
             purpose: PURPOSE,
             label: Some("how many orchestrators?"),
             step: Some(super::decision::step::COUNT_ORCHESTRATORS),
-            config: options.config.as_deref().unwrap_or(DEFAULT_NAME),
+            config: &config,
             text: &text,
             schema: &schema(),
             retries: 2,

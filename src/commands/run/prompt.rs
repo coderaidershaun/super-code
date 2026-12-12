@@ -2,7 +2,12 @@
 //! prompts so that a caller never has to quote one into a command line.
 
 use std::fs;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
+
+use super::Plan;
+use crate::commands::fit::{self, FitMode};
+use crate::config::prompt::Receiver;
+use crate::store::Store;
 use std::path::Path;
 
 use crate::error::Error;
@@ -42,4 +47,93 @@ fn read_stdin() -> Result<String, Error> {
         .read_to_string(&mut prompt)
         .map_err(|source| Error::PromptStdin { source })?;
     Ok(prompt)
+}
+
+/// The prompt for an agent in this workflow. The job text of a new packet
+/// already passed system-1 at ready. Internal decisions use execute directly
+/// and must never ask a second decision whether to improve the first one.
+pub(super) fn prepare(
+    cwd: &Path,
+    store: &Store,
+    plan: &Plan,
+    requested: Option<FitMode>,
+    prompt: &str,
+) -> Result<(String, Option<serde_json::Value>), Error> {
+    let delegated = crate::halt::calling_run().is_some()
+        || (plan.job.is_some()
+            && (plan.session.is_some()
+                || plan.purpose.starts_with("tier-") && plan.step.is_none()));
+    let mode = if delegated {
+        FitMode::Improve
+    } else {
+        requested.unwrap_or(if plan.session.is_none() {
+            FitMode::Append
+        } else {
+            FitMode::None
+        })
+    };
+    let (mut text, record) = fit_prompt(cwd, store, plan, mode, prompt)?;
+    if delegated || plan.job.is_some() {
+        let role = plan.role.as_deref().unwrap_or(&plan.purpose);
+        text = format!(
+            "You are the {role} agent via {} CLI ({} at {} effort). \
+             Read `super-code inbox` before starting, between work stages and before reporting. \
+             Follow updates within the assigned scope. If you delegate, use only `super-code run`, \
+             never native subagents. Use `super-code sessions` to find job runs and \
+             `super-code message <RUN> <TEXT>` to steer active descendants.\n\n{text}",
+            plan.vendor.facts().binary,
+            plan.model,
+            plan.effort.as_str()
+        );
+    }
+    Ok((text, record))
+}
+
+/// The prompt fitted to the plan's model as `mode` says, and the record of it.
+///
+/// # Errors
+/// The errors of reading the prompt notes.
+fn fit_prompt(
+    cwd: &Path,
+    store: &Store,
+    plan: &Plan,
+    mode: FitMode,
+    prompt: &str,
+) -> Result<(String, Option<serde_json::Value>), Error> {
+    let receiver = Receiver {
+        vendor: plan.vendor.name(),
+        model: Some(plan.model.clone()),
+        effort: Some(plan.effort),
+        attended: false,
+    };
+    let fitted = match mode {
+        FitMode::None => return Ok((prompt.to_owned(), None)),
+        FitMode::Append => fit::append(cwd, &receiver, prompt)?,
+        FitMode::Improve => {
+            let calls = fit::Calls {
+                cwd,
+                store,
+                config: &plan.config,
+                job: plan.job.as_deref(),
+                step: crate::commands::decision::step::FIT_PROMPT,
+                subject: "the prompt",
+            };
+            let mut fitted = fit::improve(&calls, &receiver, prompt);
+            // Only the caller's task is rewritten. Always add the configured
+            // operating instructions afterwards on delegated turns.
+            if crate::halt::calling_run().is_some() || plan.job.is_some() {
+                let appended = fit::append(cwd, &receiver, &fitted.prompt)?;
+                fitted.record["texts"] = appended.record["texts"].clone();
+                fitted.prompt = appended.prompt;
+            }
+            // The record holds the same; stderr tells the caller now.
+            let mut stderr = std::io::stderr();
+            let _ = writeln!(stderr, "note: {}", fitted.note);
+            for advice in &fitted.advice {
+                let _ = writeln!(stderr, "advice: {advice}");
+            }
+            fitted
+        }
+    };
+    Ok((fitted.prompt, Some(fitted.record)))
 }

@@ -81,7 +81,7 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
     let store = options.store.open(cwd)?;
     // The fitting below never fails, so a halt must be met here, not in it.
     crate::halt::refuse_if_open(&store)?;
-    let config = options.config.as_deref().unwrap_or(DEFAULT_NAME);
+    let config = &super::profile::inherited(options.config.as_deref());
     let default_config = Configs::of(cwd).path(DEFAULT_NAME);
     let had_default = default_config.exists();
     // The lead's skills first: without them it runs the whole job worse and
@@ -103,6 +103,18 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
 
     // The folder first, so that the runs that check the request show under its job.
     let job = create_job(cwd)?;
+    let id = job
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    super::profile::remember(&job, config)?;
+    let details = serde_json::json!({
+        "vendor": receiver.vendor.as_str(), "model": receiver.model,
+        "effort": receiver.effort.map(|effort| effort.as_str()), "skills": lead.agent.skills,
+    });
+    write(&job.join(super::profile::LEAD_FILE), &details.to_string())?;
+    write(&job.join("prompt.md"), request)?;
+    store.ensure_job(id, &job.display().to_string())?;
     let calls = Calls {
         cwd,
         store: &store,
@@ -117,7 +129,6 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
         warn(&format!("advice: {advice}"));
     }
 
-    write(&job.join("prompt.md"), request)?;
     if !had_default {
         // The confirmation screen tells the person the file is new to this job.
         note_config_created(&job, &default_config)?;

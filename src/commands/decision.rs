@@ -10,11 +10,11 @@ use jsonschema::Validator;
 use serde_json::{Deserializer, Value};
 
 use super::config::configs_of;
+use super::profile;
 use super::run::prompt::read_prompt;
 use super::run::{Execution, Finished, JOB_VARIABLE, Plan, execute};
 use super::stdout::print_line_to_stdout;
 use super::store_options::StoreOptions;
-use crate::config::DEFAULT_NAME;
 use crate::error::Error;
 use crate::store::Store;
 use crate::vendors::AnswerSchema;
@@ -130,13 +130,13 @@ pub fn run(cwd: &Path, options: DecisionOptions) -> Result<(), Error> {
     let text = read_prompt(options.prompt.as_deref(), None)?;
     let store = options.store.open(cwd)?;
     let decided = decide(
-        cwd,
+        profile::project(cwd, &store),
         &store,
         &Ask {
             purpose: PURPOSE,
             label: options.label.as_deref(),
             step: Some(step::ASK),
-            config: options.config.as_deref().unwrap_or(DEFAULT_NAME),
+            config: &profile::inherited(options.config.as_deref()),
             text: &text,
             schema: &schema,
             retries: options.retries,

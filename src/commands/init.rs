@@ -38,6 +38,10 @@ one line for each config checked, then, after a blank line, where the default co
 whether this run wrote it, then where the records are. The models in the default config are
 super-code's considered defaults: edit .super-code/config-default.yaml to choose your own.")]
 pub struct InitOptions {
+    /// Use Codex and Antigravity without Claude. Keeps an existing default and adds a named config
+    #[arg(long, value_parser = [crate::config::MIXED_PROFILE])]
+    profile: Option<String>,
+
     /// The Postgres database that keeps this project's records, as a URL; init keeps it for every later command [default: .super-code/runs.db, a SQLite file]
     #[arg(long, value_name = "URL")]
     database_url: Option<String>,
@@ -56,9 +60,13 @@ pub struct InitOptions {
 pub fn run(cwd: &Path, options: &InitOptions) -> Result<(), Error> {
     let database = database(cwd, options.database_url.as_deref());
     let configs = Configs::of(cwd);
-    let wrote_config = configs.write_default()?;
+    let (name, wrote_config) = if options.profile.is_some() {
+        configs.write_mixed()?
+    } else {
+        (DEFAULT_NAME, configs.write_default()?)
+    };
     let written = [
-        (wrote_config, configs.path(DEFAULT_NAME)),
+        (wrote_config, configs.path(name)),
         (prompt::write_default(cwd)?, prompt::path(cwd)),
         (orchestration::write_default(cwd)?, orchestration::path(cwd)),
     ];
@@ -78,22 +86,26 @@ pub fn run(cwd: &Path, options: &InitOptions) -> Result<(), Error> {
     let checked = config::check_all(cwd);
 
     if !inside_git(cwd) {
-        // A note, not an error: the configs and the command are still of use,
-        // and `packets start` refuses with the same advice.
         let _ = writeln!(
             std::io::stderr(),
-            "note: this folder is not in a git repository; a job needs one for its worktrees \
-             and its commit, so run `git init` before the first job"
+            "note: this folder is not in a git repository. The first job will initialize Git here."
         );
     }
-    let path = std::path::absolute(configs.path(DEFAULT_NAME))
-        .unwrap_or_else(|_| configs.path(DEFAULT_NAME));
+    let path = std::path::absolute(configs.path(name)).unwrap_or_else(|_| configs.path(name));
     let connected = database.and_then(connect);
     let said = connected.as_deref().unwrap_or_default();
-    print_to_stdout(&format!(
-        "\n{}{said}",
-        config_statement(&path, wrote_config)
-    ))?;
+    let statement = match (options.profile.as_ref(), name) {
+        (None, _) => config_statement(&path, wrote_config),
+        (Some(_), DEFAULT_NAME) => format!(
+            "Codex and Antigravity are the default in {}.\n",
+            path.display()
+        ),
+        (Some(_), _) => format!(
+            "Kept the existing default. Use `super-code start --config {name}` to select {}.\n",
+            path.display()
+        ),
+    };
+    print_to_stdout(&format!("\n{statement}{said}"))?;
     connected
         .and(installed)
         .and(mapped)
