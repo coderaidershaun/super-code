@@ -222,7 +222,7 @@ fn without_times(line: &str) -> String {
         let field = |part: &str| match part.split_once('=') {
             Some((key, _)) if key.ends_with("_at") => format!("{key}=<time>"),
             // A wall time, such as 0m01s, runs from a first start to a last end.
-            _ if is_minutes(part.trim_end_matches(',')) => "<minutes>".to_owned(),
+            _ if is_duration(part.trim_end_matches(['.', ',', ':', ')'])) => "<minutes>".to_owned(),
             _ => part
                 .split('-')
                 .map(
@@ -253,7 +253,16 @@ fn without_times(line: &str) -> String {
     Value::Object(record).to_string()
 }
 
-fn is_minutes(word: &str) -> bool {
+#[test]
+fn report_punctuation_does_not_expose_wall_times_or_hide_a_changed_value() {
+    assert_eq!(
+        without_times("0m01s. 2m34s, 4m02s: 123m06s) 7m2s 0m01x"),
+        "<minutes> <minutes> <minutes> <minutes> 7m2s 0m01x"
+    );
+}
+
+/// Match the precise minutes and two-digit seconds used by the report.
+fn is_duration(word: &str) -> bool {
     word.strip_suffix('s')
         .and_then(|rest| rest.split_once('m'))
         .is_some_and(|(minutes, seconds)| {
