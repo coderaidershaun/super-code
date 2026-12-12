@@ -18,8 +18,8 @@ static FACTS: Facts = Facts {
     title: "Codex CLI",
     binary: "codex",
     proof: "real-run",
-    effort: "-c model_reasoning_effort=\"<level>\". super-code refuses a level that Codex's \
-             own model catalog does not list for the model; Codex's API rejects the rest",
+    effort: "-c model_reasoning_effort=\"<level>\". Use low, medium, high, xhigh or max where \
+             listed. The Codex catalog can include other levels outside this CLI's range",
     models: "a slug of Codex's model catalog, such as gpt-6-luna",
     constrains_answer: true,
     refused_schema_keywords: // Proved by a real run: "uniqueItems is not permitted when strict is true".

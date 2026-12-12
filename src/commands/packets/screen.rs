@@ -64,8 +64,8 @@ impl Setup {
         let check = describe(&configs.resolve(config, decision::PURPOSE)?.agent);
         let rewrite = describe(&configs.resolve(config, fit::IMPROVE_PURPOSE)?.agent);
         let commit = configs.resolve(config, "git-commit")?;
-        let commit = if commit.file == "built-in" {
-            "automatic subject".to_owned()
+        let commit = if commit.file == "built-in" || commit.agent.skills.is_empty() {
+            "generated locally".to_owned()
         } else {
             describe(&commit.agent)
         };
