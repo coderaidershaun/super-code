@@ -1,10 +1,160 @@
-//! Provides a job's progress lines, to support the watch summary so that
-//! the home preview and the open job can share the same steps.
+//! Provides the eight stages of a job, to support demonstrations in watch so that
+//! the selected job's next step is visible without opening any agent.
 
-use ratatui::text::Line;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 
-use super::data::WatchData;
+use super::data::{JobData, WatchData};
+use super::theme;
+use super::view::ellipsis;
 
-pub(super) fn job_lines(_data: &WatchData, _id: &str, _width: u16) -> Vec<Line<'static>> {
-    Vec::new()
+/// Keep the complete sentence short enough for half a typical terminal.
+const STEPS: [(&str, &str); 8] = [
+    ("Brief", "Define the goal."),
+    ("Plan", "Split work by feature."),
+    ("Prepare", "Set tasks and checks."),
+    ("Build", "Implement and test."),
+    ("Merge", "Combine the branches."),
+    ("Verify", "Retest and commit."),
+    ("Review", "Refine and recheck."),
+    ("Deliver", "Keep, open PR or merge."),
+];
+
+const DONE: Color = Color::Indexed(114);
+const CURRENT: Color = Color::Indexed(220);
+const PENDING: Color = Color::Indexed(245);
+
+/// The number of completed stages is also the index of the next one.
+/// A run ending does not prove its packet passed. Likewise a merged
+/// worktree still has to pass the combined checks.
+struct Progress {
+    done: usize,
+    paused: bool,
+    note: String,
+}
+
+impl Progress {
+    fn of(data: &WatchData, job: &JobData) -> Self {
+        let more = data.details.get(&job.id);
+        let status = job.status.as_deref().unwrap_or("preparing");
+        let total = job.packets.len();
+        let complete = job
+            .packets
+            .iter()
+            .filter(|p| matches!(p.status.as_str(), "done" | "done_with_shortfalls"))
+            .count();
+        let failed = job.packets.iter().any(|p| {
+            matches!(
+                p.status.as_str(),
+                "blocked" | "failed" | "stopped" | "unfinished"
+            )
+        });
+        let done = match status {
+            "finished" | "applied" => STEPS.len(),
+            "removed" if more.is_some_and(|more| more.delivered.is_some()) => STEPS.len(),
+            "awaiting_delivery" => 7,
+            "verified" | "cleaning" => 6,
+            "merged" => 5,
+            "ended" | "running" if total > 0 && total == complete => 4,
+            "confirmed" | "running" | "ended" => 3,
+            _ if job.base.is_some() => 3,
+            _ if total > 0 || more.is_some_and(|more| more.planned) => 2,
+            _ if more.is_some_and(|more| more.brief) => 1,
+            _ => 0,
+        };
+        let stopped = matches!(status, "blocked" | "stopped" | "removed");
+        let paused = done < STEPS.len()
+            && (stopped
+                || (done == 3 && failed)
+                || !data.halts.is_empty()
+                || data.unreadable.is_some());
+        let note = match STEPS.get(done) {
+            None => match more.and_then(|more| more.delivered.as_deref()) {
+                Some("pr") => "Pull request opened",
+                Some("pr_merged") => "Pull request merged",
+                Some("kept") => "Branch kept locally",
+                Some("merged" | "applied") => "Merged",
+                _ => "Complete",
+            }
+            .to_owned(),
+            Some((name, _)) if paused => format!("Paused at {name}"),
+            Some(_) if done == 7 => "Awaiting delivery choice".to_owned(),
+            Some(_) if done == 3 && total > 0 => format!("Build · {complete}/{total} tasks passed"),
+            Some((name, _)) => format!("Now · {name}"),
+        };
+        Self { done, paused, note }
+    }
+
+    fn step(&self, index: usize, width: usize) -> Vec<Span<'static>> {
+        let (name, description) = STEPS[index];
+        let (color, style) = if index < self.done {
+            (DONE, Style::new())
+        } else if index == self.done && !self.paused {
+            (
+                CURRENT,
+                Style::new().fg(CURRENT).add_modifier(Modifier::BOLD),
+            )
+        } else {
+            (PENDING, theme::dim())
+        };
+        let number = index + 1;
+        let label = format!("{number} {name:<7} ");
+        let room = width.saturating_sub(2 + label.len());
+        let mut spans = vec![
+            Span::styled("● ", Style::new().fg(color)),
+            Span::styled(ellipsis(&label, width.saturating_sub(2)), style),
+        ];
+        if room > 0 {
+            spans.push(Span::styled(
+                ellipsis(description, room),
+                if index == self.done {
+                    Style::new()
+                } else {
+                    theme::dim()
+                },
+            ));
+        }
+        spans
+    }
+}
+
+pub(super) fn job_lines(data: &WatchData, id: &str, width: u16) -> Vec<Line<'static>> {
+    let Some(job) = data.job(id) else {
+        return Vec::new();
+    };
+    let width = usize::from(width);
+    let progress = Progress::of(data, job);
+    let title = if width < 46 {
+        format!("Workflow {}/{}  ", progress.done, STEPS.len())
+    } else {
+        format!("Workflow  {}/{} done  ", progress.done, STEPS.len())
+    };
+    let note_style = match (progress.paused, progress.done == STEPS.len()) {
+        (true, _) => theme::halt(),
+        (_, true) => Style::new().fg(DONE),
+        _ => Style::new().fg(CURRENT),
+    };
+    let mut lines = vec![Line::from(vec![
+        Span::styled(ellipsis(&title, width), theme::header()),
+        Span::styled(
+            ellipsis(&progress.note, width.saturating_sub(title.len())),
+            note_style,
+        ),
+    ])];
+    // Two numbered columns read down then across. Keep the second close
+    // to the first on ultrawide displays, and one sentence per line on narrow ones.
+    let split = width >= 76;
+    let rows = if split { STEPS.len() / 2 } else { STEPS.len() };
+    let column = if split { (width / 2).min(52) } else { width };
+    for index in 0..rows {
+        let mut line = Line::from(progress.step(index, column));
+        if split {
+            line.push_span(" ".repeat(column.saturating_sub(line.width())));
+            for span in progress.step(index + rows, column) {
+                line.push_span(span);
+            }
+        }
+        lines.push(line);
+    }
+    lines
 }

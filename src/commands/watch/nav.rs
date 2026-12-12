@@ -176,7 +176,7 @@ impl WatchData {
         };
         match run.purpose.as_str() {
             "code-orchestration" => return Kind::Orchestrator,
-            "system-1" | "prompt-improve" => return Kind::Decision,
+            "system-1" | "prompt-improve" | "git-commit" => return Kind::Decision,
             "code-clean-orchestration" => return Kind::CleanUp,
             _ => {}
         }

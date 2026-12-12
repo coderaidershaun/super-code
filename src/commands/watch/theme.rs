@@ -93,7 +93,8 @@ pub fn selected_text() -> Style {
 pub fn job_status(status: &str) -> (&'static str, Style) {
     match status {
         "running" | "cleaning" => ("▶", fg(AMBER).add_modifier(Modifier::BOLD)),
-        "created" => ("○", fg(SLATE)),
+        "awaiting_delivery" => ("◇", fg(AMBER)),
+        "created" | "written" => ("○", fg(SLATE)),
         "confirmed" => ("◇", fg(PURPLE)),
         "merged" | "applied" => ("◆", fg(ORCHID)),
         "verified" | "ended" => ("✓", fg(GREEN)),

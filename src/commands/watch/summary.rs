@@ -131,14 +131,19 @@ fn lines(
                     Some(run) => theme::run_status(&run.status),
                     None => theme::job_status(&value),
                 };
-                (label, format!("{mark} {value}"), style)
+                let status = match value.as_str() {
+                    "written" => "planning",
+                    "awaiting_delivery" => "ready for delivery",
+                    other => other,
+                };
+                (label, format!("{mark} {status}"), style)
             }
             "request" if full_name => continue,
             "assigned" => {
-                let count = run.map_or_else(
-                    || data.row_text(node).map_or(0, |row| row.skill_count),
-                    |run| run.skills.len(),
-                );
+                let count = match node {
+                    Node::Job(id) => data.lead_skills(id).map_or(0, <[String]>::len),
+                    Node::Run(_) => run.map_or(0, |run| run.skills.len()),
+                };
                 let label = format!("skills ({count})");
                 push_fact(&mut lines, width, &label, &value, theme::accent());
                 continue;

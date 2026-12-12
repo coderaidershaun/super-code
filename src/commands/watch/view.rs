@@ -197,6 +197,7 @@ pub fn skills_of(run: &RunRecord) -> Vec<(String, bool)> {
 pub fn step_word(run: &RunRecord) -> Option<&'static str> {
     use crate::commands::decision::step;
     match run.step.as_deref()? {
+        "git-commit" => Some("commit"),
         step::FIT_REQUEST => Some("fit request"),
         step::FIT_JOB => Some("fit job"),
         step::FIT_PROMPT => Some("fit prompt"),
@@ -214,6 +215,7 @@ pub fn step_sentence(run: &RunRecord) -> Option<String> {
         _ => format!("Checks whether {what} needs a rewrite for {who}."),
     };
     Some(match run.step.as_deref()? {
+        "git-commit" => "Suggests a subject for the verified changes.".to_owned(),
         step::FIT_REQUEST => fit("your request", "the lead"),
         step::FIT_JOB => fit("the brief", "its orchestrator"),
         step::FIT_PROMPT => fit("this prompt", "its agent"),
@@ -277,18 +279,16 @@ impl WatchData {
                     word: None,
                     state: job.status.clone().unwrap_or_else(|| "preparing".to_owned()),
                     is_live: self.is_live(node),
-                    model: dash(),
+                    model: self
+                        .lead(id)
+                        .and_then(|lead| lead.model.as_deref())
+                        .map_or_else(dash, |model| short_model(model).to_owned()),
                     time: first.map_or_else(dash, |run| short_started(&run.started_at)),
                     tokens: total_text(&spent),
                     spend: spend_text(&spent),
                     hit: hit_text(spent.tokens),
                     detail: job.request.clone().unwrap_or_else(dash),
-                    skill_count: self
-                        .runs
-                        .iter()
-                        .filter(|run| run.job.as_deref() == Some(id))
-                        .map(|run| run.skills.len())
-                        .sum(),
+                    skill_count: self.lead_skills(id).map_or(0, <[String]>::len),
                 })
             }
             Node::Run(id) => {

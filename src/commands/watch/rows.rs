@@ -103,7 +103,12 @@ fn state_span(row: &RowText) -> Span<'static> {
         Kind::Job => theme::job_status(&row.state),
         _ => theme::run_status(&row.state),
     };
-    Span::styled(format!("{glyph} {}", row.state), style)
+    let state = match row.state.as_str() {
+        "awaiting_delivery" => "decide",
+        "written" => "planning",
+        other => other,
+    };
+    Span::styled(format!("{glyph} {state}"), style)
 }
 
 /// The style of plain text on a row: bright when the row is selected.
@@ -251,9 +256,9 @@ pub fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &Nav) {
     // less important columns before cutting off the model name.
     let model_width = rows
         .iter()
-        .filter_map(|row| match row.node {
-            Node::Run(id) => data.run(id).map(model_of),
-            Node::Job(_) => None,
+        .filter_map(|row| match &row.node {
+            Node::Run(id) => data.run(*id).map(model_of),
+            Node::Job(id) => data.lead(id)?.model.as_deref(),
         })
         .map(|model| text_width(short_model(model)))
         .max()

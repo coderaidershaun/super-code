@@ -139,12 +139,31 @@ pub struct JobData {
     pub policy_hash: Option<String>,
 }
 
+/// Job-folder evidence supplements the job status during planning and delivery.
+/// Old jobs may lack the lead's assignment record.
+#[derive(Debug, Default)]
+pub(super) struct Details {
+    pub(super) brief: bool,
+    pub(super) planned: bool,
+    pub(super) delivered: Option<String>,
+    pub(super) lead: Option<Lead>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub(super) struct Lead {
+    pub(super) vendor: String,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) skills: Vec<String>,
+}
+
 /// Everything the view shows, read at one moment.
 #[derive(Debug, Default)]
 pub struct WatchData {
     /// Newest first.
     pub runs: Vec<RunRecord>,
     pub jobs: Vec<JobData>,
+    pub(super) details: HashMap<String, Details>,
     /// Each open halt as `code: message`.
     pub halts: Vec<String>,
     /// The repository and the records the data was read from, so a view of
@@ -175,6 +194,7 @@ impl WatchData {
         let mut data = WatchData {
             runs,
             jobs,
+            details: HashMap::new(),
             halts,
             store,
             unreadable: None,
@@ -214,6 +234,7 @@ impl WatchData {
         store.close_abandoned_runs()?;
         let runs = store.newest_runs_in_brief(NEWEST_RUNS)?;
         let mut jobs = Vec::new();
+        let mut details = HashMap::new();
         for job in store.jobs()? {
             let packets = store
                 .packets(&job.id)?
@@ -232,6 +253,25 @@ impl WatchData {
                     Some(format!("{title} {}", step.status))
                 })
                 .collect();
+            let folder = Path::new(&job.dir);
+            let lead = fs::read(folder.join(crate::commands::profile::LEAD_FILE))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            let delivered = steps
+                .iter()
+                .find(|step| {
+                    step.step == "delivery" || (step.step == "apply" && step.status == "applied")
+                })
+                .map(|step| step.status.clone());
+            details.insert(
+                job.id.clone(),
+                Details {
+                    brief: folder.join(crate::packets::BRIEF_FILE).is_file(),
+                    planned: folder.join(crate::packets::ORCHESTRATORS_FILE).is_file(),
+                    delivered,
+                    lead,
+                },
+            );
             jobs.push(JobData {
                 request: first_line_of(&Path::new(&job.dir).join("prompt.md")),
                 id: job.id,
@@ -252,6 +292,7 @@ impl WatchData {
             .collect();
         let source = format!("{} ({})", store.shown(), store.project().repo);
         let mut data = WatchData::new(runs, jobs, halts, source);
+        data.details = details;
         // A job that `start` made and no packet has yet has only its folder.
         let folder = store.folder();
         for job in data.jobs.iter_mut().filter(|job| job.status.is_none()) {
@@ -262,6 +303,15 @@ impl WatchData {
 
     pub fn run(&self, id: i64) -> Option<&RunRecord> {
         self.index.get(&id).map(|at| &self.runs[*at])
+    }
+
+    pub(super) fn lead(&self, id: &str) -> Option<&Lead> {
+        self.details.get(id)?.lead.as_ref()
+    }
+
+    /// The lead's assignments as they were when the job started.
+    pub fn lead_skills(&self, id: &str) -> Option<&[String]> {
+        self.lead(id).map(|lead| lead.skills.as_slice())
     }
 
     pub fn job(&self, id: &str) -> Option<&JobData> {

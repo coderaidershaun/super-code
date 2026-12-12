@@ -188,6 +188,28 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
         "{preview}"
     );
     assert!(!preview.contains("test-tdd"), "{preview}");
+    assert!(preview.contains("Workflow  3/8 done") && preview.contains("8 Deliver"));
+    assert!(text.contains("Workflow  3/8 done") && text.contains("Build"));
+    let mut lead = sample();
+    use crate::commands::watch::data::{Details, Lead};
+    lead.details.insert(
+        "1".to_owned(),
+        Details {
+            lead: Some(Lead {
+                vendor: "codex".to_owned(),
+                model: Some("gpt-test".to_owned()),
+                effort: Some("high".to_owned()),
+                skills: vec!["lead-kit".to_owned()],
+            }),
+            ..Details::default()
+        },
+    );
+    let job_row = lead.row_text(&job_one).unwrap();
+    assert_eq!(job_row.skill_count, 1);
+    assert_eq!(job_row.model, "gpt-test");
+    let home_text = screen(&lead, &home, 80, 24).join("\n");
+    assert!(home_text.contains("gpt-test") && !home_text.contains("lead-kit"));
+    assert!(pages(&lead, nav.clone(), 80, 24).contains("lead-kit"));
     // Varying model names need room when several vendors share a table.
     let mut varied = sample();
     varied
@@ -209,6 +231,7 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
     assert!(help.contains("Scroll the summary") && help.contains("Assigned count"));
     let (scroll, rows) = render(&data, &worker, 80, 24);
     assert!(rows[3].contains("status") && rows[4].contains("model"));
+    assert!(!rows.join("\n").contains("Workflow"));
     assert!(
         rows[5].contains("skills (3)")
             && rows[5].contains("code-essentials-kit, ✓test-tdd, code-simplicity")
@@ -447,3 +470,6 @@ fn the_screen_draws_facts_trees_halts_patterns_and_decisions_at_any_size() {
         "the last crumb is cut"
     );
 }
+
+#[path = "workflow_tests.rs"]
+mod workflow_tests;

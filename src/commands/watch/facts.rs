@@ -138,6 +138,17 @@ impl WatchData {
             ),
             ("request", or_dash(job.request.as_ref())),
         ];
+        if let Some(lead) = self.lead(id) {
+            let mut description = lead.vendor.clone();
+            if let Some(model) = &lead.model {
+                description.push_str(&format!(" · {model}"));
+            }
+            if let Some(effort) = &lead.effort {
+                description.push_str(&format!(" · {effort} effort"));
+            }
+            facts.push(("lead", description));
+            facts.push(("assigned", list_text(&lead.skills)));
+        }
         if let Some(reason) = &job.stop_reason {
             facts.push(("stopped", reason.clone()));
         }
