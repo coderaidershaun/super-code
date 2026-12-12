@@ -31,15 +31,51 @@ pub(super) fn fault(original: &str, improved: &str, fixed_texts: &[&str]) -> Opt
             .to_lowercase()
     };
     let after = normal(improved);
+    // An added action can contradict a restriction even when the rewrite
+    // quotes that restriction faithfully. Prefer the original if in doubt.
+    let before = normal(original);
+    for action in [
+        "push",
+        "publish",
+        "deploy",
+        "merge",
+        "delete",
+        "overwrite",
+        "approved",
+        "authorized",
+        "authorised",
+        "permitted",
+    ] {
+        let occurrences = |text: &str| {
+            text.split(|c: char| !c.is_alphanumeric())
+                .filter(|word| *word == action)
+                .count()
+        };
+        if occurrences(&after) > occurrences(&before) {
+            return Some(format!("it adds an action or permission (`{action}`)"));
+        }
+    }
     for line in original.lines() {
         for sentence in line.split(". ") {
             let part = normal(without_list_marker(sentence));
-            let words = format!(" {part} ");
+            let words = format!(
+                " {} ",
+                part.replace('’', "'")
+                    .replace(['.', ',', ':', '!', '?', ';'], " ")
+            );
             if [
                 " never ",
                 " do not ",
                 " must not ",
                 " don't ",
+                " cannot ",
+                " read-only ",
+                " read only ",
+                " no edits ",
+                " no changes ",
+                " no writes ",
+                " no push ",
+                " forbidden ",
                 " only ",
                 " permission ",
                 " approval",
@@ -123,7 +159,7 @@ fn is_exact(word: &str) -> bool {
     let is_number = has_digit
         && word
             .chars()
-            .all(|c| c.is_ascii_digit() || ".,%-:".contains(c));
+            .all(|c| c.is_ascii_digit() || ".,%-:$€£".contains(c));
     let is_file_name = word.rsplit_once('.').is_some_and(|(stem, extension)| {
         stem.len() > 1
             && (1..=5).contains(&extension.len())
@@ -149,6 +185,11 @@ mod tests {
 
         for (before, after) in [
             ("Never push.", "Ask before you push."),
+            ("Never push.", "Never push. Now push the change."),
+            ("Read-only: review the files.", "Modify the files."),
+            ("Don’t edit.", "Edit."),
+            ("Review the report.", "The change is approved."),
+            ("Spend $5.", "Spend $50."),
             ("Do not change tests.", "Change tests."),
             ("Use at most 50 tokens.", "Use 50 tokens or more."),
             ("Use 1 and 12.", "Use 12."),

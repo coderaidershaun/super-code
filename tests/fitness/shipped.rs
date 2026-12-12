@@ -62,6 +62,12 @@ fn the_shipped_configs_agree_with_each_other_with_the_repository_and_with_the_re
         ".super-code/config-default.yaml differs from src/config/default.yaml; copy it over"
     );
 
+    assert_eq!(
+        read(".super-code/config-codex-agy.yaml"),
+        read("src/config/codex-agy.yaml"),
+        "the named mixed profile must match the one installed by init"
+    );
+
     // The policy names only commands that exist, keeps to its budget, and the
     // repository's own copy is the one super-code writes.
     let purposes = default_purposes();

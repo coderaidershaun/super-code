@@ -17,6 +17,8 @@ super-code watch                         # in another terminal
 
 With a fresh profile, start the job in Codex with `$super-code <request>` or in Claude Code or Antigravity with `/super-code <request>`. The active session remains the lead. The mixed profile covers every delegated purpose, including decisions, cleanup, commit messages and the challenger, without calling Claude. Check availability with `super-code vendors codex` and `super-code vendors agy`.
 
+This repository includes the named `codex-agy` profile. To run a job here without using Claude for delegated work, start in Codex and use `super-code start --vendor codex --config codex-agy "<request>"`.
+
 **Upgrading an existing project.** Init preserves edited configs. If a different default already exists, `init --profile codex-agy` writes `.super-code/config-codex-agy.yaml`. Use `super-code start --vendor codex --config codex-agy "<request>"` to select it. The job remembers that choice across commands and worktrees. To make it the default for every new job, review and copy its routes to `config-default.yaml`. Missing purposes in a partial profile inherit from the project default, then the built-in config. This can select a different vendor.
 
 To adopt the new delivery question, set `apply: ask` in `.super-code/config-orchestration.yaml`. Update super-skills before adding `git-commit` to a route. Review existing `policy.md` and `config-prompt.yaml` against the [shipped files](src/config). Use `init --force` to replace the generated entry commands after saving any customizations.
@@ -30,7 +32,7 @@ Select a job with ↑ or ↓. The summary shows its goal, status and current sta
 ```text
  job 3 · Count words from standard input
  status         ▶ running
- Workflow  3/8 done  Build · 1/2 tasks passed
+ Workflow  3/8 done  Build · 1/2 complete
  ● 1 Brief   Define the goal.          ● 5 Merge   Combine the branches.
  ● 2 Plan    Split work by feature.    ● 6 Verify  Retest and commit.
  ● 3 Prepare Set tasks and checks.     ● 7 Review  Refine and recheck.
@@ -191,7 +193,7 @@ super-code packets finish <N> keep|pr|pr-merge|merge
 super-code sessions <N>
 super-code message <RUN> "<text>"
 super-code inbox [--peek <RUN>] [--all]
-super-code run --tier <tier> [--skills a,b] [--effort <level>] --label "<task>" "<prompt>"
+super-code run --tier <tier> [--summary] [--skills a,b] [--effort <level>] --label "<task>" "<prompt>"
 super-code check list | run [ID...] | done                  # the orchestrator: its packet's checks
 super-code check pass <ID> --evidence "<where, and what>"
 super-code check fail <N-ID> --reason "<why>" | block <M-ID> --reason "<why>"
@@ -233,7 +235,7 @@ Super Code looks for the nearest `.super-code` directory, then the Git root, the
 
 ### Runs and decisions
 
-For a new agent choose `--purpose` or `--tier`. `--skills a,b` replaces the route's skills up to `skills_max`. `--label` is one line of up to 40 characters. `--vendor`, `--model` and `--effort` override individual fields and the record keeps their configured values. `--timeout SECONDS` bounds a run. `--allow-inexact` records the reason for accepting an otherwise unsupported combination.
+For a new agent choose `--purpose` or `--tier`. Use `--summary` when delegating to keep only the launch, session, error and result events in the caller's context. The full trace remains available through `super-code show <RUN> --events`. `--skills a,b` replaces the route's skills up to `skills_max`. `--label` is one line of up to 40 characters. `--vendor`, `--model` and `--effort` override individual fields and the record keeps their configured values. `--timeout SECONDS` bounds a run. `--allow-inexact` records the reason for accepting an otherwise unsupported combination.
 
 Skills come from `super-skills call ingest`. Ordinary sessions receive a short list of `SKILL.md` paths in `<cwd>/.super-skills/`. A resumed worker keeps its original assignments. Schema-only decisions can receive inline instructions without file access.
 

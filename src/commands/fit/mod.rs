@@ -172,7 +172,7 @@ pub(in crate::commands) fn try_improve(
             text: &text::check_request(&notes, prompt, receiver.attended),
             schema: &text::check_schema(&notes),
             retries: 2,
-            timeout_seconds: None,
+            timeout_seconds: Some(super::decision::CHECK_SECONDS),
             job: calls.job,
         },
     )?;
@@ -237,7 +237,7 @@ pub(in crate::commands) fn try_improve(
             text: &text::improve_request(&notes, &majors, prompt, receiver.attended),
             schema: &text::improve_schema(),
             retries: 2,
-            timeout_seconds: None,
+            timeout_seconds: Some(super::decision::CHECK_SECONDS),
             job: calls.job,
         },
     )?;

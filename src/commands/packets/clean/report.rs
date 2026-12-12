@@ -78,10 +78,17 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
             cleanup.gate.by_word
         ));
     }
+    text.push_str(&super::super::delegation::report(store, job, false)?);
     let mut all_runs = Vec::new();
     let mut wall = 0;
     let mut ends = String::new();
-    for step in store.clean_steps(job)? {
+    let steps = store.clean_steps(job)?;
+    let plan = steps
+        .iter()
+        .find(|s| s.step == "plan")
+        .map(|s| s.detail.clone());
+    let mut skipped = Vec::new();
+    for step in steps {
         let line = match step.step.as_str() {
             "orchestrate" => {
                 let mut runs = Vec::new();
@@ -119,6 +126,12 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
             ),
             name => {
                 let title = name.trim_start_matches("concern:");
+                // A skipped concern normally stores the entire plan as its
+                // reason. Show the plan once, even when many do not apply.
+                if step.status == "not-applicable" && plan.as_ref() == Some(&step.detail) {
+                    skipped.push(title.to_owned());
+                    continue;
+                }
                 match step.detail.is_empty() {
                     true => format!("concern {title}: {}", step.status),
                     false => format!("concern {title}: {}: {}", step.status, step.detail),
@@ -127,6 +140,12 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
         };
         text.push_str(&line);
         text.push('\n');
+    }
+    if !skipped.is_empty() {
+        text.push_str(&format!(
+            "Not applicable in this plan: {}.\n",
+            skipped.join(", ")
+        ));
     }
     text.push_str(&ends);
     text.push_str(&format!(

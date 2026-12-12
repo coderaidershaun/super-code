@@ -26,6 +26,7 @@ use crate::vendors::probe::find_on_path;
 use crate::vendors::{AnswerSchema, Effort, PROMPT_SLOT, PromptVia, Request, VendorName};
 pub(in crate::commands) use plan::{JOB_VARIABLE, MEND, Plan, RESOLVE};
 pub(in crate::commands) use pump::Finished;
+pub(in crate::commands) use recorder::Output;
 use recorder::Recorder;
 
 /// Run the coding agent a purpose is configured for, headless with all permissions; stream and record the run.
@@ -121,6 +122,10 @@ pub struct RunOptions {
     #[arg(long)]
     allow_inexact: bool,
 
+    /// Print only started, session, error and result. `show --events` keeps the full stream
+    #[arg(long)]
+    summary: bool,
+
     /// Stop the run when it takes longer than this
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<u64>,
@@ -200,7 +205,11 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
         plan,
         prompt,
         allow_inexact: options.allow_inexact,
-        prints_events: true,
+        output: if options.summary {
+            Output::Summary
+        } else {
+            Output::All
+        },
         timeout_seconds: options.timeout,
         resumed_from: options.resume,
         answer_schema: None,
@@ -221,7 +230,7 @@ pub(in crate::commands) struct Execution<'a> {
     pub(in crate::commands) plan: Plan,
     pub(in crate::commands) prompt: String,
     pub(in crate::commands) allow_inexact: bool,
-    pub(in crate::commands) prints_events: bool,
+    pub(in crate::commands) output: Output,
     pub(in crate::commands) timeout_seconds: Option<u64>,
     pub(in crate::commands) resumed_from: Option<i64>,
     pub(in crate::commands) answer_schema: Option<AnswerSchema<'a>>,
@@ -345,7 +354,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
     let recorder = Recorder {
         store,
         run,
-        prints_events: execution.prints_events,
+        output: execution.output,
         cost_before,
     };
     recorder.emit(&Event::Started {

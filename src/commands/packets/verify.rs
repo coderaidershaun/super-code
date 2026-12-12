@@ -6,7 +6,6 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::super::run::ORCHESTRATION;
 use super::super::stdout::print_to_stdout;
 use super::mend::{Failure, Mending};
 use super::merge::{FINISHED, started};
@@ -18,7 +17,6 @@ use crate::packets::runner::{Place, run_check};
 use crate::packets::validation::Level;
 use crate::packets::{VALIDATION_FILE, read_validation};
 use crate::store::{CheckRecord, JobField, NewCheck, PacketRecord, RunRecord, Store};
-use crate::vendors::VendorName;
 
 /// How many musts a packet's validation holds.
 fn validation_musts(packet: &PacketRecord) -> usize {
@@ -92,57 +90,6 @@ fn descends(runs: &[RunRecord], run: &RunRecord, first: i64) -> bool {
             .and_then(|other| other.resumed_from);
     }
     false
-}
-
-/// A worker can bypass the CLI as easily as an orchestrator. Examine the
-/// tool calls of every packet run, including resumed workers.
-fn outside_lines(store: &Store, packets: &[PacketRecord]) -> Result<String, Error> {
-    let mut seen = Vec::new();
-    let mut unknown = Vec::new();
-    for packet in packets {
-        for run in store.runs_of_packet(&packet.job, &packet.id)? {
-            let names = VendorName::from_stored(&run.vendor)
-                .map(|vendor| vendor.vendor().facts().subagent_tools)
-                .unwrap_or_default();
-            if names.is_empty() {
-                if !unknown.contains(&run.vendor) {
-                    unknown.push(run.vendor);
-                }
-                continue;
-            }
-            let mut used = 0;
-            for (_, body) in store.events_after(run.run, 0)? {
-                let event: Value = serde_json::from_str(&body).unwrap_or_default();
-                let name = event["name"].as_str().unwrap_or_default();
-                if event["type"] == "tool_call" && names.contains(&name) {
-                    used += 1;
-                }
-            }
-            if used > 0 {
-                let role = match run.purpose.as_str() {
-                    ORCHESTRATION => "orchestrator",
-                    purpose => purpose,
-                };
-                let times = if used == 1 {
-                    "once".to_owned()
-                } else {
-                    format!("{used} times")
-                };
-                seen.push(format!(
-                    "run {} ({} {role}) used its own sub-agent tool {times}",
-                    run.run, packet.id
-                ));
-            }
-        }
-    }
-    let mut text = match seen.is_empty() {
-        true => "Outside super-code: none seen.".to_owned(),
-        false => format!("Outside super-code: {}.", seen.join("; ")),
-    };
-    if !unknown.is_empty() {
-        text.push_str(&format!(" ({} runs: cannot tell.)", unknown.join(", ")));
-    }
-    Ok(text)
 }
 
 /// What one pass of every check over the merged tree found.
@@ -334,8 +281,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
     loop {
         let checked = check_all(store, &packets, &checked_in, &base)?;
         let mut text = format!("{head}{}", checked.text);
-        text.push_str(&outside_lines(store, &packets)?);
-        text.push('\n');
+        text.push_str(&super::delegation::report(store, &place.job, true)?);
         text.push_str(&super::super::chosen::report_blocks(
             store,
             job.policy_hash.as_deref(),

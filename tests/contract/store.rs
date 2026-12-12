@@ -432,3 +432,34 @@ fn a_store_of_an_older_version_keeps_its_runs_and_one_of_another_version_is_refu
         );
     }
 }
+
+#[test]
+fn a_compact_handoff_keeps_session_and_result_and_records_every_tool_event() {
+    let fake = Fake::replaying("claude", "claude_tool.jsonl");
+    let compact = events(&fake.stdout_of(&[
+        "run",
+        "--purpose",
+        "ask-claude",
+        "--summary",
+        "Check and report.",
+    ]));
+    let full = events(&fake.stdout_of(&["show", "1", "--events"]));
+    assert!(full.len() > compact.len());
+    assert_eq!(only(&compact, "started")["run"], 1);
+    assert_eq!(
+        only(&compact, "session")["session_id"],
+        "00000000-0000-4000-8000-000000000101"
+    );
+    assert_eq!(only(&compact, "result")["final_message"], "done");
+    assert!(full.iter().any(|event| event["type"] == "tool_call"));
+    let expected: Vec<_> = full
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event["type"].as_str(),
+                Some("started" | "session" | "error" | "result")
+            )
+        })
+        .collect();
+    assert_eq!(compact, expected);
+}

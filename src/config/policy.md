@@ -27,7 +27,7 @@ Choose the first matching pattern in steps 1–4, then apply steps 5–7. Prefer
 
 Record the choice before the first worker. Run `super-code check pattern <pattern> --step <N> --reason "<why>"` with `--add critic` or `--add challenger` when needed. During cleanup use `super-code clean plan "<why>" --concerns <titles>` and one writer at a time.
 
-Use `super-code run --tier <tier> --label "<task>" --why "<reason>" --prompt-file <path>`. Add `--role reader`, `critic`, `challenger` or `candidate` when applicable. For a small bounded JSON question use `super-code decision`. Resolve vendors through the active profile. Codex, Antigravity and Claude can each direct another through this CLI. Never invoke a provider directly, its native agent tools, a model API or an SDK.
+Use `super-code run --tier <tier> --summary --label "<task>" --why "<reason>" --prompt-file <path>`. This keeps the session ID, errors and result in your context. Read `super-code show <RUN> --events` for the full tool trace when needed. Add `--role reader`, `critic`, `challenger` or `candidate` when applicable. For a small bounded JSON question use `super-code decision`. Resolve vendors through the active profile. Codex, Antigravity and Claude can each direct another through this CLI. Never invoke a provider directly, its native agent tools, a model API or an SDK.
 
 For parallel writers, use `super-code tree new --label <task>` for each and pass the returned path as `--cwd`. Inspect each diff before `super-code tree merge <path>`. Merge only selected work and rerun checks. Leave commits, project branches, cleanup and delivery to the workflow. Workers must never push, open pull requests or merge into main themselves.
 
@@ -42,7 +42,7 @@ Use these `super-code` commands with the job's local run IDs.
 | `inbox` | Read pending messages before starting, after long commands and before handoff. |
 | `inbox --peek <RUN> --all` | Inspect a worker's messages and read status without acknowledging anything. |
 | `show <RUN>` | Inspect the recorded result before deciding what to do next. |
-| `run --resume <RUN> "<follow-up>"` | Continue an ended session on the original CLI when supported. |
+| `run --resume <RUN> --summary "<follow-up>"` | Continue an ended session on the original CLI when supported. |
 
 Messages are cooperative. Check that the worker acted on a correction. If an urgent change cannot wait for a poll, the lead can stop the job with `super-code packets stop <JOB>`. Keep secrets out of prompts and messages. Use small reversible assumptions within scope. Report missing authority or an unresolved material choice to the lead. Honor explicit user decisions.
 

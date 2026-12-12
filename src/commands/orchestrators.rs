@@ -103,7 +103,7 @@ pub fn run(cwd: &Path, options: &OrchestratorsOptions) -> Result<(), Error> {
             text: &text,
             schema: &schema(),
             retries: 2,
-            timeout_seconds: None,
+            timeout_seconds: Some(super::decision::CHECK_SECONDS),
             job: job.as_deref(),
         },
     )?;

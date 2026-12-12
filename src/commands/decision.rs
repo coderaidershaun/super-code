@@ -64,6 +64,10 @@ const RETRY_RULE: &str = "Answer again with one JSON value that fits it, and not
 /// The purpose whose vendor, model and effort answer every decision.
 pub const PURPOSE: &str = "system-1";
 
+/// Bound each internal classification or rewrite. A CLI that never returns
+/// must not block the launch or recovery of an unattended job indefinitely.
+pub(super) const CHECK_SECONDS: u64 = 180;
+
 /// Put after the text for a vendor with no schema option of its own.
 const ANSWER_RULE: &str = "Answer with one JSON value that fits this JSON Schema, and nothing \
                            else: no prose, no code fence.";
@@ -238,7 +242,7 @@ pub(in crate::commands) fn decide(
             plan,
             prompt,
             allow_inexact: false,
-            prints_events: false,
+            output: super::run::Output::Silent,
             timeout_seconds: ask.timeout_seconds,
             resumed_from: previous.as_ref().map(|run| run.run),
             answer_schema: Some(answer_schema),

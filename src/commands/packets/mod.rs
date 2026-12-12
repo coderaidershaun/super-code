@@ -5,6 +5,7 @@
 pub(super) mod artefacts;
 pub(super) mod choice;
 pub mod clean;
+mod delegation;
 mod mend;
 mod merge;
 mod new;

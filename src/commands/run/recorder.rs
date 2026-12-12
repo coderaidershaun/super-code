@@ -1,17 +1,22 @@
-//! Provides the one place a run's events leave from, to support the rule that
-//! what is printed is what is stored so that `watch` and `show` replay a run exactly.
+//! Provides one event recorder, to support concise handoffs between agents
+//! so that `watch` and `show` still see every event regardless of stdout.
 
 use super::super::stdout::print_line_to_stdout;
 use crate::error::Error;
 use crate::store::Store;
 use crate::vendors::event::{Event, Stream};
 
+/// Always store every event. Internal decisions have their own JSON output.
+pub(in crate::commands) enum Output {
+    All,
+    Summary,
+    Silent,
+}
+
 pub(super) struct Recorder<'a> {
     pub(super) store: &'a Store,
     pub(super) run: i64,
-    /// Print each event. A command whose stdout is its own answer records
-    /// the events without printing them.
-    pub(super) prints_events: bool,
+    pub(super) output: Output,
     /// What the session cost before this run, for a vendor that reports a
     /// resumed session's whole cost: taken off, so each run holds its own.
     pub(super) cost_before: f64,
@@ -34,17 +39,25 @@ pub(super) fn session_cost(store: &Store, resumed_from: Option<i64>) -> Result<f
 }
 
 impl Recorder<'_> {
-    /// Stores the event, then prints it as one JSON line.
+    /// Store first, then forward the selected events as individual JSON lines.
     ///
     /// # Errors
     /// [`Error::Store`] and [`Error::Stdout`].
     pub(super) fn emit(&self, event: &Event) -> Result<(), Error> {
         let body = encode(event);
         self.store.add_event(self.run, &body)?;
-        if !self.prints_events {
-            return Ok(());
+        match self.output {
+            Output::Silent => Ok(()),
+            Output::Summary
+                if matches!(
+                    event,
+                    Event::Text { .. } | Event::ToolCall { .. } | Event::ToolResult { .. }
+                ) =>
+            {
+                Ok(())
+            }
+            _ => print_line_to_stdout(&body),
         }
-        print_line_to_stdout(&body)
     }
 
     /// Stores a line of the vendor untouched, in its own table: never among

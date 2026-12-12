@@ -138,13 +138,32 @@ fn verification_reports_native_delegation_by_an_antigravity_worker() {
     )
     .assert()
     .success();
+    // A job run outside a packet (for example, a review agent) must also
+    // appear in the final report, even with only summary events on stdout.
+    fake.super_code(&[
+        "run",
+        "--tier",
+        "standard",
+        "--summary",
+        "--vendor",
+        "agy",
+        "--model",
+        "gemini-4-hydrogen",
+        "--role",
+        "critic",
+        "Review the files.",
+    ])
+    .env("SUPER_CODE_JOB", "1")
+    .assert()
+    .success();
     fake.set("stdout", &crate::support::streams::claude_stream("done"));
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");
     fake.stdout_of(&["packets", "merge", "1"]);
     let report = fake.stdout_of(&["packets", "verify", "1"]);
     assert!(
-        report.contains("(o1 tier-standard) used its own sub-agent tool once"),
+        report.contains("(o1 tier-standard) used its own sub-agent tool once")
+            && report.contains("(job tier-standard) used its own sub-agent tool once"),
         "{report}"
     );
 }

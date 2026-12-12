@@ -89,9 +89,8 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
         "keep-2 (ergonomics): discarded changes kept.txt, which the job did not change; name it with --outside to keep it\n",
     );
     has("concern review: nothing\n");
-    has(
-        "concern architecture: not-applicable: prune, ergonomics, smells, tests; freehand; prune by one tier-small agent\n",
-    );
+    has("Not applicable in this plan: architecture, commenting.\n");
+    assert_eq!(report.matches("prune by one tier-small agent").count(), 1);
     assert_eq!(
         git(&fake, &["ls-remote", "--heads", "origin"]),
         "",
