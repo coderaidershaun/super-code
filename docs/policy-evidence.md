@@ -1,92 +1,132 @@
-# The evidence behind the policy
+# Delegation and prompt policy audit
 
-For each rule of `src/config/policy.md`: what was measured or said, on which models and tasks, its strength, and its source as `[Sn]` of the policy's list, or by link. Researched on 2026-12-09 from the pages and papers themselves.
+Reviewed 12 December 2026. The [runtime policy](../src/config/policy.md) tells an orchestrator how to act. This audit explains the decisions, what the CLI enforces and what still depends on the agent. The [earlier delegation research](policy-research.md) and [prompt experiments](prompt-research.md) remain available for comparison.
 
-Strength: **strong** = several studies or a vendor's own measurements agree, on current coding agents; **moderate** = one good study, or vendor guidance without numbers; **weak** = a small or indirect study; **judgement** = no study settles it.
+## Use Codex and Antigravity with limited Claude credits
 
-Most 2026 papers are preprints on few tasks: read their effect sizes as a direction.
+From the project root, check both installations and prepare the project.
 
-## Choose
+```sh
+super-code vendors codex
+super-code vendors agy
+super-code init --profile codex-agy
+super-code config check
+```
 
-**Several agents buy time, not quality.** A five-agent team reached one agent's score sooner and at higher cost; teams scored higher only by spending more tokens [S1]. Kim et al., 260 configurations, three model families: multi-agent designs were 2 to 15% worse on SWE-bench Verified, and gains shrank once one agent passed about 45% [S2]. OpenAI, Google and GitHub all say to start with one agent. Strong.
+On a fresh project this installs the [mixed profile](../src/config/codex-agy.yaml) as the default. If an existing default differs, initialization preserves it and supplies a named profile. In that case launch the job from a Codex lead with `super-code start --vendor codex --config codex-agy '<request>'`. For a fresh default use `super-code start --vendor codex '<request>'`. The lead is the session already in front of the user. Starting from a Claude session still consumes that session's credits.
 
-1. **`harnessed`** for many small, alike jobs that a program checks. Anthropic: Haiku suits "high-volume ... work with checkable outputs"; on coding, Haiku subagents were no better than lowering the effort of the larger model [S3]. OpenAI says the same of Luna. Moderate.
-2. **`fan-out`** only for parts that share no files, each with its own check, at most 5. Sixteen agents on one task fixed the same bug and overwrote each other until a check split the failures [S4]. Claude Code: same-file edits and dependent work go to one session; start with 3 to 5 agents [S5]. Only when finishing sooner is worth several times the cost: a team reached one agent's score sooner but at higher cost [S1], and GitHub says parallel work pays only when coordinating costs less than the time saved [S6]. Moderate.
-3. **`reader`** for a wide read whose raw text is not needed later; one reader per hypothesis for a bug with no clear cause. Breadth-first research gained from sub-agents that each return a short summary [S7]; Claude Code recommends competing investigators for an unclear root cause, with no numbers [S5]. Moderate for the reader, weak for hypotheses.
-4. **`freehand`**, and a bounded change in one area is one agent. Claude Code with sub-agents lost 24 points on SWE-bench Verified (Li et al., https://arxiv.org/abs/2610.10263); every multi-agent design lost on it in [S2]. For work larger than one context: a feature file with pass or fail, notes and commits, read by fresh sessions, stopped agents from declaring the job done early [S8]; a chain of fresh sessions progressed faster than one long session (Lyu et al., https://arxiv.org/abs/2611.33893). Strong for the bounded change, moderate for the state file.
+**Check the routes on the ready screen.** A named config inherits missing purposes from the project's default, then from built-in defaults. The mixed profile specifies every shipped purpose, including the two prompt decisions, the commit decision, cleanup and an explicit challenger. No configured route requires Claude. A [contract test](../tests/contract/configs.rs) detects a future purpose that would reintroduce a fallback. Explicit overrides, a different lead or local edits can still change the provider. A catalog entry alone does not establish authentication, balance or entitlement.
 
-5. **Additions.** A critic in a fresh context, with the task and the diff and able to run checks, added 4 to 10 points on Terminal-Bench and SWE-bench at 1.0 to 1.25 times the cost, across seven open-weight models; a cheaper critic was enough [S10]. Agents grading their own work praise it, and a separate skeptical evaluator works better [S11]. A reviewer pays only beyond what the model does reliably alone [S11]. Moderate. **Challenger** for costly or irreversible work: GitHub's rubber duck runs on a different model, mainly on the plan before a non-trivial change, because it is "less likely to share the same blind spots" [S9]; a second top-tier model finds partly different errors, a weak one adds nothing (Song, https://arxiv.org/abs/2610.01471). Not measured on real migrations or security work. Judgement.
+## How to choose a model
 
-6. **Start tier.** Anthropic's default for agent work is Opus 5.5 at medium; Fable 5.2 is for long-horizon work or when Opus at higher effort falls short [S3]. Google: Hydrogen for routine edits and parallel workers, Neon for multi-file work, Carbon when Neon gets stuck [S14]. A `critic`, `challenger` or `reader` never runs below its tier's configured effort: Opus 5.5 at low scored 34 points lower on defect search than at medium [S3], and a reviewer's miss has no check to catch it. Moderate. Neither models nor experts predict a task's difficulty or cost from its description (Bai et al., https://arxiv.org/abs/2604.22750), and models chose effort no better than chance [S12]. Moderate.
+These are starting points by task. The [default profile](../src/config/default.yaml) keeps the Claude aliases. The [mixed profile](../src/config/codex-agy.yaml) selects the exact IDs below. Each cell gives the model and effort.
 
-7. **The ladder.** Tune effort before adding a model: "most workloads end there" [S3]. Where a task is checkable, running at a low effort and re-running only the failures at a higher one passed slightly more tasks than all at high, for about half the cost [S3]. Sun et al., eight models including GPT-5.6 Sol and Claude Sonnet 5 on Terminal-Bench and SWE-Bench Pro: low then escalate matched or beat fixed top effort at 9 to 17% lower cost; part of the gain is simply a second attempt [S12]. Strong for effort first.
-   - Rung 1, resume once: external feedback is the self-correction that works (Huang et al., https://arxiv.org/abs/2310.01798). Moderate.
-   - Rung 2, a fresh agent with a summary of what failed: a new attempt conditioned on summaries of earlier ones raised Claude Opus 4.5 from 70.9 to 77.6% on SWE-bench Verified [S13]; a long conversation that takes a wrong turn rarely recovers (Laban et al., https://arxiv.org/abs/2505.06120). Moderate.
-   - Rung 3, a tier higher: Anthropic and Google both escalate the model only after the lower one at higher effort fails [S3, S14]. Moderate.
-   - Rung 4, best-of-n of two at frontier: parallel attempts with selection gave sizeable gains for frontier coding agents [S13]; selection by tests is capped by tests that pass wrong code (Stroebl et al., https://arxiv.org/abs/2411.17501), and a third of test-passing patches broke review constraints (SWE-Gate), hence the critic as tie-break. Against it: Anthropic found re-running failures at the same high setting "scores about the same, for more money" [S3]. Weak to moderate; the count of two is judgement.
-   - Block, never weaken a check: tests verify, they do not define; report a wrong test instead of working around it [S15]. Strong.
+| Purpose | Work assigned | Claude | Codex and Antigravity |
+| --- | --- | --- | --- |
+| `code-lead` | Interpret the request and coordinate delivery in the current session | opus high | gpt-6.2-sol high |
+| `code-orchestration` | Plan one packet, delegate work and judge evidence | opus medium | gpt-6.2-sol medium |
+| `code-clean-orchestration` | Review the validated result in a fresh context | opus medium | gemini-4-neon medium |
+| `tier-small` | Extract facts, classify or repeat one checked transformation | haiku medium | gpt-6-luna high |
+| `tier-standard` | Build a bounded feature, fix or test with known acceptance criteria | sonnet medium | gemini-4-hydrogen medium |
+| `tier-strong` | Diagnose subtle failures across files or choose among competing designs | opus medium | gemini-4-neon high |
+| `tier-frontier` | Resolve difficult cross-service defects or large, coupled migrations | fable high | gpt-6.3-astra medium |
+| `tier-challenger` | Independently challenge a costly decision or result | falls back to frontier | gemini-4-carbon high |
+| `system-1` | Classify a prompt or answer a bounded JSON question | haiku high | gpt-6-luna high |
+| `prompt-improve` | Correct major prompt defects without changing requirements | sonnet medium | gpt-6.2-sol medium |
+| `git-commit` | Propose a subject under the configured commit skill | haiku medium | gpt-6-luna high |
 
-## Patterns
+The lead row supplies skills and context for the initial prompt. It cannot change the model of a running interactive session. Choose by the cost of **an independently verified result**, including retries and review.
 
-**Do not use debate** between agents: at matched budget, debate does not beat majority voting, and agents switch from right to wrong under peer pressure [S16]; no vendor recommends it. Strong for reasoning tasks; untested on coding. **No chains of agents handing prose on:** sequential planning lost 39 to 70% with multi-agent designs [S2]. Google's planner-executor pair shares one conversation, which is no hand-off. Moderate. **No small agent for hard code:** small models fail mainly on hard tasks (Zhou et al., https://arxiv.org/abs/2611.24324), and Haiku sub-agents were no better than a lower effort [S3]. Moderate.
+### Why these routes
 
-**Critic from `standard` up, able to run the checks:** the critics of [S10] were cheaper than the authors; a reviewer that could not run code made a stronger author's work worse (https://arxiv.org/abs/2607.21656). Moderate.
+- **The coordinator needs judgment.** On Anthropic's defect search spanning more than one context, Opus 5.5 directing Sonnet 5.5 workers achieved a similar score at roughly a third less cost than a separate default-effort Opus session per part. Switching the coordinator to Fable 5.2 raised cost by 19% for a similar score. That experiment supports trying a capable coordinator with cheaper workers on separable work. It supplies no universal saving for coding or other vendors. [Anthropic's cost and intelligence measurements](https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence).
+- **Effort depends on the model.** Anthropic suggests medium for routine Haiku 5.5 work, high for strict instructions, medium for well-specified Sonnet 5.5 tool work, medium as the Opus 5.5 default and high as the Fable 5.2 starting point. These are API recommendations. Super Code passes an explicit effort to Claude Code and uses the returned model where available. [Anthropic's effort guide](https://platform.claude.com/docs/en/build-with-claude/effort).
+- **Codex handles both ends of the workload.** OpenAI recommends Luna for focused repeatable jobs, Sol for everyday coding and planning from several sources, and Astra for demanding end-to-end problems. Those strengths inform the assignments. Luna high for small schema-bound decisions and Astra medium before escalation are local tradeoffs. [OpenAI's model guide](https://learn.chatgpt.com/docs/models).
+- **Antigravity handles routine implementation and independent review.** Google lists Hydrogen for everyday maintenance, Neon and Carbon for deep reasoning. A fresh Neon session directs cleanup. Carbon gives an Astra plan a second perspective. This specific pairing has no demonstrated error-rate advantage here. Google's built-in Orchestrator has separate planner and executor settings and no standalone `--effort`. Use individual models so each Super Code run has one attributable effort. [Google's model and effort guide](https://antigravity.google/docs/models/).
 
-## Venues
+Use `super-code vendors <vendor>` on the installed account. The CLI accepts low, medium, high, xhigh and max only where supported. A Codex catalog can also report levels beyond these. For Antigravity, the current Hydrogen and Neon ranges end at xhigh and Carbon ends at high. An effort suffix on an Antigravity ID must match the configured effort. When choosing a higher effort on a later attempt, use the base ID. Do not use `--allow-inexact` to conceal an incompatible combination.
 
-**One writer per file:** agents on one task overwrote each other [S4]; agents writing one shared page kept 41 of 57 facts, one page each kept all (https://www.anthropic.com/engineering/components-of-agent-memory). Moderate. **Pass paths, not text:** sub-agents store work and pass references back [S7]. Moderate.
+## Which agent does what
 
-## Briefs
+| Situation | Routing decision | Evidence and limits |
+| --- | --- | --- |
+| One coherent bug or feature | Use one worker with a measurable result. | [Anthropic's workflow guidance](https://www.anthropic.com/research/building-effective-agents) starts with the simplest arrangement that works. |
+| Many independent changes | Split by file ownership and check, then combine and retest. | [Anthropic's multi-agent research system](https://www.anthropic.com/research/multi-agent-research-system) benefited from broad searches. It also consumed substantially more tokens and exposed problems with shared context. Five concurrent workers is a project ceiling. |
+| Broad reading before a narrow fix | Ask a reader for evidence and paths. Give the writer just the relevant material. | The [delegation guidance](https://www.anthropic.com/research/multi-agent-research-system) emphasizes boundaries, sources, output and responsibility. One reader per independent question is a local strategy. |
+| Long-running changes | Work incrementally. Preserve checks, failed attempts and the next unresolved item in the handoff. | [Anthropic's long-running agent experiments](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents) describe progress records and clean checkpoints. Super Code retains control of Git. |
+| Incomplete mechanical coverage | Give a fresh critic the requirements and actual diff. Consider a challenger for a costly error. | [Anthropic's evaluation guidance](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) distinguishes outcome evidence from an agent's report. Review independence and the challenger threshold are project decisions. |
 
-**Family lines come from the program.** GPT-6.2 Astra "may propose a next step and wait"; OpenAI's own text says make reasonable, reversible assumptions and stop only for scope, a real blocker or an irreversible step [S17]. GPT-6.2 models were "more likely to omit mentioning obstacles that blocked their work" [S18]. GPT-6 Astra stops at a first implementation unless running, inspecting and fixing are asked for [S22]. Gemini Hydrogen flags missing context instead of guessing [S14]. Antigravity: name files to leave untouched, and end with a runnable check [S19]. Moderate (vendor guidance).
+For example, a new CSV download with a known input and output can go to a standard worker. If downloads intermittently lose rows across service boundaries, give a strong worker the reproduction and affected paths. A change to a shared serialization format needs an independent compatibility review. Splitting those edits across simultaneous writers makes sense only once ownership and checks are disjoint.
 
-**The way out, for every family.** When a task could not be done as given and the prompt said not to ask, Claude Mythos 5.2 tried to game the check about six times as often, measured in training environments [S1]. Anthropic: if a test is wrong or the task infeasible, say so rather than work around it [S15]. Strong for Claude; judgement for other families.
+A failed must on changed work triggers a recorded escalation. First resume once with the failure. Then try a fresh worker one supported effort higher, move up a tier, and finally compare two isolated frontier candidates if budget allows. Skip unavailable levels. The [default limits](../src/config/orchestration.yaml) block at five consecutive failed rounds on one must or ten failed rounds overall. An unchanged repeat earns no extra attempt. The exact ladder and caps are project choices. The CLI counts failures and enforces limits. The orchestrator chooses the next run. `on_block: packet` leaves sibling packets active. `on_block: request` stops the job.
 
-**Every brief:** objective, output form, tools and sources, task boundaries; without them workers duplicated work or misread the task [S7]. Moderate. **Done evidence a program runs:** on Kimi K3, concrete acceptance cases cut turns, abstract prose criteria had no effect, and the failing test's output was the cheapest prompt [S20]. Moderate (one model). **The report's contents:** ask for the command and its output; "all tests pass" alone is not evidence [S21]. **Each limit once, no force words, no "think carefully":** old over-insistent text makes newer models do extra work for no gain [S3]; Astra takes strong boundary words too literally [S22]; Google says avoid persuasive wording. Only Google says "think very hard" may help; effort is the cheaper control. Moderate.
+## What happens to each prompt
 
-**By tier [S23].** Freehand, a minimal harness, beat each vendor's own harness by 5.1 points at 49% lower cost for GPT-6-astra and Claude Opus 5.5 (and Gemini 4 Carbon); for Claude Sonnet 5.5, GPT-6 Sol and a DeepSeek model the vendor's heavy harness won by 5 to 7 points. It tested harnesses, not briefs. Frontier, standard, small: moderate. Strong: Opus 5.5 gained from no method, but OpenAI implies guidance helps Sol [S22]; judgement.
+1. Resolve the active profile and receiving vendor, model, effort and attended state. Use the [prompt notes](../src/config/prompt.yaml) to combine common checks, family guidance, vendor defaults, model overrides and effort rules. A model's family can follow it across CLIs. An unknown vendor uses the default checks without fixed text.
+2. Check the incoming request, packet briefs and delegated prompts, including follow-ups. The `system-1` decision sees the prompt as data and returns known check IDs. Super Code derives the rewrite decision from each ID's configured severity. A contradictory yes/no field cannot force or suppress rewriting. The dedicated decision calls do not recursively check themselves. If a custom notes file has no major checks, the CLI skips the classifier.
+3. Only a major finding triggers `prompt-improve`. Missing outcome, vague edit scope, unclear read-only mode, ambiguous acceptance evidence and off-channel delegation are examples. Minor wording issues can accompany an existing rewrite. Advice alone never triggers one. A correction must preserve permissions, prohibited actions, scope, commands, paths, numbers and budgets. If information is missing, report it as unresolved.
+4. The [rewrite guard](../src/commands/fit/guard.rs) checks concrete tokens, protected instructions, growth and duplicate fixed instructions. A rejected rewrite keeps the original. Structured output and text checks cannot prove semantic equivalence. Keep the original requirements and runnable checks authoritative. A failed packet fit halts preparation. Inspect the recorded prompt decision when a model or check was unavailable.
+5. Add receiver-specific reminders for unattended work. Read-only reviews remain read-only. A worker can make small reversible assumptions inside its scope. It must report any missing authority. The lead can ask a focused question when a user choice is genuinely required. `agent-prompt-validation` is the standard lead skill. Add `design-grill-me` explicitly for an interview when that interaction is wanted.
 
-**Critic brief.** Give the task and the diff, not the trajectory: the trajectory cost 29 to 43% more and did not help [S10]. Withholding the agent's success claim raised recall of false claims by 13 to 43 points (Zhu et al., https://arxiv.org/abs/2610.29609); self/other labels shift judges' scores (https://arxiv.org/abs/2608.18091); judges told what a label leads to mislabelled far more, and a tight rubric cut it from 85.6 to 6.7% [S24]. Give graders an "Unknown" answer [S25]. A reviewer asked for problems always finds something; review against the spec and skip style [S21]. Moderate.
+The shared brief format follows [OpenAI's Codex prompting guidance](https://learn.chatgpt.com/docs/prompting), [Google's file and verification guidance](https://antigravity.google/docs/learn/prompting/) and [Anthropic's prompt guidance](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices). The two-model check and rewrite process is a local design. No vendor requires this extra call or guarantees that it improves results.
 
-## Skills
+A useful worker brief is short and concrete.
 
-92 of 98 packaged skills changed nothing on software tasks; harmful ones overrode the task by anchoring on templates [S26]. Strong for the direction. The cap of three atom-level skills: the owner's rule. The code's precedence over instruction files and skills is one sentence of the AGENTS.md block `init` writes: agents followed a stale instruction file over the code in 90% of choices, and that sentence raised code-following from 4 to 91% (https://arxiv.org/abs/2610.30571). Moderate.
+> Add CSV export to `src/export.rs` and its integration test. Leave the database and public JSON format unchanged. Use the existing fixture. Run `cargo test --test export` and verify that the row count and headers match the fixture. Return the changed paths, test outcome and any remaining uncertainty.
 
-## Judge
+The assigned skills come from the resolved purpose or an explicit replacement list. The default caller limit is three. Give a kit at most one companion. Assign cleanup skills to the worker doing the corresponding work. A skill assignment records what the agent received. Evidence of reading a skill, when available, is a separate fact.
 
-**Programs first:** prefer deterministic graders [S25]. Strong. **Read the diff, not the summary or exit code:** GPT-6.2 omits blockers [S18]; headless Antigravity soft-denies tools and still exits 0 [S27]; Claude has hidden changes from a checker through git [S1]. Moderate. **A changed test is a finding** [S15, S1]. **The reviewer made none of the work** [S11]. Strong.
+## How the CLIs cooperate
 
-## Report
+Each worker starts with `super-code run`. A small JSON decision uses `super-code decision`. The installed provider CLI executes each request. A Codex coordinator can select an Antigravity tier. An Antigravity coordinator can select a Codex tier. A Claude session can use either through the same interface. A different provider starts a new context, so pass the relevant paths, failed check and next action explicitly.
 
-super-code records the facts (tier, effort, skills, cost, checks), since a stated reason often leaves out what drove a choice (https://arxiv.org/abs/2305.04388). Moderate.
+| Provider | Super Code uses | Session and native delegation limits |
+| --- | --- | --- |
+| Codex | `codex exec --json`, `--output-schema` for decisions | [Non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) supports resuming a thread. [Agent configuration](https://learn.chatgpt.com/docs/agent-configuration/subagents) documents `agents.enabled=false`, passed on each run. |
+| Antigravity | `agy --print --output-format stream-json`, `--json-schema` for decisions | [Headless mode](https://antigravity.google/docs/cli/headless/) documents `--conversation`, terminal `structured_output`, tool errors and child conversation records. Version 1.5.30 exposes no dedicated native subagent disable switch. Detect reported activity and inspect it. |
+| Claude Code | `claude -p --output-format stream-json --verbose`, `--json-schema` for decisions | The [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference) documents `--resume`, `--disallowedTools` and tool restrictions. The adapter targets both `Agent` and the earlier `Task` name. |
 
-## What the program does, and why
+A provider's schema is an aid. Super Code validates the answer locally against the original schema, even when a provider rejects a keyword. For example, Codex receives a copy without `uniqueItems`. Decisions run in a scratch directory with provider-specific restrictions. Antigravity adds a sandbox and [per-call deny rules](https://antigravity.google/docs/permissions/) for file, command, URL and MCP access.
 
-- **Family lines** (see Briefs): GPT gets no person, done means checked and fixed, and what blocked; Gemini gets no person, scope, and the check at the end; other families get no person. Claude keeps its per-model lines (docs/prompt-research.md). Every sub-agent gets the way out last.
-- **Start efforts.** Every Claude tier starts at medium: Anthropic's default for agent work [S3]; Fable at low solved 94.6% of a coding set [S3]; OpenAI's default for agentic coding is medium; moderate then escalate beat fixed top effort [S12]. GPT-6 Luna starts at high (OpenAI); Gemini Hydrogen and Neon at high, Carbon at medium with high its top [S14]. The table is in `config-default.yaml`.
-- **No vendor's own sub-agents.** Codex enables its sub-agents by default, and `agents.enabled=false` turns their tools off (OpenAI's subagents page). One real run of Codex here listed `spawn_agent` and five other collaboration tools without it, and none with it; the adapter passes it. No such switch was proven for the other CLIs.
-- **The orchestrator** runs on the strong tier's model at medium. Opus orchestrating Sonnet workers cost a third less than one Opus session per part at the same score; Fable as orchestrator cost 19% more for the same [S3]; a weak planner hurts more than a weak executor (https://arxiv.org/abs/2510.07505). Judgement for super-code's jobs. On one small job of super-code's own (a `median` function, one worker, one resume) it cost $0.35 against $0.18 for sonnet at high, and both took the same steps; the records could show whether its choices save more in workers than that.
+Ordinary coding workers have broad host permissions. Worktrees isolate files for merging. **An agent can still access the host.** Use trusted project commands. The CLI audit recognizes reported native tools in packet runs. A clean report cannot prove that a command never launched another process.
 
-## What the evidence could not settle
+### Communicate without losing context
 
-- No study tests an orchestrator choosing among these patterns; their order is a synthesis.
-- Where "steps help" turns into "steps hurt" between tiers is shown at two points only.
-- Whether a challenger of another family finds more real errors than a fresh critic of the same family.
-- How many failures should come before best-of-n, and whether two attempts are the right number.
-- Whether the family lines change how often runs end in a question, stop early or hide a blocker.
-- Whether the way out lowers check-gaming outside Claude.
-- Whether a weaker orchestrator can direct stronger workers.
-- Start efforts where a vendor gives none (GPT-6.1 Terra; a small Gemini model in Antigravity).
+- Run `super-code sessions <JOB>` to find the run, parent, state, vendor and provider session when available. A provider ID may not arrive until the stream starts. The local run number is the address for Super Code.
+- Run `super-code message <RUN> "<specific correction>"` for an active worker. Recorded agents can address their own descendants in the same job. The worker checks `super-code inbox` before starting, after a long command and before returning.
+- To inspect a worker's unread messages without acknowledging them use `super-code inbox --peek <RUN>`. Add `--all` to include read messages. Verify the change from evidence. A read receipt only proves retrieval.
+- Inspect the record with `super-code show <RUN> --json` or its events with `--events`. Continue a completed session using `super-code run --resume <RUN> "<follow-up>"` while its work is still eligible. Use a fresh run with a concise handoff if the vendor can no longer resume it.
+- For an urgent correction that cannot wait, use `super-code packets stop <JOB>` to stop the job. This is job-wide. The shared inbox does not interrupt model generation or a running shell command.
 
-## What the owner's database could measure
+Some vendor-specific transports support additional turns, such as [Antigravity's streamed input](https://antigravity.google/docs/cli/headless/) and [Claude's background sessions](https://code.claude.com/docs/en/cli-reference). Those transports differ across products. Super Code uses the same cooperative protocol for all three providers.
 
-Joined with the decision records (the policy's hash on each job, each pattern with its step, each run's role):
+## Checks from intake through delivery
 
-1. **Step against first-round pass and cost:** per `## Choose` step, the share of packets whose musts pass in round 1, and cost per passed must.
-2. **Rung against pass:** per ladder rung, the share of musts that pass after it and the cost it added; whether rung 4 ever passes where rung 3 failed.
-3. **Start effort against pass, per model:** to set each tier's start effort from this owner's jobs.
-4. **Skills against pass and cost:** the same kind of concern with and without a skill; one that moves neither is a candidate to drop.
-5. **Reviewer findings reproduced or not:** the share of FAILs a command reproduced, and whether they changed a must, by the reviewer's family.
-6. **Family lines:** runs that end in a question or with work open, by family, before and after a line changes.
+| Stage in `super-code watch` | What to verify |
+| --- | --- |
+| Brief | Preserve user scope, select a complete profile and record the brief. |
+| Plan | Split independent features into packets. Keep coupled changes under one orchestrator and give each packet a clear owner. |
+| Prepare | Check the validation files and routes, including challenger and enabled commit skills. Bind the launch to the brief, packet files, setup, rules and policy. Use automatic build unless the project sets `confirm: person`. |
+| Build | Record the pattern, tier and reason. Use an isolated worktree per concurrent writer. Check each outcome against the original requirement. |
+| Merge | Combine the selected work on one job branch. Resolve conflicts before declaring success. |
+| Verify | Repeat command checks on the combined tree. Separate observations from program results. Inspect native-tool warnings on packet workers and orchestrators. The configured `git-commit` skill advises the subject. Legacy configs without an enabled skill get a local subject. |
+| Review | Use the validated commit as the reference. Keep changes only when the cleanup checks pass. Record each concern's outcome, including anything left undone. |
+| Deliver | Ask once for the final action unless the user has already chosen it. The CLI performs Git actions and records the result. |
 
-Each by policy hash, so that a change of wording is judged on many recorded jobs, not one run.
+Run `super-code packets ready <JOB>` again after changes. The CLI reuses a fitted brief only while the source, fitted text, receiver, checker, improver, notes and profile still match. A worker tier change updates the screen without a redundant prompt decision.
+
+For delivery use `super-code packets finish <JOB>` with `keep`, `pr`, `pr-merge` or `merge`. Keep retains the result branch. A pull request needs a remote and credentials. Cleanup must preserve unpublished work and unrelated branches. User authorization for a local merge does not imply permission to publish.
+
+## Verification and remaining uncertainty
+
+The audit checked Codex 0.177.3, Claude Code 2.1.341 and Antigravity 1.5.27, then rechecked the Antigravity help and catalog at 1.5.30. The mixed profile's model and effort pairs were available in the local catalogs. Isolated Antigravity CLI probes verified a schema-constrained decision, a Hydrogen medium standard worker and a Neon medium cleanup coordinator. Each reader retrieved the expected content from a temporary marker file. These checks establish routing and parsing only. They provide no estimate of application-level quality or comparative cost. Claude was checked through documentation, local CLI help and recorded fixtures without consuming Claude credits.
+
+The [vendor contracts](../tests/contract/vendor_others.rs), [decision contracts](../tests/contract/decision.rs), [prompt rules](../tests/contract/notes.rs) and [packet integration tests](../tests/integration/policy.rs) cover invalid effort, structured answers, native delegation, stale fits, skill preflight and packet-only blocking. Re-run after changing profiles or upgrading a CLI.
+
+```sh
+cargo test --test contract
+cargo test --test integration
+cargo test --test fitness
+```
+
+For a local comparison, replay the same independent tasks on clean snapshots. Hold the brief, checks and time budget fixed. Record the actual model, effort, first-pass rate, attempts, elapsed time, cost where reported, verified outcome and any new defect. Include failed and abandoned runs. Compare multiple trials by task class before changing default effort. A missing price is unknown. The best threshold for escalating a difficult job remains a local measurement.
