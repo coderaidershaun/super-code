@@ -3,51 +3,47 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 
 use super::data::WatchData;
-use super::nav::{Nav, Node};
+use super::nav::{Nav, Scroll};
 use super::rows::draw_rows;
-use super::theme;
-use super::view::{breadcrumb, counted, ellipsis, fit_crumbs, rail_text, text_width};
+use super::view::{breadcrumb, counted, fit_crumbs, rail_text, text_width};
+use super::{summary, theme};
 
 /// The keys and what they do, for the `?` screen.
-const KEYS: [(&str, &str); 10] = [
-    ("↑ ↓  k j", "move the selection"),
-    ("enter → l", "go into the selected row"),
-    ("esc ← h ⌫", "go up one level"),
-    ("home g", "go to the home screen"),
-    ("?", "show or hide these keys"),
-    ("q  ctrl-c", "quit"),
+const KEYS: [(&str, &str); 13] = [
     (
-        "",
-        "Tokens with ≈ are a tally of each model call while the run goes; the vendor's \
-         total replaces it at the end. A run at work with no tokens has a vendor that \
-         reports them only at the end.",
+        "↑ ↓  k j",
+        "Select a row, or scroll if there are no child agents.",
+    ),
+    ("enter → l", "Open a job or agent."),
+    ("esc ← h ⌫", "Back one level."),
+    ("[ ]", "Scroll the summary up or down one line."),
+    ("PgUp PgDn", "Scroll the summary one page."),
+    ("home g", "Return to the job list."),
+    ("?", "Show or hide this guide."),
+    ("q  ctrl-c", "Quit."),
+    ("●", "This row or an agent beneath it is working."),
+    ("skills", "Assigned count. Open a run to see the names."),
+    (
+        "✓ on skill",
+        "A tool call named a skill file. Some reads can go unseen.",
     ),
     (
-        "",
-        "A run hangs under the run whose agent started it, else under its job.",
+        "≈",
+        "Live token estimate, replaced by the final vendor total.",
     ),
     (
-        "",
-        "In front of a run's name: ↻ it resumes an earlier run, ⇧ it took a step-up, \
-         [critic] the role its caller gave it.",
-    ),
-    (
-        "",
-        "Skills seen opening: a skill whose file a tool call named. An agent can read a \
-         file in a way no tool call shows, so one opened can be missed.",
+        "↻ ⇧ [role]",
+        "Resumed run, effort increase, role given by the caller.",
     ),
 ];
 
-/// The width of a label in the facts panel, with the space after it.
-const LABEL_WIDTH: usize = 15;
-
 /// `age_seconds` is the time since the data was last read.
-pub fn draw(frame: &mut Frame, data: &WatchData, nav: &Nav, age_seconds: u64) {
+pub fn draw(frame: &mut Frame, data: &WatchData, nav: &Nav, age_seconds: u64) -> Scroll {
     let [top, rail, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -56,64 +52,14 @@ pub fn draw(frame: &mut Frame, data: &WatchData, nav: &Nav, age_seconds: u64) {
     ])
     .areas(frame.area());
     frame.render_widget(top_bar(data, nav, top.width), top);
-    frame.render_widget(rail_bar(data, nav), rail);
-    let rows_area = match nav.current() {
-        Some(node) => {
-            let lines = facts_lines(data, node, body.width);
-            let (facts_height, rows_height) =
-                split_heights(body.height, lines.len(), data.rows(Some(node)).len());
-            let [facts_area, rows_area] = Layout::vertical([
-                Constraint::Length(facts_height),
-                Constraint::Length(rows_height),
-            ])
-            .areas(body);
-            let room = usize::from(facts_height.saturating_sub(2));
-            frame.render_widget(
-                Paragraph::new(cut_lines(lines, room)).block(panel(node_title(data, node))),
-                facts_area,
-            );
-            rows_area
-        }
-        None => body,
-    };
+    frame.render_widget(rail_bar(data, nav, rail.width), rail);
+    let (rows_area, scroll) = summary::draw(frame, body, data, nav);
     draw_rows(frame, rows_area, data, nav);
     frame.render_widget(footer_bar(data, nav, age_seconds, footer.width), footer);
     if nav.is_help_shown {
         draw_help(frame, frame.area());
     }
-}
-
-/// The heights of the facts panel and the rows panel in a body `body` lines
-/// high. The facts take what they need while the rows still fit; on a short
-/// terminal the rows keep at least half, so the person can still move.
-fn split_heights(body: u16, fact_lines: usize, rows: usize) -> (u16, u16) {
-    let as_height = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
-    // Two borders and the header; a screen with no row shows a note instead.
-    let rows_need = as_height(rows.max(1)).saturating_add(3);
-    let facts_need = as_height(fact_lines).saturating_add(2);
-    if facts_need.saturating_add(rows_need) <= body {
-        return (facts_need, body - facts_need);
-    }
-    let rows_height = rows_need.min((body / 2).max(4)).min(body);
-    (body - rows_height, rows_height)
-}
-
-/// The first lines that fit in `room`, the last of them saying how many more
-/// there are when some do not.
-fn cut_lines(mut lines: Vec<Line<'static>>, room: usize) -> Vec<Line<'static>> {
-    if lines.len() <= room {
-        return lines;
-    }
-    let kept = room.saturating_sub(1);
-    let hidden = lines.len() - kept;
-    lines.truncate(kept);
-    if room > 0 {
-        lines.push(Line::styled(
-            format!("… {hidden} more lines; a taller terminal shows them"),
-            theme::faint(),
-        ));
-    }
-    lines
+    scroll
 }
 
 /// The badge, then the path from home to the node in view, the last part bright.
@@ -141,7 +87,7 @@ fn top_bar(data: &WatchData, nav: &Nav, width: u16) -> Line<'static> {
 /// an open halt, since no work goes on; else on the home screen the
 /// counts of jobs and runs, and below it how deep the node in view is, then
 /// the kinds from the top of its tree with the current one marked.
-fn rail_bar(data: &WatchData, nav: &Nav) -> Line<'static> {
+fn rail_bar(data: &WatchData, nav: &Nav, width: u16) -> Line<'static> {
     if let Some(problem) = &data.unreadable {
         return Line::styled(format!(" ■ STORE {problem}"), theme::halt());
     }
@@ -171,11 +117,10 @@ fn rail_bar(data: &WatchData, nav: &Nav) -> Line<'static> {
         return Line::from(spans);
     };
     let rail = rail_text(data, nav);
-    let pieces: Vec<&str> = rail.split(" › ").collect();
-    let mut spans = vec![Span::styled(
-        format!(" level {} of {}   ", pieces.len(), data.tree_depth(at)),
-        theme::dim(),
-    )];
+    let pieces: Vec<String> = rail.split(" › ").map(str::to_owned).collect();
+    let level = format!(" level {} of {}   ", pieces.len(), data.tree_depth(at));
+    let pieces = fit_crumbs(&pieces, usize::from(width).saturating_sub(level.len()));
+    let mut spans = vec![Span::styled(level, theme::dim())];
     for (index, piece) in pieces.iter().enumerate() {
         if index > 0 {
             spans.push(Span::styled(" › ", theme::faint()));
@@ -185,68 +130,50 @@ fn rail_bar(data: &WatchData, nav: &Nav) -> Line<'static> {
         } else {
             theme::faint()
         };
-        spans.push(Span::styled((*piece).to_owned(), style));
+        spans.push(Span::styled(piece.clone(), style));
     }
     Line::from(spans)
 }
 
-/// The keys of the screen in view with what each does, then the store and
-/// the age of the data. A narrow terminal drops what the keys do first, then
-/// the store.
+/// Keep the key labels on a typical terminal, adding the full path and
+/// refresh age when they fit. A tiny terminal keeps the keys alone.
 fn footer_bar(data: &WatchData, nav: &Nav, age_seconds: u64, width: u16) -> Line<'static> {
     let mut keys = Vec::new();
-    if !data.rows(nav.current()).is_empty() {
-        keys.push(("↑↓", "move"));
-    }
     if nav.selected_node().is_some() {
-        keys.push(("enter", "open"));
+        keys.extend([("↑↓", "move"), ("enter", "open")]);
+    } else if nav.current().is_some() {
+        keys.push(("↑↓", "scroll"));
     }
     if nav.current().is_some() {
-        keys.extend([("esc", "up"), ("g", "home")]);
+        keys.extend([("esc", "back"), ("g", "home")]);
     }
     keys.extend([("?", "keys"), ("q", "quit")]);
-    let source = format!(" store {}  ·  read {age_seconds}s ago", data.store);
-    let line = |footer: Footer| {
-        let mut spans = vec![Span::raw(" ")];
+    let age = format!("read {age_seconds}s ago");
+    let full = format!("store {}  ·  {age}", data.store);
+    let keys_line = |labels: bool| {
+        let mut line = Line::from(" ");
         for (key, label) in &keys {
-            spans.push(Span::styled(*key, theme::key()));
-            let after = if footer.has_labels() {
-                format!(" {label}   ")
+            line.push_span(Span::styled(*key, theme::key()));
+            if labels {
+                line.push_span(Span::styled(format!(" {label}   "), theme::dim()));
             } else {
-                " ".to_owned()
-            };
-            spans.push(Span::styled(after, theme::dim()));
+                line.push_span(" ");
+            }
         }
-        if footer.has_source() {
-            spans.push(Span::styled(source.clone(), theme::faint()));
-        }
-        Line::from(spans)
+        line
     };
-    [Footer::Full, Footer::KeysAndSource, Footer::KeysOnly]
-        .into_iter()
-        .map(line)
-        .find(|line| line.width() <= usize::from(width))
-        .unwrap_or_else(|| line(Footer::KeysOnly))
-}
-
-/// How much of the footer fits, from all of it to the keys alone.
-#[derive(Clone, Copy, Debug)]
-enum Footer {
-    Full,
-    KeysAndSource,
-    KeysOnly,
-}
-
-impl Footer {
-    /// Each key with what it does, not the key alone.
-    fn has_labels(self) -> bool {
-        matches!(self, Footer::Full)
+    let width = usize::from(width);
+    let mut line = keys_line(true);
+    if line.width() > width {
+        return keys_line(false);
     }
-
-    /// The store and the age of the data after the keys.
-    fn has_source(self) -> bool {
-        !matches!(self, Footer::KeysOnly)
+    for source in [full, age] {
+        if line.width() + text_width(&source) <= width {
+            line.push_span(Span::styled(source, theme::dim()));
+            break;
+        }
     }
+    line
 }
 
 /// A rounded panel with `title`, as every panel of the screen has.
@@ -256,35 +183,6 @@ pub fn panel(title: Line<'_>) -> Block<'_> {
         .border_style(theme::border())
         .title(title)
         .padding(Padding::horizontal(1))
-}
-
-/// `job 3` or `worker auth module`, the kind in its colour.
-fn node_title(data: &WatchData, node: &Node) -> Line<'static> {
-    let kind = data.kind(node);
-    let name = data.row_text(node).map_or_else(String::new, |row| row.name);
-    Line::from(vec![
-        Span::raw(" "),
-        Span::styled(kind.name(), theme::kind(kind)),
-        Span::raw(" "),
-        Span::styled(ellipsis(&name, 40), theme::id()),
-        Span::raw(" "),
-    ])
-}
-
-/// The facts of the node, each cut to one line.
-fn facts_lines(data: &WatchData, node: &Node, width: u16) -> Vec<Line<'static>> {
-    let value_width = usize::from(width).saturating_sub(4 + LABEL_WIDTH);
-    data.facts(node)
-        .into_iter()
-        .map(|(label, value)| match label {
-            // The facts of the choices made follow a line of their own.
-            super::facts::DECISIONS => Line::from(Span::styled(label, theme::header())),
-            _ => Line::from(vec![
-                Span::styled(format!("{label:<LABEL_WIDTH$}"), theme::dim()),
-                Span::styled(ellipsis(&value, value_width), Style::new()),
-            ]),
-        })
-        .collect()
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {

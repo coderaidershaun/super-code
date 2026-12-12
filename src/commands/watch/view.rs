@@ -34,8 +34,8 @@ pub struct RowText {
     pub hit: String,
     /// The run's number and purpose, or the job's request.
     pub detail: String,
-    /// Each skill the run was given, and whether it opened a file of it.
-    pub skills: Vec<(String, bool)>,
+    /// The number assigned, including skills the run has not opened.
+    pub skill_count: usize,
 }
 
 /// What a node and every run below it spent, as far as the store knows.
@@ -160,8 +160,8 @@ fn short_started(started_at: &str) -> String {
         .map_or(full.clone(), str::to_owned)
 }
 
-pub fn short_model(model: &str) -> String {
-    model.strip_prefix("claude-").unwrap_or(model).to_owned()
+pub fn short_model(model: &str) -> &str {
+    model.strip_prefix("claude-").unwrap_or(model)
 }
 
 /// The model the vendor reported, else the one the run was started with.
@@ -209,26 +209,18 @@ pub fn step_word(run: &RunRecord) -> Option<&'static str> {
 /// What a decision is for and what its answer was used for, in a sentence.
 pub fn step_sentence(run: &RunRecord) -> Option<String> {
     use crate::commands::decision::step;
-    let rewrite = run.purpose == "prompt-improve";
-    let fit = |what: &str, used: &str| match rewrite {
-        true => format!("Rewrites {what} for the model that receives it; {used} gets the rewrite."),
-        false => format!(
-            "Checks whether {what} needs rewriting for the model that receives it; on yes, a \
-             rewrite follows, else {used} gets it unchanged."
-        ),
+    let fit = |what: &str, who: &str| match run.purpose.as_str() {
+        "prompt-improve" => format!("Rewrites {what} for {who}."),
+        _ => format!("Checks whether {what} needs a rewrite for {who}."),
     };
-    let sentence = match run.step.as_deref()? {
-        step::FIT_REQUEST => format!("Fitting the request, at /super-code. {}", fit("your request", "the lead")),
-        step::FIT_JOB => format!(
-            "Fitting an orchestrator's job, at packets ready. {}",
-            fit("its job.md", "the orchestrator, as fitted.md,")
-        ),
-        step::FIT_PROMPT => format!("Fitting a prompt given to super-code. {}", fit("the prompt", "its agent")),
-        step::COUNT_ORCHESTRATORS => "Sizing the work, after the brief: reads the brief and names one orchestrator per feature; packets new makes a packet for each.".to_owned(),
-        step::ASK => "An agent's own question, through super-code decision; super-code only held the answer to its schema.".to_owned(),
+    Some(match run.step.as_deref()? {
+        step::FIT_REQUEST => fit("your request", "the lead"),
+        step::FIT_JOB => fit("the brief", "its orchestrator"),
+        step::FIT_PROMPT => fit("this prompt", "its agent"),
+        step::COUNT_ORCHESTRATORS => "Names one orchestrator per feature in the brief.".to_owned(),
+        step::ASK => "Answers an agent’s question in the requested format.".to_owned(),
         _ => return None,
-    };
-    Some(sentence)
+    })
 }
 
 /// `run 12  freehand`.
@@ -283,7 +275,7 @@ impl WatchData {
                     name: job.id.clone(),
                     pattern: None,
                     word: None,
-                    state: job.status.clone().unwrap_or_else(dash),
+                    state: job.status.clone().unwrap_or_else(|| "preparing".to_owned()),
                     is_live: self.is_live(node),
                     model: dash(),
                     time: first.map_or_else(dash, |run| short_started(&run.started_at)),
@@ -291,7 +283,12 @@ impl WatchData {
                     spend: spend_text(&spent),
                     hit: hit_text(spent.tokens),
                     detail: job.request.clone().unwrap_or_else(dash),
-                    skills: Vec::new(),
+                    skill_count: self
+                        .runs
+                        .iter()
+                        .filter(|run| run.job.as_deref() == Some(id))
+                        .map(|run| run.skills.len())
+                        .sum(),
                 })
             }
             Node::Run(id) => {
@@ -311,13 +308,13 @@ impl WatchData {
                         .map(|decided| decided.tag.clone()),
                     state: run.status.clone(),
                     is_live: self.is_live(node),
-                    model: short_model(model_of(run)),
+                    model: short_model(model_of(run)).to_owned(),
                     time: duration_text(run.elapsed_ms),
                     tokens: total_text(&spent),
                     spend: spend_text(&spent),
                     hit: hit_text(spent.tokens),
                     detail: run_detail(run),
-                    skills: skills_of(run),
+                    skill_count: run.skills.len(),
                 })
             }
         }

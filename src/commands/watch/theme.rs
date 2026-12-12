@@ -48,9 +48,9 @@ pub fn faint() -> Style {
     fg(DARK_GREY)
 }
 
-/// A skill the run opened, on the line under its row; the others are dim.
+/// A tool call named a file of this assigned skill.
 pub fn skill_opened() -> Style {
-    fg(SLATE)
+    fg(GREEN).add_modifier(Modifier::BOLD)
 }
 
 pub fn header() -> Style {
@@ -130,7 +130,7 @@ pub fn model(model: &str) -> Style {
     } else if model.contains("gemini") {
         fg(AMBER)
     } else {
-        faint()
+        fg(SLATE)
     }
 }
 
