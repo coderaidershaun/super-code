@@ -5,17 +5,14 @@
 use std::fs;
 use std::path::Path;
 
-use super::super::config::configs_of;
 use super::super::fit::{self, Calls};
 use super::super::orchestration::checked_table;
 use super::super::stdout::print_to_stdout;
 use super::choice;
-use super::clean::CLEAN_ORCHESTRATION;
-use super::screen::{SETUP_FILE, SHORT_HASH, job_hash, screen, setup_lines};
+use super::screen::{SETUP_FILE, SHORT_HASH, Setup, job_hash, screen};
 use super::{JobPlace, job_error, packets_of};
 use crate::config::orchestration::Confirm;
-use crate::config::prompt::Receiver;
-use crate::config::{Configs, DEFAULT_NAME, TIERS, tier_purpose};
+use crate::config::{Configs, DEFAULT_NAME, prompt};
 use crate::error::Error;
 use crate::halt;
 use crate::packets::{
@@ -23,9 +20,6 @@ use crate::packets::{
 };
 use crate::skills;
 use crate::store::{PacketRecord, Store};
-
-/// The purpose of each orchestrator of a job.
-pub(in crate::commands) const ORCHESTRATION: &str = "code-orchestration";
 
 /// The first line of the fixed text every orchestrator gets after its job.
 pub(in crate::commands) const FIXED_TEXT_HEAD: &str = "## How this job runs";
@@ -84,19 +78,8 @@ fn refuse_if_started(place: &JobPlace, store: &Store) -> Result<(), Error> {
 /// Refuses a job whose orchestrators or agents would be started with a skill
 /// that cannot be had. Found here it is a refusal with nothing to clear; found
 /// by a run of the job it is a halt, with every orchestrator at work.
-fn refuse_without_skills(place: &JobPlace, config: &str) -> Result<(), Error> {
-    let configs = configs_of(&place.project)?;
-    let mut named = Vec::new();
-    let tiers = TIERS.map(tier_purpose);
-    for purpose in [ORCHESTRATION, CLEAN_ORCHESTRATION]
-        .into_iter()
-        .chain(tiers.iter().map(String::as_str))
-    {
-        named.extend(configs.resolve(config, purpose)?.agent.skills);
-    }
-    named.sort();
-    named.dedup();
-    skills::check_names(&named).map_err(|error| {
+fn refuse_without_skills(place: &JobPlace, named: &[String]) -> Result<(), Error> {
+    skills::check_names(named).map_err(|error| {
         let problem = format!(
             "nothing was started: {error}. Install or update `super-skills`, or change the \
              skills in the config, then run `super-code packets ready {}` again",
@@ -124,17 +107,10 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         });
     }
 
-    refuse_without_skills(place, config)?;
     let had_default = Configs::of(&place.project).path(DEFAULT_NAME).exists();
-    let agent = configs_of(&place.project)?
-        .resolve(config, ORCHESTRATION)?
-        .agent;
-    let receiver = Receiver {
-        vendor: agent.vendor,
-        model: Some(agent.model),
-        effort: Some(agent.effort),
-        attended: false,
-    };
+    prompt::write_default(&place.project)?;
+    let setup = Setup::read(&place.project, config)?;
+    refuse_without_skills(place, &setup.skills)?;
     for packet in &packets {
         let subject = format!("{} {}", packet.id, packet.label);
         let calls = Calls {
@@ -145,10 +121,10 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
             step: super::super::decision::step::FIT_JOB,
             subject: &subject,
         };
-        fit_packet(store, &calls, &receiver, packet)?;
+        fit_packet(store, &calls, &setup, packet)?;
     }
     let packets = packets_of(place, store)?;
-    let setup = setup_lines(&place.project, config)?.join("\n") + "\n";
+    let setup = setup.lines.join("\n") + "\n";
     let path = place.dir.join(SETUP_FILE);
     fs::write(&path, setup).map_err(|source| Error::Io { path, source })?;
     let hash = job_hash(place, &packets);
@@ -187,7 +163,7 @@ fn record_ready(
 fn fit_packet(
     store: &Store,
     calls: &Calls<'_>,
-    receiver: &Receiver,
+    setup: &Setup,
     packet: &PacketRecord,
 ) -> Result<(), Error> {
     let dir = Path::new(&packet.dir);
@@ -196,17 +172,26 @@ fn fit_packet(
         source,
     })?;
     let hash = sha256(job.as_bytes());
-    if packet.job_hash.as_deref() == Some(hash.as_str()) && dir.join(FITTED_FILE).is_file() {
+    let path = dir.join(FITTED_FILE);
+    // The same job can need a different prompt for another model. Never
+    // reuse an edited fitted.md or a decision made under other prompt rules.
+    if packet.job_hash.as_deref() == Some(hash.as_str())
+        && let Some(fit) = &packet.fit
+        && fit["fit_context"] == setup.fit_context
+        && path.is_file()
+        && fit["fitted_hash"] == file_hash(&path)
+    {
         return Ok(());
     }
-    let fitted = fit::improve(calls, receiver, job.trim_end());
+    let mut fitted = fit::improve(calls, &setup.receiver, job.trim_end());
     if fitted.record["how"] == "failed" {
         let message = format!("{}: {}", packet.id, fitted.note);
         return Err(halt::raise(store, "prompt-fit-failed", &message));
     }
-    let path = dir.join(FITTED_FILE);
-    fs::write(&path, format!("{}\n", fitted.prompt.trim_end()))
-        .map_err(|source| Error::Io { path, source })?;
+    let text = format!("{}\n", fitted.prompt.trim_end());
+    fitted.record["fit_context"] = setup.fit_context.clone();
+    fitted.record["fitted_hash"] = sha256(text.as_bytes()).into();
+    fs::write(&path, text).map_err(|source| Error::Io { path, source })?;
     store.set_packet_fit(&packet.job, &packet.id, &hash, &fitted.record)
 }
 

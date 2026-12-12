@@ -222,6 +222,14 @@ fn a_model_or_effort_a_vendor_would_change_is_refused_before_it_starts() {
         &run_args("ask-agy", "gemini-pro-orchestrator-neon", "medium"),
     );
     assert!(planner.contains("adjustable effort"), "agy: {planner}");
+    for (model, effort, available) in [
+        ("gemini-4-hydrogen", "max", "low, medium, high, xhigh"),
+        ("gemini-4-neon-max", "max", "low, medium, high, xhigh"),
+        ("gemini-4-carbon", "xhigh", "low, medium, high"),
+    ] {
+        let problem = refusal("agy", "agy_tool.jsonl", &run_args("ask-agy", model, effort));
+        assert!(problem.contains(available), "{model}: {problem}");
+    }
 
     let cursor = |model| {
         refusal(

@@ -19,9 +19,9 @@ static FACTS: Facts = Facts {
     title: "Antigravity CLI",
     binary: "agy",
     proof: "real-run",
-    effort: "--effort <level> beside a base model id. agy itself refuses a level the model \
-             lacks. A model id that ends in a level (gemini-4-hydrogen-low) already states \
-             it, so super-code refuses a different --effort beside it",
+    effort: "--effort <level> beside an individual model id. Hydrogen and Neon accept low to \
+             xhigh, Carbon accepts low to high. Orchestrator has no independent effort. \
+             An id ending in a level (gemini-4-hydrogen-low) must agree with --effort",
     models: "a base id such as gemini-4-hydrogen with --effort, or a full id of `agy models` \
              such as gemini-4-hydrogen-low",
     constrains_answer: true,
@@ -41,7 +41,7 @@ static FACTS: Facts = Facts {
         "manage_subagents",
         "browser_subagent",
     ],
-    subagent_switch: "no dedicated switch in agy 1.5.27. Use the CLI policy and inspect tool events",
+    subagent_switch: "no dedicated switch in agy 1.5.30. Use the CLI policy and inspect tool events",
     cost_is_session_total: false,
 };
 
@@ -80,7 +80,26 @@ impl Vendor for Agy {
                 accepts: "an individual model from `agy models` with adjustable effort".to_owned(),
             });
         }
-        match effort_in_model(model) {
+        let stated = effort_in_model(model);
+        let base = match (stated, model.rsplit_once('-')) {
+            (Some(_), Some((base, _))) => base,
+            _ => model,
+        };
+        // Catch invalid routes in `config check` before paying for the job.
+        // Leave other model families and new ids to the installed agy.
+        let levels: &[Effort] = match base {
+            "gemini-4-hydrogen" | "gemini-4-neon" => &Effort::ALL[..4],
+            "gemini-4-carbon" => &Effort::ALL[..3],
+            _ => &Effort::ALL,
+        };
+        if !levels.contains(&effort) {
+            return Err(Refusal {
+                vendor: "agy",
+                problem: format!("model {model} at effort {}", effort.as_str()),
+                accepts: format!("{} for {base}", Effort::list(levels)),
+            });
+        }
+        match stated {
             Some(stated) if stated != effort => Err(Refusal {
                 vendor: "agy",
                 problem: format!(

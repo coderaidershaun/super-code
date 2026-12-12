@@ -5,14 +5,21 @@
 use std::fs;
 use std::path::Path;
 
+use serde_json::{Value, json};
+
 use super::super::config::configs_of;
 use super::super::run::{CLEAN_ORCHESTRATION, ORCHESTRATION};
 use super::super::stdout::print_to_stdout;
+use super::super::{decision, fit};
 use super::{JobPlace, packets_of};
-use crate::config::{CHALLENGER, TIERS, policy, tier_purpose};
+use crate::config::orchestration::{self, OnBlock, Table};
+use crate::config::prompt::{self, Receiver};
+use crate::config::{Agent, CHALLENGER, TIERS, policy};
 use crate::error::Error;
 use crate::packets::validation::{Check, Level, Validation};
-use crate::packets::{FITTED_FILE, JOB_FILE, VALIDATION_FILE, read_validation, sha256};
+use crate::packets::{
+    BRIEF_FILE, FITTED_FILE, JOB_FILE, VALIDATION_FILE, file_hash, read_validation, sha256,
+};
 use crate::store::{PacketRecord, Store};
 
 /// How many hex digits of the hash the screen shows and `confirm` needs.
@@ -22,42 +29,87 @@ pub(super) const SHORT_HASH: usize = 8;
 /// orchestrators and of each tier, and the policy they work by.
 pub(super) const SETUP_FILE: &str = "setup.txt";
 
-/// The lines of the setup under `config`, as the screen shows them.
-///
+/// The routes that need to work before any packet starts. Use the same
+/// resolution for preflight, prompt reuse and the screen checked at launch.
+pub(super) struct Setup {
+    pub lines: Vec<String>,
+    pub skills: Vec<String>,
+    pub receiver: Receiver,
+    pub fit_context: Value,
+}
+
+impl Setup {
+    /// # Errors
+    /// The errors of the configs.
+    pub fn read(project: &Path, config: &str) -> Result<Self, Error> {
+        let configs = configs_of(project)?;
+        let mut skills = Vec::new();
+        let mut describe = |agent: &Agent| {
+            let mut route = format!(
+                "{}/{}/{}",
+                agent.vendor.as_str(),
+                agent.model,
+                agent.effort.as_str()
+            );
+            if !agent.skills.is_empty() {
+                skills.extend(agent.skills.iter().cloned());
+                route.push_str(&format!(" [{}]", agent.skills.join(", ")));
+            }
+            route
+        };
+
+        let target = configs.resolve(config, ORCHESTRATION)?.agent;
+        let build = describe(&target);
+        let clean = describe(&configs.resolve(config, CLEAN_ORCHESTRATION)?.agent);
+        let check = describe(&configs.resolve(config, decision::PURPOSE)?.agent);
+        let rewrite = describe(&configs.resolve(config, fit::IMPROVE_PURPOSE)?.agent);
+        let commit = configs.resolve(config, "git-commit")?;
+        let commit = if commit.file == "built-in" {
+            "automatic subject".to_owned()
+        } else {
+            describe(&commit.agent)
+        };
+        let mut tiers = Vec::new();
+        for tier in TIERS.into_iter().chain([CHALLENGER]) {
+            let route = describe(&configs.resolve_tier(config, tier)?.agent);
+            tiers.push(format!("{tier} {route}"));
+        }
+        skills.sort();
+        skills.dedup();
+        let notes = file_hash(&prompt::path(project));
+        let rules = file_hash(&orchestration::path(project));
+        let lines = vec![
+            format!(
+                "Orchestrators: {build}, and the clean-up {clean}, by .super-code/{} (sha {}).",
+                policy::FILE,
+                policy::short_hash(&policy::text(project))
+            ),
+            format!(
+                "Config {config} (rules sha {}). Prompt check {check}, rewrite {rewrite} (notes sha {}).",
+                &rules[..SHORT_HASH],
+                &notes[..SHORT_HASH]
+            ),
+            format!("Commit subject: {commit}."),
+            format!("Tiers they start agents on: {}.", tiers.join(", ")),
+        ];
+        Ok(Self {
+            lines,
+            skills,
+            receiver: Receiver {
+                vendor: target.vendor,
+                model: Some(target.model),
+                effort: Some(target.effort),
+                attended: false,
+            },
+            fit_context: json!({"config":config,"target":build,"check":check,"rewrite":rewrite,"notes":notes}),
+        })
+    }
+}
+
 /// # Errors
 /// The errors of the configs.
 pub(super) fn setup_lines(project: &Path, config: &str) -> Result<Vec<String>, Error> {
-    let configs = configs_of(project)?;
-    let triple = |purpose: &str| -> Result<String, Error> {
-        let agent = configs.resolve(config, purpose)?.agent;
-        Ok(format!(
-            "{}/{}/{}",
-            agent.vendor.as_str(),
-            agent.model,
-            agent.effort.as_str()
-        ))
-    };
-    let mut tiers = Vec::new();
-    for tier in TIERS {
-        tiers.push(format!("{tier} {}", triple(&tier_purpose(tier))?));
-    }
-    let challenger = configs.resolve_tier(config, CHALLENGER)?.agent;
-    tiers.push(format!(
-        "{CHALLENGER} {}/{}/{}",
-        challenger.vendor.as_str(),
-        challenger.model,
-        challenger.effort.as_str()
-    ));
-    Ok(vec![
-        format!(
-            "Orchestrators: {}, and the clean-up {}, by .super-code/{} (sha {}).",
-            triple(ORCHESTRATION)?,
-            triple(CLEAN_ORCHESTRATION)?,
-            policy::FILE,
-            policy::short_hash(&policy::text(project))
-        ),
-        format!("Tiers they start agents on: {}.", tiers.join(", ")),
-    ])
+    Ok(Setup::read(project, config)?.lines)
 }
 
 /// The setup recorded for the job, as `packets ready` showed it.
@@ -65,9 +117,11 @@ pub(super) fn recorded_setup(place: &JobPlace) -> String {
     fs::read_to_string(place.dir.join(SETUP_FILE)).unwrap_or_default()
 }
 
-/// The sha256 of the job's setup and every packet's files, in packet order.
+/// The sha256 of the job's setup, brief and every packet's files, in packet order.
 pub(super) fn job_hash(place: &JobPlace, packets: &[PacketRecord]) -> String {
     let mut bytes = recorded_setup(place).into_bytes();
+    bytes.push(0);
+    bytes.extend(fs::read(place.dir.join(BRIEF_FILE)).unwrap_or_default());
     bytes.push(0);
     for packet in packets {
         let dir = Path::new(&packet.dir);
@@ -149,7 +203,14 @@ pub(super) fn screen(
         "Each orchestrator works in its own copy of this folder. Commands above run with all permissions."
             .to_owned(),
     );
-    lines.push("A must that cannot be met stops the whole request.".to_owned());
+    let packet_only =
+        Table::load(&place.project).is_ok_and(|table| table.rounds.on_block == OnBlock::Packet);
+    let scope = if packet_only {
+        "only its packet"
+    } else {
+        "the whole request"
+    };
+    lines.push(format!("A must that cannot be met stops {scope}."));
     lines.extend(end);
     lines.join("\n") + "\n"
 }
