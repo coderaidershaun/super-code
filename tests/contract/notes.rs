@@ -7,7 +7,7 @@ use std::fs;
 
 use serde_json::json;
 
-use super_code::config::prompt::{PromptNotes, Receiver};
+use super_code::config::prompt::{PromptNotes, Receiver, Severity};
 use super_code::vendors::{Effort, VendorName};
 
 use crate::support::streams::claude_stream;
@@ -295,4 +295,23 @@ fn the_table_and_the_prompt_notes_are_read_as_their_formats_say() {
         notes.lookup(&attended).append.is_empty(),
         "nothing is appended for an agent a person answers"
     );
+    // A model-specific layer must keep the same boundaries on a rewrite.
+    for (vendor, model) in [
+        (VendorName::Claude, "fable"),
+        (VendorName::Codex, "gpt-6.2-sol"),
+        (VendorName::Agy, "gemini-4-hydrogen"),
+    ] {
+        let rules = notes.lookup(&Receiver {
+            vendor,
+            model: Some(model.to_owned()),
+            effort: Some(Effort::High),
+            attended: false,
+        });
+        for id in ["authority", "requirements", "delegation", "data"] {
+            assert!(rules.never.contains_key(id), "{model} lost {id}");
+        }
+        for id in ["no_scope", "no_done", "mode_unclear", "native_delegation"] {
+            assert_eq!(rules.checks[id].0, Severity::Major, "{model} lost {id}");
+        }
+    }
 }
