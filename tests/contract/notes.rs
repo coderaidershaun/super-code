@@ -1,20 +1,64 @@
-//! Provides the contract of the orchestration table, the policy and the prompt notes as
-//! files a person edits — a faulty concern or command named, and notes merged layer by
-//! layer — to support files read strictly so that a fault is named before a job or a
-//! run is built on it.
+//! Provides orchestration and prompt contracts, to support layered configuration
+//! so that a broken policy blocks startup and bad notes leave the prompt intact.
 
-use std::fs;
-
-use serde_json::json;
-
-use super_code::config::prompt::{PromptNotes, Receiver, Severity};
-use super_code::vendors::{Effort, VendorName};
-
+use super::vendors::tools;
 use crate::support::streams::claude_stream;
-use crate::support::{Fake, fitted_run};
+use crate::support::{Fake, assert_has, fitted_run};
+use super_code::config::prompt::{PromptNotes, Receiver, Severity};
+use super_code::vendors::{
+    Effort::{High, Medium},
+    VendorName::*,
+};
 
-/// Notes in layers: a later layer replaces or removes a check, and an empty
-/// append clears the texts.
+#[test]
+fn config_reports_all_policy_and_table_faults_before_packets_can_start() {
+    let fake = Fake::without_vendor();
+    fake.install_super_skills();
+    let check = ["config", "check"];
+    let table = |clean: &str| {
+        let limits = "loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }";
+        fake.write_config("orchestration", &format!("{limits}\nclean: {clean}\n"));
+    };
+    let duplicate = "{ title: x, description: y }";
+    let bad = "{ title: Dead Code, description: Remove it. }";
+    table(&format!(
+        "{{ concerns: [{bad}, {duplicate}, {duplicate}] }}"
+    ));
+    let path = ".super-code/policy.md";
+    let text = "Start agents with `super-code run`, and judge with `super-code judge`.\n";
+    fake.write(path, text);
+    let invalid = "clean.concerns has the title `Dead Code`";
+    let policy = "policy.md: it names `super-code judge`, which is no command";
+    let table_fault = format!("config-orchestration.yaml: {invalid}");
+    let title = format!("invalid {table_fault}; a title is lowercase words joined by hyphens");
+    let policy_fault = format!("invalid {policy}");
+    let errors = fake.refused(&check, 1);
+    let repeated = "clean.concerns names `x` twice";
+    assert_has(&errors, &[&title, repeated, &policy_fault]);
+    std::fs::create_dir_all(fake.job_file("")).unwrap();
+    let halt = fake.refused(&["packets", "ready", "1"], 3);
+    let start = format!("super-code HALT: config-orchestration-invalid: {table_fault}");
+    assert!(halt.starts_with(&start), "{halt}");
+    assert_has(&halt, &[&format!(". {policy}")]);
+    table("{ concerns: [{ title: docs, description: y, skills: [test-tdd, code-magic] }] }");
+    let reason = "invalid config-orchestration.yaml: clean.concerns: super-skills does not hold the skill `code-magic`";
+    fake.rejects(&check, reason);
+    fake.write(path, " ");
+    table("{ concerns: [], minutes: 0 }");
+    let limits = [
+        "clean.concerns names no concern",
+        "clean.minutes and clean.max_runs",
+        "it is empty",
+    ];
+    assert_has(&fake.refused(&check, 1), &limits);
+    fake.write(path, "word ".repeat(2501));
+    let invalid = "loop: { block_after: 1, max_rounds: 0, on_block: request }";
+    fake.write_config("orchestration", invalid);
+    let max_words = "it has 2501 words; at most 2500";
+    let bounds = ["loop needs 1 < block_after <= max_rounds", max_words];
+    assert_has(&fake.refused(&check, 1), &bounds);
+}
+
 const LAYERED: &str = "\
 texts: { a: Text A., b: Text B. }
 default:
@@ -32,281 +76,118 @@ vendors:
           high: { append: [], checks: { goal: [advice, Goal here?] } }
 ";
 
-/// The note `run --fit-prompt improve` gave on a purpose of `vendor`, `model`
-/// and `effort`, and the prompt of the check it asked.
-fn fitted(fake: &Fake, vendor: &str, model: &str, effort: &str) -> (String, String) {
-    fake.write_config(
-        "default",
-        &format!(
-            "system-1: {{ vendor: claude, model: haiku, effort: low }}\n\
-             prompt-improve: {{ vendor: claude, model: sonnet, effort: medium }}\n\
-             fit: {{ vendor: {vendor}, model: {model}, effort: {effort} }}\n"
-        ),
-    );
-    fake.set(
-        "stdout",
-        &claude_stream(&json!({"improve": false, "reasons": []}).to_string()),
-    );
-    let calls = fake.calls();
-    let (_, note) = fitted_run(fake, "fit", "Tidy src/a.rs.");
-    let (_, check) = fake.call(calls + 1);
-    (note, check)
+#[test]
+fn fit_merges_model_and_effort_layers_before_asking_only_major_checks() {
+    let fake = crate::support::job::project();
+    let fit = |vendor: &str, model: &str, effort: &str| {
+        let purposes = "system-1: { vendor: claude, model: haiku, effort: low }\n\
+                      prompt-improve: { vendor: claude, model: sonnet, effort: medium }";
+        let target = format!("fit: {{ vendor: {vendor}, model: {model}, effort: {effort} }}");
+        fake.write_config("default", &format!("{purposes}\n{target}"));
+        let first = fake.calls() + 1;
+        let (_, note) = fitted_run(&fake, "fit", "Tidy src/a.rs.");
+        (note, fake.call(first).1)
+    };
+    fake.write_config("prompt", LAYERED);
+    let opus = |effort| fit("claude", "opus", effort);
+    let (note, check) = opus("medium");
+    assert!(note.contains("for claude/claude-opus-5-5/medium"));
+    for (id, text) in [("goal", "Goal?"), ("steps", "Steps?"), ("force", "Force?")] {
+        assert_has(&check, &[&format!("- {id} (major): {text}")]);
+    }
+    assert!(!check.contains("tone"));
+    let (_, low) = opus("low");
+    assert!(low.contains("- goal (major)") && !low.contains("force"));
+    assert!(!opus("high").1.contains("- goal (major)"));
+    let (note, check) = fit("codex", "gpt-5.6-luna", "medium");
+    assert!(note.contains("for default ") && check.contains("- goal (major)"));
+    std::fs::remove_file(fake.config_path("prompt")).unwrap();
+    let (note, check) = fit("agy", "claude-sonnet-5-5", "low");
+    assert!(note.starts_with("note: wrote ") && check.contains("- ideas_unmarked "));
+    let (note, check) = fit("agy", "gemini-4-hydrogen-xhigh", "xhigh");
+    assert!(note.contains("for agy/gemini-4-hydrogen/xhigh") && check.contains("- overthink "));
 }
 
 #[test]
-fn the_table_and_the_prompt_notes_are_read_as_their_formats_say() {
-    // A table with a faulty concern, and a policy that names no command.
-    let fake = Fake::without_vendor();
-    fake.install_super_skills();
-    fake.write_config(
-        "default",
-        "code-lens: { vendor: claude, model: opus, effort: high }\n",
-    );
-    fake.write_config(
-        "orchestration",
-        "loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }\n\
-         clean: { concerns: [{ title: Dead Code, description: Remove it. }, { title: x, description: y }, { title: x, description: y }] }\n",
-    );
-    fs::write(
-        fake.work().join(".super-code/policy.md"),
-        "Start agents with `super-code run`, and judge with `super-code judge`.\n",
-    )
-    .expect("a policy");
-    let errors = fake.refused(&["config", "check"], 1);
-    assert!(
-        errors.contains(
-            "invalid config-orchestration.yaml: clean.concerns has the title `Dead Code`; a \
-             title is lowercase words joined by hyphens"
-        ) && errors.contains("clean.concerns names `x` twice")
-            && errors
-                .contains("invalid policy.md: it names `super-code judge`, which is no command"),
-        "a faulty concern and policy: {errors}"
-    );
-    // No job is made ready on them: every orchestrator would work by both.
-    fs::create_dir_all(fake.work().join(".super-code/jobs/1")).expect("a job folder");
-    let halted = fake.refused(&["packets", "ready", "1"], 3);
-    assert!(
-        halted.starts_with(
-            "super-code HALT: config-orchestration-invalid: config-orchestration.yaml: \
-             clean.concerns has the title `Dead Code`"
-        ) && halted.contains(". policy.md: it names `super-code judge`, which is no command"),
-        "a job on a faulty table and policy: {halted}"
-    );
-    fake.write_config(
-        "orchestration",
-        "loop: { step_up_after: 2, block_after: 4, max_rounds: 8, on_block: request }\n\
-         clean: { concerns: [{ title: docs, description: y, skills: [test-tdd, code-magic] }] }\n",
-    );
-    let errors = fake.refused(&["config", "check"], 1);
-    assert!(
-        errors.contains(
-            "invalid config-orchestration.yaml: clean.concerns: super-skills does not hold the \
-             skill `code-magic`"
-        ),
-        "a concern's skill the library does not hold: {errors}"
-    );
-
-    // The notes of a vendor, model and effort are their layers merged in order.
-    let fake = Fake::without_vendor();
-    fake.install("claude");
-    fake.write_config(
-        "default",
-        "system-1: { vendor: claude, model: haiku, effort: low }\n\
-         prompt-improve: { vendor: claude, model: sonnet, effort: medium }\n\
-         ask-opus: { vendor: claude, model: opus, effort: medium }\n\
-         ask-opus-high: { vendor: claude, model: opus, effort: high }\n",
-    );
-    fake.write_config("prompt", LAYERED);
-    let (note, check) = fitted(&fake, "claude", "opus", "medium");
-    assert!(
-        note.contains("for claude/claude-opus-5-5/medium"),
-        "an alias is its full id: {note}"
-    );
-    assert!(
-        check.contains("- goal (major): Goal?")
-            && check.contains("- steps (major): Steps?")
-            && check.contains("- force (major): Force?")
-            && !check.contains("tone"),
-        "a model's checks join its vendor's; a minor check is not asked:\n{check}"
-    );
-    let (_, check) = fitted(&fake, "claude", "opus", "low");
-    assert!(
-        check.contains("- goal (major)") && !check.contains("force"),
-        "a layer's null takes a check away:\n{check}"
-    );
-    let (_, check) = fitted(&fake, "claude", "opus", "high");
-    assert!(
-        !check.contains("- goal (major)"),
-        "a later layer turns a check into advice:\n{check}"
-    );
-    let (note, check) = fitted(&fake, "codex", "gpt-5.6-luna", "medium");
-    assert!(
-        note.contains("for default ") && check.contains("- goal (major)"),
-        "a vendor with no entry takes the default layers: {note}"
-    );
+fn empty_append_clears_text_and_broken_notes_explain_why_the_prompt_was_preserved() {
+    let fake = tools("claude");
     fake.write_config(
         "default",
         "ask-opus: { vendor: claude, model: opus, effort: medium }\n\
          ask-opus-high: { vendor: claude, model: opus, effort: high }\n",
     );
+    fake.write_config("prompt", LAYERED);
     fake.set("stdout", &claude_stream("done"));
-    fake.stdout_of(&["run", "--purpose", "ask-opus", "Add a test."]);
-    assert_eq!(
-        fake.stdin(),
-        "Add a test.\n\nText A.",
-        "the vendor's text is appended"
-    );
-    fake.stdout_of(&["run", "--purpose", "ask-opus-high", "Add a test."]);
-    assert_eq!(
-        fake.stdin(),
-        "Add a test.",
-        "an empty append clears the texts"
-    );
-
-    // Notes that are no YAML, or name a text or model they do not hold, are refused.
-    for (notes, fault) in [
-        ("vendors: [", "is not a valid config"),
-        (
-            "vendors: { claude: { base: { append: [missing] } } }\n",
-            "is not valid: append names `missing`, which is not under texts",
-        ),
-        (
-            "vendors: { claude: { models: { m: { like: nothing } } } }\n",
-            "claude/m is like `nothing`, which is no vendor/model of the file",
-        ),
-        (
-            "vendors: { claude: { models: { m: { like: gemini/x } } } }\n",
-            "claude/m is like `gemini/x`",
-        ),
-        (
-            "vendors: { claude: { models: { m: { like: codex/x } } } }\n",
-            "claude/m is like `codex/x`",
-        ),
-        (
-            "vendors: { claude: { models: { m: { like: claude/x } } } }\n",
-            "claude/m is like `claude/x`",
-        ),
+    for (purpose, prompt) in [
+        ("ask-opus", "Add a test.\n\nText A."),
+        ("ask-opus-high", "Add a test."),
     ] {
+        fake.stdout_of(&["run", "--purpose", purpose, "Add a test."]);
+        assert_eq!(fake.stdin(), prompt);
+    }
+    let broken = |notes: &str, reason: &str| {
         fake.write_config("prompt", notes);
         let (given, said) = fitted_run(&fake, "ask-opus", "x");
-        assert!(
-            given.as_deref() == Some("x") && said.contains(fault),
-            "broken notes leave the prompt unchanged and say why: {notes}: {said}"
-        );
-    }
-
-    // The built-in notes: a `like` target gives its base but not its append.
-    fs::remove_file(fake.config_path("prompt")).expect("remove the notes");
-    let (note, check) = fitted(&fake, "agy", "claude-sonnet-5-5", "low");
-    assert!(
-        note.starts_with("note: wrote "),
-        "the built-in notes are written: {note}"
-    );
-    assert!(
-        check.contains("- ideas_unmarked "),
-        "the `like` target's checks are asked:\n{check}"
-    );
-    let (note, check) = fitted(&fake, "agy", "gemini-4-hydrogen-xhigh", "xhigh");
-    assert!(
-        note.contains("for agy/gemini-4-hydrogen/xhigh") && check.contains("- overthink "),
-        "agy takes the effort from the model id: {note}\n{check}"
-    );
-
-    // The built-in notes give a model its family's lines through every vendor's CLI
-    // that runs it, and the way out of an impossible task to every sub-agent.
-    let notes = PromptNotes::load(&fake.work()).expect("the built-in notes load");
-    let first_words = |vendor: VendorName, model: &str, effort: Effort| -> Vec<String> {
-        let receiver = Receiver {
-            vendor,
-            model: Some(model.to_owned()),
-            effort: Some(effort),
-            attended: false,
-        };
-        let words = |text: &String| {
-            text.split_whitespace()
-                .take(3)
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        notes.lookup(&receiver).append.iter().map(words).collect()
+        assert_eq!(given.as_deref(), Some("x"), "{notes}");
+        assert_has(&said, &[reason]);
     };
-    let gpt = [
-        "No person will",
-        "The task is",
-        "In your final",
-        "If the task",
-    ];
-    let gemini = [
-        "No person will",
-        "Change only the",
-        "Before you end,",
-        "If the task",
-    ];
-    for (vendor, model, effort, lines) in [
-        (VendorName::Codex, "gpt-6-luna", Effort::High, &gpt[..]),
-        (VendorName::Copilot, "gpt-6.2-sol", Effort::Medium, &gpt[..]),
-        (VendorName::Cursor, "gpt-5.4-high", Effort::High, &gpt[..]),
-        (
-            VendorName::Agy,
-            "gemini-4-carbon",
-            Effort::Medium,
-            &gemini[..],
-        ),
-        (
-            VendorName::Copilot,
-            "gemini-4-hydrogen",
-            Effort::High,
-            &gemini[..],
-        ),
-        (
-            VendorName::Cursor,
-            "composer-2.5",
-            Effort::High,
-            &["No person will", "If the task"][..],
-        ),
-        (
-            VendorName::Claude,
-            "fable",
-            Effort::High,
-            &["If the task"][..],
-        ),
-        (
-            VendorName::Copilot,
-            "claude-sonnet-5.5",
-            Effort::Medium,
-            &["Keep working until", "When the work", "If the task"][..],
-        ),
+    broken("vendors: [", "is not a valid config");
+    let family = "vendors: { claude: { family: unknown } }";
+    broken(family, "which is not under families");
+    let bad_append = "vendors: { claude: { base: { append: [missing] } } }";
+    let missing = "is not valid: append names `missing`, which is not under texts";
+    broken(bad_append, missing);
+    for like in ["nothing", "gemini/x", "codex/x", "claude/x"] {
+        let model = format!("vendors:\n  claude:\n    models:\n      m: {{ like: {like} }}");
+        let reason = format!("claude/m is like `{like}`, which is no vendor/model of the file");
+        broken(&model, &reason);
+    }
+}
+
+#[test]
+fn built_in_family_text_and_rewrite_boundaries_follow_the_model_across_vendors() {
+    let fake = Fake::without_vendor();
+    std::fs::remove_file(fake.config_path("prompt")).unwrap();
+    assert!(super_code::config::prompt::write_default(&fake.work()).unwrap());
+    let notes = PromptNotes::load(&fake.work()).unwrap();
+    let receiver = |vendor, model: &str, effort| Receiver {
+        vendor,
+        model: Some(model.into()),
+        effort: Some(effort),
+        attended: false,
+    };
+    let agent = "No person will";
+    let stop = "If the task";
+    let gpt = &[agent, "The task is", "In your final", stop][..];
+    let gemini = &[agent, "Change only the", "Before you end,", stop][..];
+    let sonnet = &["Keep working until", "When the work", stop][..];
+    let basic = &[agent, stop][..];
+    for (vendor, model, effort, expected) in [
+        (Codex, "gpt-6-luna", High, gpt),
+        (Copilot, "gpt-6.2-sol", Medium, gpt),
+        (Cursor, "gpt-5.4-high", High, gpt),
+        (Agy, "gemini-4-carbon", Medium, gemini),
+        (Copilot, "gemini-4-hydrogen", High, gemini),
+        (Cursor, "composer-2.5", High, basic),
+        (Claude, "fable", High, &[stop]),
+        (Copilot, "claude-sonnet-5.5", Medium, sonnet),
     ] {
-        assert_eq!(
-            first_words(vendor, model, effort),
-            lines,
-            "the lines appended for {} {model} at {}",
-            vendor.as_str(),
-            effort.as_str()
-        );
+        let rules = notes.lookup(&receiver(vendor, model, effort));
+        assert_eq!(rules.append.len(), expected.len(), "{model}");
+        for (text, start) in rules.append.iter().zip(expected.iter().copied()) {
+            let words = text.split_whitespace().take(3).collect::<Vec<_>>();
+            assert_eq!(words.join(" "), start, "{model}");
+        }
     }
-    let attended = Receiver {
-        vendor: VendorName::Codex,
-        model: Some("gpt-6-luna".to_owned()),
-        effort: Some(Effort::High),
-        attended: true,
-    };
-    assert!(
-        notes.lookup(&attended).append.is_empty(),
-        "nothing is appended for an agent a person answers"
-    );
-    // A model-specific layer must keep the same boundaries on a rewrite.
+    let mut attended = receiver(Codex, "gpt-6-luna", High);
+    attended.attended = true;
+    assert!(notes.lookup(&attended).append.is_empty());
     for (vendor, model) in [
-        (VendorName::Claude, "fable"),
-        (VendorName::Codex, "gpt-6.2-sol"),
-        (VendorName::Agy, "gemini-4-hydrogen"),
+        (Claude, "fable"),
+        (Codex, "gpt-6.2-sol"),
+        (Agy, "gemini-4-hydrogen"),
     ] {
-        let rules = notes.lookup(&Receiver {
-            vendor,
-            model: Some(model.to_owned()),
-            effort: Some(Effort::High),
-            attended: false,
-        });
+        let rules = notes.lookup(&receiver(vendor, model, High));
         for id in ["authority", "requirements", "delegation", "data"] {
             assert!(rules.never.contains_key(id), "{model} lost {id}");
         }

@@ -1,14 +1,9 @@
-//! Provides the tests of the clean-up after the validated commit — one orchestrator plans
-//! the concerns, keeps a change only through `clean keep`, and ends each concern with an
-//! outcome inside its limits — to support a clean-up held by program so that only a
-//! change that keeps every limit is committed, and every concern is accounted for.
+//! Provides cleanup and coverage scenarios, to support gated changes
+//! so that each kept commit passes the checks and accounts for every removed test.
 
+use crate::support::job::{VALIDATION, act, edit_table, started, started_with_mode, with_remote};
+use crate::support::{Fake, assert_has, rejected};
 use std::fs;
-
-use crate::support::job::{
-    VALIDATION, act, edit_table, finish, finish_in, git, started, started_with_mode, with_remote,
-};
-use crate::support::{Fake, stderr_of};
 
 const LIB: &str = "\
 # Greets the person.
@@ -20,24 +15,33 @@ shout() { echo \"$LOUD\"; }
 unused() { echo never; }
 ";
 
-/// A job merged and ready for `verify`, with lib.sh added by o1.
-fn merged_with(base: &[(&str, &str)], apply: &str) -> Fake {
-    let (fake, packets) = started_with_mode(VALIDATION, base, apply);
-    fs::write(packets[0].1.join("lib.sh"), LIB).expect("lib");
-    finish(&fake, "o1", &packets[0], "hello\n");
-    finish(&fake, "o2", &packets[1], "hello\n");
-    fake.stdout_of(&["packets", "merge", "1"]);
+fn merged_with_lib(apply: &str) -> Fake {
+    let (fake, packets) = started_with_mode(VALIDATION, &[], apply);
+    fs::write(packets[0].1.join("lib.sh"), LIB).unwrap();
+    fake.merge_work(&packets, "out.txt", "hello\n");
     fake
 }
 
+// Capture decisions in the private vendor state, outside the files under review.
+#[track_caller]
+fn verify(fake: &Fake, script: &str, agent: &str, failures: usize) -> (String, String) {
+    let log = r#"exec >> "$FAKE_STATE/decisions" 2>&1
+        say() { "$@" || echo "exit $?"; }
+        keep() { say super-code clean keep "$@"; }"#;
+    act(fake, &format!("{log}\n{script}"), agent);
+    let report = fake.packets("verify");
+    let decisions = fake.read_state("decisions");
+    let exits = decisions.lines().filter(|line| *line == "exit 1").count();
+    assert_eq!(exits, failures, "{decisions}");
+    (report, decisions)
+}
+
 #[test]
-fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept() {
-    let fake = merged_with(&[("kept.txt", "kept\n")], "commit");
+fn only_permitted_changes_are_kept_and_linked_to_their_agent() {
+    let fake = merged_with_lib("commit");
     fake.install_super_skills();
-    let log = fake.path("keeps.log");
-    let orchestrator = format!(
-        r#"
-    keep() {{ super-code clean keep "$@" >> '{log}' 2>&1 || echo "exit $?" >> '{log}'; }}
+    with_remote(&fake);
+    let orchestrator = r#"
     super-code clean plan "prune, ergonomics, smells, tests; freehand; prune by one tier-small agent" --concerns prune,ergonomics,smells,tests,review
     super-code run --tier small --label lingers "Linger." > /dev/null 2>&1 &
     until super-code watch --once | grep -q 'label=lingers .*status=running'; do sleep 0.2; done
@@ -54,84 +58,46 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
     super-code clean outcome smells not-done --reason "the flagged code must stay"
     echo broken > out.txt
     keep --concern tests --message "Break it."
-    super-code clean outcome review nothing"#,
-        log = log.display()
-    );
-    // One agent is still at work when its orchestrator ends.
-    let agent = "    case \"$prompt\" in *Linger.*) sleep 300 ;; esac
-    grep -v unused lib.sh > lib.tmp; mv lib.tmp lib.sh";
-    act(&fake, &orchestrator, agent);
-    with_remote(&fake);
-
-    let report = fake.stdout_of(&["packets", "verify", "1"]);
-
-    let has = |text: &str| assert!(report.contains(text), "no `{text}` in:\n{report}");
-    has(" and cost not reported over 3 run(s).\n");
+    super-code clean outcome review nothing"#;
+    let agent = r#"case "$prompt" in *Linger.*) sleep 300 ;; esac
+        grep -v unused lib.sh > lib.tmp; mv lib.tmp lib.sh"#;
+    let (report, kept) = verify(&fake, orchestrator, agent, 3);
     assert!(report.starts_with("NOT DONE: 8 thing(s)"), "{report}");
-    has(
-        "  - Stopped: 1 agent run(s) were still at work when the clean-up orchestrator ended (run ",
+    let head = fake.git("rev-parse HEAD");
+    let validated = fake.git("rev-parse HEAD~2");
+    assert_has(
+        &report,
+        &[
+            " and cost not reported over 3 run(s).\n",
+            "  - Stopped: 1 agent run(s) were still at work when the clean-up orchestrator ended (run ",
+            "  - Concern not done: tests. Reason: no outcome recorded\n",
+            "  - Concern not done: smells. Reason: the flagged code must stay\n",
+            "  - Change not kept (smells): removes the flag `# SMELL: reads a global that the caller sets.` at lib.sh:4 while the code it flags stays",
+            "  - Change not kept (tests): o1 M1 (`grep -q hello out.txt`): exit 1 (expected 0)",
+            "; it started 2 agent run(s)\n",
+            "plan: prune, ergonomics, smells, tests; freehand; prune by one tier-small agent\n",
+            "keep-1 (prune): committed ",
+            "keep-2 (ergonomics): discarded changes kept.txt, which the job did not change; name it with --outside to keep it\n",
+            "concern review: nothing\n",
+            "Not applicable in this plan: architecture, commenting.\n",
+            "Applied: 3 commit(s) on your branch ",
+            "\nJob 1\nOrchestrators: ",
+            &format!("keep-3 (ergonomics): committed {}: ", &head[..10]),
+            &format!("\nCommitted: {}, now on your branch.\n", validated.trim()),
+        ],
     );
-    assert_eq!(
-        fake.stdout_of(&["watch", "--once"]),
-        "",
-        "the run left at work is stopped"
-    );
-    has("  - Concern not done: tests. Reason: no outcome recorded\n");
-    has("  - Concern not done: smells. Reason: the flagged code must stay\n");
-    has(
-        "  - Change not kept (smells): removes the flag `# SMELL: reads a global that the caller sets.` at lib.sh:4 while the code it flags stays",
-    );
-    has("  - Change not kept (tests): o1 M1 (`grep -q hello out.txt`): exit 1 (expected 0)");
-    has("; it started 2 agent run(s)\n");
-    has("plan: prune, ergonomics, smells, tests; freehand; prune by one tier-small agent\n");
-    has("keep-1 (prune): committed ");
-    has(
-        "keep-2 (ergonomics): discarded changes kept.txt, which the job did not change; name it with --outside to keep it\n",
-    );
-    has("concern review: nothing\n");
-    has("Not applicable in this plan: architecture, commenting.\n");
     assert_eq!(report.matches("prune by one tier-small agent").count(), 1);
-    assert_eq!(
-        git(&fake, &["ls-remote", "--heads", "origin"]),
-        "",
-        "no implicit push"
-    );
-    has("Applied: 3 commit(s) on your branch ");
-    // The job's tree and branch are removed at its end, so the report names neither,
-    // and names each commit as the person's branch holds it.
-    let on_branch = |commit: &str| git(&fake, &["rev-parse", commit]).trim().to_owned();
-    has(&format!(
-        "keep-3 (ergonomics): committed {}: ",
-        &on_branch("HEAD")[..10]
-    ));
-    has(&format!(
-        "\nCommitted: {}, now on your branch.\n",
-        on_branch("HEAD~2")
-    ));
-    has("\nJob 1\nOrchestrators: ");
-    assert!(
-        !report.contains("super-code/1/merged") && !report.contains("-super-code/1"),
-        "{report}"
-    );
-    let kept = fs::read_to_string(&log).expect("the keeps' output");
-    assert!(
-        kept.contains(
-            "super-code discarded the change, and the worktree is back at HEAD: changes kept.txt"
-        ),
-        "{kept}"
-    );
-    assert_eq!(
-        kept.lines().filter(|line| *line == "exit 1").count(),
-        3,
-        "{kept}"
+    assert!(!report.contains("super-code/1/merged") && !report.contains("-super-code/1"));
+    assert_eq!(fake.stdout_of(&["watch", "--once"]), "", "lingering agent");
+    assert_eq!(fake.git("ls-remote --heads origin"), "", "implicit push");
+    assert_has(
+        &kept,
+        &["super-code discarded the change, and the worktree is back at HEAD: changes kept.txt"],
     );
 
-    let subjects = git(&fake, &["log", "--format=%s", "HEAD"]);
-    assert!(
-        subjects.starts_with("Say it plainly.\nRemove the unused function.\nWrite out.txt.\n"),
-        "each commit is named by what changed:\n{subjects}"
-    );
-    let message = git(&fake, &["log", "-1", "--format=%B", "HEAD"]);
+    let subjects = "Say it plainly.\nRemove the unused function.\nWrite out.txt.\n";
+    assert_eq!(fake.git("log -3 --format=%s"), subjects);
+    let message = fake.git("log -1 --format=%B");
     assert!(
         message.starts_with(
             "Say it plainly.\n\nsuper-code clean-up of job 1, concern ergonomics.\nFiles: \
@@ -139,79 +105,41 @@ fn each_concern_ends_with_an_outcome_and_only_a_change_inside_the_limits_is_kept
         ),
         "{message}"
     );
-    let lib = git(&fake, &["show", "HEAD:lib.sh"]);
-    assert!(
-        lib.contains("# SMELL: reads a global") && !lib.contains("unused"),
-        "{lib}"
+    let lib = fake.git("show HEAD:lib.sh");
+    assert!(lib.contains("# SMELL: reads a global") && !lib.contains("unused"));
+    assert_eq!(fake.git("show HEAD:out.txt"), "hello\n");
+    let keep = fake.query::<String>(
+        "SELECT json_array(json_array_length(c.runs),c.added,c.removed,r.skills_from,r.role,r.why)
+        FROM clean_step c JOIN run r ON r.id=json_extract(c.runs, '$[0]') WHERE c.step='keep-1'",
     );
-    assert_eq!(git(&fake, &["show", "HEAD:out.txt"]), "hello\n");
-    // A kept change names the runs whose work it holds and its lines; a skill a
-    // concern lists is recorded as the concern's.
-    let store = rusqlite::Connection::open(fake.path("store/runs.db")).expect("store");
-    let keep: (String, i64, i64, String) = store
-        .query_row(
-            "SELECT runs, added, removed, (SELECT skills_from || ' ' || role || ' ' || why \
-             FROM run WHERE id = json_extract(runs, '$[0]')) FROM clean_step \
-             WHERE step = 'keep-1'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .expect("the first keep");
-    assert!(
-        keep.0.starts_with('[')
-            && keep.0.matches(',').count() == 0
-            && keep.1 == 0
-            && keep.2 == 1
-            && keep.3 == "concern candidate one small prune",
-        "keep-1: runs, lines, and its agent's skills' source, role and why: {keep:?}"
-    );
+    assert_eq!(keep, [r#"[1,0,1,"concern","candidate","one small prune"]"#]);
+}
 
-    // A job whose files all sit in app/: a change that adds a file elsewhere is
-    // discarded whole, not committed without the file its must was checked with.
+#[test]
+fn outside_files_require_explicit_inclusion_before_any_part_is_committed() {
     let validation = VALIDATION.replace("grep -q hello out.txt", "sh app/out.sh | grep -q hello");
     let (fake, packets) = started(&validation, &[]);
-    for (packet, work) in ["o1", "o2"].iter().zip(&packets) {
-        finish_in(
-            &fake,
-            packet,
-            work,
-            "app/out.sh",
-            "# Says hello.\necho hello\n",
-        );
-    }
-    fake.stdout_of(&["packets", "merge", "1"]);
-    let log = fake.path("keeps.log");
-    let orchestrator = format!(
-        r#"
-    mkdir -p lib; printf '# Has the word.\necho hello\n' > lib/word.sh
-    printf '# Says hello.\nsh lib/word.sh\n' > app/out.sh
-    super-code clean keep --concern architecture --message "Move the word." >> '{log}' 2>&1
-    mkdir -p lib; printf '# Has the word.\necho hello\n' > lib/word.sh
-    printf '# Says hello.\nsh lib/word.sh\n' > app/out.sh
-    super-code clean keep --concern architecture --message "Move the word." --outside lib/word.sh >> '{log}' 2>&1"#,
-        log = log.display()
+    fake.merge_work(&packets, "app/out.sh", "# Says hello.\necho hello\n");
+    let script = r#"
+        move_word() {
+            mkdir -p lib; printf '# Has the word.\necho hello\n' > lib/word.sh
+            printf '# Says hello.\nsh lib/word.sh\n' > app/out.sh
+            keep --concern architecture --message "Move the word." "$@"
+        }
+        move_word
+        move_word --outside lib/word.sh"#;
+    let (_, kept) = verify(&fake, script, "", 1);
+    assert_has(
+        &kept,
+        &[
+            "adds lib/word.sh outside the folders of the job's files; name each with --outside to keep it",
+            "\nkept ",
+        ],
     );
-    act(&fake, &orchestrator, "");
-    fake.stdout_of(&["packets", "verify", "1"]);
-    let kept = fs::read_to_string(&log).expect("the keeps' output");
-    assert!(
-        kept.contains(
-            "adds lib/word.sh outside the folders of the job's files; name each with --outside to keep it"
-        ) && kept.contains("\nkept "),
-        "{kept}"
-    );
-    let files = git(
-        &fake,
-        &["ls-tree", "-r", "--name-only", "super-code/1/result"],
-    );
-    assert!(files.contains("lib/word.sh\n"), "{files}");
-    assert_eq!(
-        git(&fake, &["log", "--format=%s", "super-code/1/result"])
-            .matches("Move the word.")
-            .count(),
-        1,
-        "only the change whose new file was named is committed"
-    );
+    let files = fake.git("ls-tree -r --name-only super-code/1/result");
+    assert_has(&files, &["lib/word.sh\n"]);
+    let log = fake.git("log --format=%s super-code/1/result");
+    assert_eq!(log.matches("Move the word.").count(), 1);
 }
 
 /// A runner of `name fn a b = want` tests in tests/**/*.bats, with an optional
@@ -255,65 +183,50 @@ fn a_change_that_removes_tests_is_kept_only_while_every_line_they_ran_is_still_r
         "@test \"adds\" add 1 2 = 3\n@test \"adds_again\" add 2 2 = 4\n@test \"subtracts\" sub 5 3 = 2\n",
     )
     .expect("tests");
-    finish(&fake, "o1", &packets[0], "hello\n");
-    finish(&fake, "o2", &packets[1], "hello\n");
-    fake.stdout_of(&["packets", "merge", "1"]);
-    let log = fake.path("keeps.log");
-    // The project is a plain layout: no rule matches it until tests/__init__.py is there.
-    let orchestrator = format!(
-        r#"
-    printf '@test "adds" add 1 2 = 3\n@test "subtracts" sub 5 3 = 2\n' > tests/calc.bats
-    super-code clean keep --concern tests --message "Drop the repeat." >> '{log}' 2>&1
-    : > tests/__init__.py
-    printf '@test "adds" add 1 2 = 3\n@test "adds_again" add 2 2 = 4\n' > tests/calc.bats
-    super-code clean keep --concern tests --message "Drop sub's test." >> '{log}' 2>&1
-    : > tests/__init__.py
-    printf '@test "adds" add 1 2 = 3\n@test "subtracts" sub 5 3 = 2\n' > tests/calc.bats
-    super-code clean keep --concern tests --message "Drop the repeat." >> '{log}' 2>&1
-    super-code clean outcome tests done"#,
-        log = log.display()
-    );
-    act(&fake, &orchestrator, "");
-    // The suite of this project in place of the shipped rule's own, for the same layout.
-    edit_table(
-        &fake,
-        &[(
-            "when: tests/__init__.py, run: 'python3 -m coverage run -m unittest discover -s tests -t . && python3 -m coverage lcov -o \"$SUPER_CODE_COVERAGE\"' }",
-            "when: tests/__init__.py, run: 'sh cover.sh' }",
-        )],
-    );
+    fake.merge_work(&packets, "out.txt", "hello\n");
+    // The first removal has no matching coverage rule.
+    let script = r#"
+        drop_test() {
+            grep -v "$1" tests/calc.bats > reduced && mv reduced tests/calc.bats
+            keep --concern tests --message "$2"
+        }
+        drop_test adds_again "Drop the repeat."
+        : > tests/coverage.enabled
+        drop_test subtracts "Drop sub's test."
+        : > tests/coverage.enabled
+        drop_test adds_again "Drop the repeat."
+        super-code clean outcome tests done"#;
+    let rule = "    coverage:\n      - { when: tests/coverage.enabled, run: 'sh cover.sh' }";
+    edit_table(&fake, &[("    coverage:", rule)]);
 
-    let report = fake.stdout_of(&["packets", "verify", "1"]);
-
-    let kept = fs::read_to_string(&log).expect("the keeps' output");
-    for text in [
-        "removes tests/calc.bats::adds_again; no rule of clean.tests.coverage matches this \
+    let (report, kept) = verify(&fake, script, "", 2);
+    assert_has(
+        &kept,
+        &[
+            "removes tests/calc.bats::adds_again; no rule of clean.tests.coverage matches this \
          project: add `- { when: <a file of the project>, run: '<the suite, writing LCOV to \
          $SUPER_CODE_COVERAGE>' }` there in config-orchestration.yaml",
-        "removes the test tests/calc.bats::subtracts, which a must runs by name",
-        "removes tests/calc.bats::subtracts, and 1 line(s) a test ran before are run by no test now: calc.sh:3",
-        "kept ",
-    ] {
-        assert!(kept.contains(text), "no `{text}` in:\n{kept}");
-    }
-    assert!(report.contains("keep-3 (tests): committed "), "{report}");
-    let message = git(&fake, &["log", "-1", "--format=%B", "HEAD"]);
-    assert!(
-        message.contains("Tests in the job's and the change's files: 3 -> 2. Removed: tests/calc.bats::adds_again. Coverage by `sh cover.sh`: no line lost."),
-        "{message}"
+            "removes the test tests/calc.bats::subtracts, which a must runs by name",
+            "removes tests/calc.bats::subtracts, and 1 line(s) a test ran before are run by no test now: calc.sh:3",
+            "kept ",
+        ],
+    );
+    assert_has(&report, &["keep-3 (tests): committed "]);
+    let message = fake.git("log -1 --format=%B");
+    assert_has(
+        &message,
+        &[
+            "Tests in the job's and the change's files: 3 -> 2. Removed: tests/calc.bats::adds_again. Coverage by `sh cover.sh`: no line lost.",
+        ],
     );
 }
 
 #[test]
-fn the_plan_takes_the_tables_concerns_and_the_policy_and_runs_inside_its_limits() {
-    let fake = merged_with(&[], "none");
-    let count = fake.path("orchestrators");
-    let log = fake.path("refusals.log");
-    let orchestrator = format!(
-        r#"
-    echo started >> '{count}'
+fn the_plan_respects_configured_concerns_policy_and_run_limits() {
+    let fake = merged_with_lib("none");
+    let script = r#"
+    echo started >> "$FAKE_STATE/orchestrators"
     super-code clean plan "every concern: nothing to do"
-    say() {{ "$@" >> '{log}' 2>&1 || echo "exit $?" >> '{log}'; }}
     say super-code run --tier small "one"
     say super-code run --tier small "two"
     say super-code clean outcome prune not-done
@@ -321,75 +234,46 @@ fn the_plan_takes_the_tables_concerns_and_the_policy_and_runs_inside_its_limits(
     for concern in prune ergonomics architecture tests commenting smells review docs; do
       super-code clean outcome $concern nothing
     done
-    super-code watch --once >> '{log}'"#,
-        count = count.display(),
-        log = log.display()
-    );
-    act(&fake, &orchestrator, "");
+    super-code watch --once"#;
+    let docs = "    - title: docs\n      description: The README says how to greet.\n  minutes: 60";
     edit_table(
         &fake,
+        &[("max_runs: 12", "max_runs: 1"), ("  minutes: 60", docs)],
+    );
+    let policy = "Prefer one agent for a small change.\n";
+    fake.write(".super-code/policy.md", policy);
+    let (report, refusals) = verify(&fake, script, "", 3);
+    let again = fake.stdout_of(&["clean", "1"]);
+    let prompt = fake.read_job("clean/orchestrator.md");
+    assert_has(
+        &prompt,
         &[
-            ("  max_runs: 12", "  max_runs: 1"),
-            (
-                "  minutes: 60",
-                "    - title: docs\n      description: The README says how to greet.\n  minutes: 60",
-            ),
+            "- `docs`: The README says how to greet. Skills: none listed.\n",
+            " the musts prove it. Skills: audit-smells-kit.\n",
+            "Skills: test-kinds.\n",
+            ".\nA skill named `audit-` forbids edits: ",
+            "Agents: at most 1 runs.",
         ],
     );
-    fs::write(
-        fake.project_file(".super-code/policy.md"),
-        "Prefer one agent for a small change.\n",
-    )
-    .expect("policy");
-
-    let report = fake.stdout_of(&["packets", "verify", "1"]);
-    let again = fake.stdout_of(&["clean", "1"]);
-    let outside = fake
-        .super_code(&["clean", "plan", "mine"])
-        .env("SUPER_CODE_JOB", "1")
-        .assert()
-        .failure();
-
-    let prompt = fs::read_to_string(fake.project_file(".super-code/jobs/1/clean/orchestrator.md"))
-        .expect("the orchestrator's prompt");
-    assert!(
-        prompt.contains("- `docs`: The README says how to greet. Skills: none listed.\n")
-            && prompt.contains(" the musts prove it. Skills: audit-smells-kit.\n")
-            && prompt.contains("Skills: test-kinds.\n")
-            && prompt.contains(".\nA skill named `audit-` forbids edits: "),
-        "a concern's skills, or none listed, then what an audit skill forbids:\n{prompt}"
+    assert!(prompt.ends_with(policy));
+    assert_has(
+        &refusals,
+        &[
+            "the clean-up has started 1 runs, the most clean.max_runs allows",
+            "give the reason the concern is not done",
+            "there is no concern `no-such`; the concerns are: prune, ergonomics, architecture, tests, commenting, smells, review, docs",
+            "plan=\"every concern: nothing to do\" concerns=prune:nothing,ergonomics:nothing,architecture:nothing,tests:nothing,commenting:nothing,smells:nothing,review:nothing,docs:nothing",
+        ],
     );
-    assert!(prompt.contains("Agents: at most 1 runs."), "{prompt}");
-    assert!(
-        prompt.ends_with("Prefer one agent for a small change.\n"),
-        "{prompt}"
-    );
-    let refusals = fs::read_to_string(&log).expect("the refusals");
-    for text in [
-        "the clean-up has started 1 runs, the most clean.max_runs allows",
-        "give the reason the concern is not done",
-        "there is no concern `no-such`; the concerns are: prune, ergonomics, architecture, tests, commenting, smells, review, docs",
-        "plan=\"every concern: nothing to do\" concerns=prune:nothing,ergonomics:nothing,architecture:nothing,tests:nothing,commenting:nothing,smells:nothing,review:nothing,docs:nothing",
-    ] {
-        assert!(refusals.contains(text), "no `{text}` in:\n{refusals}");
+    assert!(!report.contains("Concern not done"));
+    for text in [report, again] {
+        assert_has(&text, &["concern docs: nothing\n"]);
     }
-    assert_eq!(
-        refusals.lines().filter(|line| *line == "exit 1").count(),
-        3,
-        "{refusals}"
-    );
-    assert!(!report.contains("Concern not done"), "{report}");
-    assert!(report.contains("concern docs: nothing\n"), "{report}");
-    assert!(again.contains("concern docs: nothing\n"), "{again}");
-    assert_eq!(
-        fs::read_to_string(&count).expect("count"),
-        "started\n",
-        "a step recorded is not run again"
-    );
-    assert!(
-        stderr_of(outside.get_output())
-            .contains("only the clean-up orchestrator of job 1 records its clean-up"),
-        "{}",
-        stderr_of(outside.get_output())
+    assert_eq!(fake.read_state("orchestrators"), "started\n");
+    let mut outside = fake.super_code(&["clean", "plan", "mine"]);
+    outside.env("SUPER_CODE_JOB", "1");
+    rejected(
+        outside,
+        "only the clean-up orchestrator of job 1 records its clean-up",
     );
 }

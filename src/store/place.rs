@@ -138,7 +138,10 @@ pub fn save_url(folder: &Path, url: &str) -> Result<bool, Error> {
     settings.url = Some(url.to_owned());
     let temporary = write_private(folder, &settings)?;
     let path = folder.join(SETTINGS_FILE);
-    fs::rename(&temporary, &path).map_err(io(&path))?;
+    if let Err(source) = fs::rename(&temporary, &path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(Error::Io { path, source });
+    }
     Ok(true)
 }
 
@@ -188,20 +191,23 @@ fn read(folder: &Path) -> Result<Option<Settings>, Error> {
 /// Writes the settings to a file of their own beside the real one, which
 /// only its owner can read, and returns its path.
 fn write_private(folder: &Path, settings: &Settings) -> Result<PathBuf, Error> {
-    let path = folder.join(format!(".{SETTINGS_FILE}.{}", std::process::id()));
+    // Threads in one process may open the same project concurrently. Each
+    // writer needs a private inode until the completed settings are published.
+    let path = folder.join(format!(".{SETTINGS_FILE}.{}", new_identity(folder)?));
     let yaml = serde_yaml_ng::to_string(settings).map_err(|error| Error::Io {
         path: path.clone(),
         source: std::io::Error::other(error.to_string()),
     })?;
     let mut file = OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(&path)
         .map_err(io(&path))?;
-    file.write_all(format!("{HEADER}{yaml}").as_bytes())
-        .map_err(io(&path))?;
+    if let Err(source) = file.write_all(format!("{HEADER}{yaml}").as_bytes()) {
+        let _ = fs::remove_file(&path);
+        return Err(Error::Io { path, source });
+    }
     Ok(path)
 }
 

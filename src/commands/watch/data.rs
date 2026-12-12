@@ -8,8 +8,8 @@ use std::path::Path;
 use super::super::{chosen, orchestration};
 use super::nav::Node;
 use crate::error::Error;
-use crate::packets::{VALIDATION_FILE, read_validation};
-use crate::store::{RunRecord, Store};
+use crate::packets::{VALIDATION_FILE, read_validation, validation::Level};
+use crate::store::{PacketRecord, RunRecord, Store};
 
 /// Older runs than the newest this many fall out of the view.
 const NEWEST_RUNS: u32 = 2_000;
@@ -355,34 +355,49 @@ fn first_line_of(file: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// A packet with its pattern, the musts that pass by the latest record of
-/// each, and the round its loop is in.
-fn packet_data(store: &Store, packet: crate::store::PacketRecord) -> Result<PacketData, Error> {
-    let records = store.checks(&packet.job, &packet.id)?;
-    let validation = read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)).ok();
-    let checks = validation.as_ref().map_or_else(Vec::new, |validation| {
-        validation
-            .checks()
-            .map(|(level, check)| {
-                let latest = records
-                    .iter()
-                    .rev()
-                    .find(|record| record.check_id == check.id);
-                let result = latest.map_or("none yet", |record| record.result.as_str());
-                format!("{} {} {result}", check.id, level.as_str())
-            })
-            .collect()
-    });
-    let musts = validation.map(|validation| {
-        let passing = validation.must.iter().filter(|check| {
-            records
-                .iter()
-                .rev()
-                .find(|record| record.check_id == check.id)
-                .is_some_and(|record| record.result == "pass")
-        });
-        (passing.count(), validation.must.len())
-    });
+/// Both watch modes use the latest result per check and the highest
+/// counted round. Missing validation differs from a list with no checks.
+#[derive(Debug, Default)]
+pub(super) struct CheckSummary {
+    pub musts: Option<(usize, usize)>,
+    pub negotiables: Option<(usize, usize)>,
+    pub checks: Vec<String>,
+    pub round: i64,
+}
+
+impl CheckSummary {
+    pub fn load(store: &Store, packet: &PacketRecord) -> Result<Self, Error> {
+        let records = store.checks(&packet.job, &packet.id)?;
+        let mut summary = Self::default();
+        let mut latest = HashMap::new();
+        for record in &records {
+            summary.round = summary.round.max(record.counted);
+            latest.insert(record.check_id.as_str(), record.result.as_str());
+        }
+        if let Ok(validation) = read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)) {
+            let mut required = 0;
+            let mut optional = 0;
+            for (level, check) in validation.checks() {
+                let result = latest.get(check.id.as_str()).copied().unwrap_or("none yet");
+                if result == "pass" {
+                    match level {
+                        Level::Must => required += 1,
+                        Level::Negotiable => optional += 1,
+                    }
+                }
+                summary
+                    .checks
+                    .push(format!("{} {} {result}", check.id, level.as_str()));
+            }
+            summary.musts = Some((required, validation.must.len()));
+            summary.negotiables = Some((optional, validation.negotiable.len()));
+        }
+        Ok(summary)
+    }
+}
+
+fn packet_data(store: &Store, packet: PacketRecord) -> Result<PacketData, Error> {
+    let summary = CheckSummary::load(store, &packet)?;
     let pattern = packet
         .decision
         .as_ref()
@@ -407,16 +422,12 @@ fn packet_data(store: &Store, packet: crate::store::PacketRecord) -> Result<Pack
         step_ups: store.step_ups(&packet.job, &packet.id)?,
         decided,
         run: packet.run_id,
-        round: records
-            .iter()
-            .map(|record| record.counted)
-            .max()
-            .unwrap_or(0),
+        round: summary.round,
         id: packet.id,
         label: packet.label,
         status: packet.status,
         pattern,
-        musts,
-        checks,
+        musts: summary.musts,
+        checks: summary.checks,
     })
 }

@@ -11,7 +11,7 @@ use super::data::WatchData;
 use super::draw::panel;
 use super::nav::{Kind, Nav, Node};
 use super::theme;
-use super::view::{NO_RUN, RowText, ellipsis, model_of, short_model, text_width, tree_guides};
+use super::view::{NO_RUN, RowText, ellipsis, model_of, short_model, text_width, tree_guide};
 
 /// A column of the rows table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,11 +53,11 @@ const DETAIL_LEAST: u16 = 12;
 fn columns(inner: u16, home: bool, model_width: u16) -> Vec<(Column, u16)> {
     let mut kept = Vec::new();
     let mut room = inner;
-    if inner >= 17 {
+    if inner >= 27 {
         kept.push((Column::Skills, 6));
         room -= 6 + COLUMN_SPACING;
     }
-    let state = room.saturating_sub(5).min(11);
+    let state = room.saturating_sub(8).clamp(1, 11);
     kept.push((Column::State, state));
     room = room.saturating_sub(state + COLUMN_SPACING);
     let name_min = if inner >= 64 { 27 } else { 22 };
@@ -154,26 +154,38 @@ fn name_and_pattern(name: &str, pattern: Option<&str>, room: usize) -> (String, 
 /// orchestrator's pattern, cut to `width`.
 fn name_cell(text: &RowText, guide: String, width: u16, is_selected: bool) -> Line<'static> {
     let (mark, mark_style) = theme::live(text.is_live);
-    let room_after = |kind: &str| {
-        usize::from(width)
-            .saturating_sub(text_width(mark) + 1 + text_width(&guide) + kind.len() + 1)
+    let room = usize::from(width).saturating_sub(2);
+    // Shorten the guide on deep trees, leaving eight columns for the name.
+    let guide = if text_width(&guide) + LABEL_LEAST > room {
+        if room >= 11 {
+            "…  ".to_owned()
+        } else {
+            String::new()
+        }
+    } else {
+        guide
     };
+    let room = room.saturating_sub(text_width(&guide));
     let mut kind = text.word.unwrap_or_else(|| text.kind.name());
-    // A narrow name column keeps the pattern whole by shortening the kind.
     if let Some(pattern) = &text.pattern {
         let wants = text_width(PATTERN_WORD)
             + text_width(pattern)
             + LABEL_LEAST.min(text_width(&text.name));
-        if room_after(kind) < wants {
+        if room < kind.len() + 1 + wants {
             kind = SHORT_ORCHESTRATOR;
         }
     }
-    let room = room_after(kind);
+    let kind = if room < kind.len() + 5 && !matches!(text.kind, Kind::Job | Kind::Lead) {
+        String::new()
+    } else {
+        format!("{kind} ")
+    };
+    let room = room.saturating_sub(kind.len());
     let (name, word, pattern) = name_and_pattern(&text.name, text.pattern.as_deref(), room);
     Line::from(vec![
         Span::styled(format!("{mark} "), mark_style),
         Span::styled(guide, theme::faint()),
-        Span::styled(format!("{kind} "), theme::kind(text.kind)),
+        Span::styled(kind, theme::kind(text.kind)),
         Span::styled(name, plain(is_selected)),
         Span::styled(word, theme::dim()),
         Span::styled(pattern, theme::pattern()),
@@ -217,44 +229,73 @@ fn cell(
 
 /// What a screen with no row says instead.
 fn empty_note(data: &WatchData, nav: &Nav) -> &'static str {
-    match nav.current() {
-        None if data.runs.is_empty() => NO_RUN,
-        None => "Nothing to show.",
-        Some(Node::Job(_)) => "No agents have started yet.",
-        Some(_) => "No child agents.",
+    if nav.filter.active() {
+        return "No matches. Press Esc to clear filters.";
+    }
+    if data.runs.is_empty() {
+        NO_RUN
+    } else {
+        "Nothing to show."
     }
 }
 
 pub fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &Nav) {
-    let title = match nav.current() {
-        None => "jobs and runs",
-        Some(_) => "agents",
+    let rows = &nav.rows;
+    let title = if nav.current().is_none() {
+        "Jobs and runs"
+    } else {
+        "Agents"
     };
-    let mut block = panel(Line::from(vec![
-        Span::raw(" "),
-        Span::styled(title, theme::accent()),
-        Span::raw(" "),
-    ]));
-    let rows = data.rows(nav.current());
+    let mut heading = Line::styled(format!(" {title} "), theme::accent());
+    if nav.filter.live {
+        heading.push_span(Span::styled(" ● Live only ", theme::live(true).1));
+    }
+    if !nav.filter.query.is_empty() {
+        let room = usize::from(area.width).saturating_sub(heading.width() + 14);
+        heading.push_span(Span::styled(
+            format!(" /{} ", ellipsis(&nav.filter.query, room)),
+            theme::header(),
+        ));
+    }
+    let mut block = panel(heading).border_style(theme::id());
     if rows.is_empty() {
-        let paragraph = Paragraph::new(vec![Line::styled(
-            empty_note(data, nav),
-            theme::dim().add_modifier(Modifier::ITALIC),
-        )])
-        .centered()
-        .wrap(Wrap { trim: true });
+        let paragraph = Paragraph::new(empty_note(data, nav))
+            .style(theme::dim().add_modifier(Modifier::ITALIC))
+            .centered()
+            .wrap(Wrap { trim: true });
         frame.render_widget(paragraph.block(block), area);
         return;
     }
-    let selected = nav
-        .selected_node()
-        .and_then(|node| rows.iter().position(|row| &row.node == node));
-    if let Some(at) = selected
-        && rows.len() > usize::from(area.height.saturating_sub(3))
-    {
+    let selected = nav.index();
+    let room = usize::from(area.height.saturating_sub(3)).max(1);
+    if rows.len() > 1 {
         block = block.title_top(
-            Line::styled(format!(" {} / {} ", at + 1, rows.len()), theme::id()).right_aligned(),
+            Line::styled(format!(" {} / {} ", selected + 1, rows.len()), theme::id())
+                .right_aligned(),
         );
+    }
+    let hint_width = usize::from(area.width.saturating_sub(4));
+    let preview_key = if nav.current().is_some() && hint_width >= 36 {
+        if nav.preview {
+            " Space close preview "
+        } else {
+            " Space preview "
+        }
+    } else {
+        ""
+    };
+    if !preview_key.is_empty() {
+        block = block.title_bottom(Line::styled(preview_key, theme::key()).right_aligned());
+    }
+    if let Node::Run(id) = rows[selected].node
+        && let Some(run) = data.run(id)
+    {
+        let name = run.label.as_deref().unwrap_or(&run.purpose);
+        let hint = format!(" #{id} · {name} ");
+        block = block.title_bottom(Line::styled(
+            ellipsis(&hint, hint_width.saturating_sub(preview_key.len())),
+            theme::id(),
+        ));
     }
     // Keep model variants distinct where the width allows, giving up
     // less important columns before cutting off the model name.
@@ -276,16 +317,22 @@ pub fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &Nav) {
     );
     let show_detail = columns.iter().any(|(column, _)| *column == Column::Detail);
     let depths: Vec<usize> = rows.iter().map(|row| row.indent).collect();
+    // Keep context on both sides of the cursor. Only format visible rows.
+    let start = selected
+        .saturating_sub(room / 2)
+        .min(rows.len().saturating_sub(room));
     let table_rows: Vec<Row> = rows
         .iter()
-        .zip(tree_guides(&depths))
         .enumerate()
-        .filter_map(|(index, (row, guide))| {
+        .skip(start)
+        .take(room)
+        .filter_map(|(index, row)| {
+            let guide = tree_guide(&depths, index);
             let mut text = data.row_text(&row.node)?;
             if !show_detail && text.kind == Kind::Job && text.detail != "-" {
                 text.name.push_str(&format!(" · {}", text.detail));
             }
-            let is_selected = selected == Some(index);
+            let is_selected = selected == index;
             let cells = columns
                 .iter()
                 .map(|(column, width)| cell(*column, *width, &text, &guide, is_selected));
@@ -304,6 +351,6 @@ pub fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &Nav) {
         .row_highlight_style(theme::selected_row())
         .highlight_symbol(Text::from(Span::styled("▌ ", theme::accent())))
         .highlight_spacing(HighlightSpacing::Always);
-    let mut table_state = TableState::default().with_selected(selected);
+    let mut table_state = TableState::default().with_selected(Some(selected - start));
     frame.render_stateful_widget(table, area, &mut table_state);
 }

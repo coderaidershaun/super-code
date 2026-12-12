@@ -1,327 +1,194 @@
-//! Provides the tests of a job's worktrees — each orchestrator started detached in
-//! its own copy of the person's tree, writers in worktrees of their own, the merge,
-//! `verify`, and the edges of each — to support jobs in real repositories
-//! so that no step loses the person's work or takes a file that is not the job's.
+//! Provides worktree scenarios for parallel orchestrators and writers, to support
+//! safe merges so that each job keeps only its own verified work.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 
 use crate::support::job::{
-    VALIDATION, as_orchestrator, commit_base, edit_table, finish, git, packets_of, ready, started,
+    CONFIG, VALIDATION, as_orchestrator, edit_table, finish, git, packets_of, started,
     started_with_mode,
 };
-use crate::support::{Fake, stderr_of, wait_until};
+use crate::support::{assert_has, rejected, stderr_of, stdout, wait_until};
 
-/// A `tier-standard` writer in `tree`, started by packet o1's orchestrator `run`
-/// and running until the test ends it.
-fn writer(fake: &Fake, run: i64, tree: &std::path::Path) -> std::process::Child {
-    fake.set("sleep", "900");
-    let packet = fake.project_file(".super-code/jobs/1/o1");
-    let child = fake.spawn_with(
+const MERGE: &[&str] = &["packets", "merge", "1"];
+const VERIFY: &[&str] = &["packets", "verify", "1"];
+const START: &[&str] = &["packets", "start", "1"];
+const WAIT: &[&str] = &["packets", "wait", "1", "--timeout", "300"];
+
+#[test]
+fn detached_orchestrators_get_a_private_copy_and_one_retry_with_the_same_brief() {
+    let (fake, packets) = started(VALIDATION, &[]);
+    for (id, (_, tree)) in ["o1", "o2"].iter().zip(&packets) {
+        let expected = format!("work-super-code/1/{id}");
+        assert!(tree.ends_with(expected), "{}", tree.display());
+        let draft = fs::read_to_string(tree.join("draft.txt")).unwrap();
+        assert_eq!(draft, "draft\n");
+        assert!(!tree.join(".super-code/jobs").exists());
+    }
+    assert_eq!(fake.git("diff --cached --name-only"), "");
+    assert_has(&fake.git("status --porcelain"), &["?? draft.txt\n"]);
+    assert_has(
+        &fake.git("branch --list super-code/*"),
+        &["super-code/1/o1", "super-code/1/o2"],
+    );
+
+    let waited = fake.stdout_of(WAIT);
+    assert_has(
+        &waited,
         &[
-            "run",
-            "--purpose",
-            "tier-standard",
-            "--cwd",
-            tree.to_str().expect("utf8"),
-            "work",
-        ],
-        &[
-            ("SUPER_CODE_PACKET", packet.to_str().expect("utf8")),
-            ("SUPER_CODE_RUN", &run.to_string()),
+            "o1 status=unfinished run=",
+            "Not finished: o1, o2.",
+            "Run `super-code packets start 1` to start each once more",
         ],
     );
-    wait_until("the writer runs", || {
+    let disallows_agents = |args: &[String]| {
+        args.windows(2)
+            .any(|pair| pair == ["--disallowedTools", "Agent,Task"])
+    };
+    let mut calls = (1..=fake.calls()).map(|call| fake.call(call));
+    let brief = "Write out.txt with the word hello.\n\n## How this job runs\n";
+    assert!(calls.any(|(args, text)| disallows_agents(&args) && text.contains(brief)));
+    let bin = assert_cmd::cargo::cargo_bin("super-code");
+    let path = format!("PATH={}:", bin.parent().unwrap().display());
+    assert_has(&fake.environment(), &[&path, "SUPER_CODE_BASE="]);
+    let prompt = || fake.read_job("o1/prompt.md");
+    assert_has(
+        &prompt(),
+        &[
+            "super-code check pattern",
+            "\n# The policy\n\n# super-code policy\n",
+        ],
+    );
+
+    fake.write_config("different", CONFIG);
+    fake.rejects(
+        &["packets", "start", "1", "--config", "different"],
+        "restore the reviewed setup",
+    );
+    let saved = fake.read_job("brief.md");
+    fake.write_job("brief.md", "Replace the job.");
+    fake.rejects(START, "files changed");
+    fake.write_job("brief.md", &saved);
+    let again = packets_of(&fake.packets("start"));
+    assert_eq!(again[0].1, packets[0].1);
+    assert_ne!(again[0].0, packets[0].0);
+    let waited = fake.stdout_of(WAIT);
+    assert_has(
+        &prompt(),
+        &["An earlier orchestrator of this job ended before"],
+    );
+    assert_has(
+        &waited,
+        &[
+            "That has happened 2 times, so it is not started again",
+            "Tell the person.",
+        ],
+    );
+    fake.rejects(START, "o1 has had 2 orchestrators and neither finished");
+
+    fake.packets("merge");
+    let failed = fake.super_code(VERIFY).assert().code(1);
+    let report = String::from_utf8_lossy(&failed.get_output().stdout);
+    assert!(
+        report.starts_with(
+            "An orchestrator did not finish its job: o1 (unfinished), o2 (unfinished). \
+        Nothing is committed. The work is kept: the merged tree "
+        ),
+        "{report}"
+    );
+    fake.stdout_of(&["run", "--purpose", "tier-standard", "x"]);
+    assert!(!disallows_agents(&fake.args().unwrap()));
+}
+
+#[test]
+fn parallel_writers_get_distinct_trees_and_a_live_writer_blocks_merge() {
+    let (fake, packets) = started(VALIDATION, &[]);
+    let (run, tree) = &packets[0];
+    let command = |args: &[&str]| as_orchestrator(&fake, "o1", *run, args);
+    let writer = stdout(command(&["tree", "new", "--label", "docs"]));
+    let path = writer.trim();
+    assert!(path.ends_with("work-super-code/1/o1-w1"), "{path}");
+    fs::write(Path::new(path).join("notes.md"), "out.txt\n").unwrap();
+    let merged = stdout(command(&["tree", "merge", path]));
+    assert_eq!(merged, "merged super-code/1/o1-w1\n");
+    let notes = fs::read_to_string(tree.join("notes.md")).unwrap();
+    assert_eq!(notes, "out.txt\n");
+
+    let ask = || stdout(command(&["tree", "new"]));
+    std::thread::scope(|scope| {
+        let first = scope.spawn(ask);
+        let second = scope.spawn(ask);
+        assert_ne!(first.join().unwrap(), second.join().unwrap());
+    });
+    assert_eq!(fake.stdout_of(&["halt", "show"]), "");
+
+    fake.set("sleep", "900");
+    let packet = fake.job_file("o1");
+    let env = [
+        ("SUPER_CODE_PACKET", packet.to_str().unwrap()),
+        ("SUPER_CODE_RUN", &run.to_string()),
+    ];
+    let dir = tree.to_str().unwrap();
+    let work = ["run", "--purpose", "tier-standard", "--cwd", dir, "work"];
+    let mut first = fake.spawn_with(&work, &env);
+    wait_until("writer runs", || {
         fake.stdout_of(&["watch", "--once"])
             .contains("purpose=tier-standard")
     });
-    child
-}
-
-#[test]
-fn each_orchestrator_starts_detached_in_its_own_copy_and_stop_ends_them() {
-    let (fake, packets) = started(VALIDATION, &[]);
-
-    // Each worktree is a copy of the person's tree, made without touching it.
-    let (_, o1) = &packets[0];
-    assert!(
-        o1.ends_with("work-super-code/1/o1"),
-        "o1's worktree: {}",
-        o1.display()
-    );
-    assert_eq!(
-        fs::read_to_string(o1.join("draft.txt")).expect("draft"),
-        "draft\n",
-        "an uncommitted file is copied"
-    );
-    assert_eq!(
-        git(&fake, &["diff", "--cached", "--name-only"]),
-        "",
-        "the person's index is untouched"
-    );
-    assert!(
-        git(&fake, &["status", "--porcelain"]).contains("?? draft.txt\n"),
-        "the draft stays uncommitted"
-    );
-    assert!(
-        !o1.join(".super-code/jobs").exists(),
-        "the job folders stay out of the base"
-    );
-    let branches = git(&fake, &["branch", "--list", "super-code/*"]);
-    assert!(
-        branches.contains("super-code/1/o1") && branches.contains("super-code/1/o2"),
-        "a branch for each packet: {branches}"
-    );
-
-    // Each orchestrator is detached, has its packet, and no sub-agent tool.
-    let waited = fake.stdout_of(&["packets", "wait", "1", "--timeout", "300"]);
-    assert!(
-        waited.contains("o1 status=unfinished run="),
-        "the orchestrators ended unfinished: {waited}"
-    );
-    let (mut switch, mut text) = (false, false);
-    for call in 1..=fake.calls() {
-        let (args, stdin) = fake.call(call);
-        switch |= args
-            .windows(2)
-            .any(|pair| pair == ["--disallowedTools", "Agent,Task"]);
-        text |= stdin.contains("Write out.txt with the word hello.\n\n## How this job runs\n");
-    }
-    assert!(
-        switch && text,
-        "an orchestrator gets its packet and no sub-agent tool"
-    );
-    let environment = fake.environment();
-    let binary = assert_cmd::cargo::cargo_bin("super-code");
-    let folder = binary.parent().expect("a folder").display().to_string();
-    assert!(
-        environment.contains(&format!("PATH={folder}:"))
-            && environment.contains("SUPER_CODE_BASE="),
-        "super-code is first on the orchestrator's PATH, with the base named"
-    );
-    let prompt =
-        fs::read_to_string(fake.project_file(".super-code/jobs/1/o1/prompt.md")).expect("prompt");
-    assert!(
-        prompt.contains("super-code check pattern")
-            && prompt.contains("\n# The policy\n\n# super-code policy\n"),
-        "the prompt says to record the pattern, and holds the policy:\n{prompt}"
-    );
-
-    // An orchestrator that ended before `check done` is started once more, in its
-    // worktree with its work so far, and never a third time.
-    assert!(
-        waited.contains("Not finished: o1, o2.")
-            && waited.contains("Run `super-code packets start 1` to start each once more"),
-        "wait says what to do: {waited}"
-    );
-    // A retry keeps the exact brief and routes reviewed for this job.
-    fake.write_config("different", crate::support::job::CONFIG);
-    let changed = fake.refused(&["packets", "start", "1", "--config", "different"], 1);
-    assert!(changed.contains("restore the reviewed setup"), "{changed}");
-    let brief = fake.project_file(".super-code/jobs/1/brief.md");
-    let saved = fs::read(&brief).unwrap();
-    fs::write(&brief, "Replace the job.").unwrap();
-    let changed = fake.refused(&["packets", "start", "1"], 1);
-    assert!(changed.contains("files changed"), "{changed}");
-    fs::write(&brief, saved).unwrap();
-    let again = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
-    assert!(
-        again[0].1 == *o1 && again[0].0 != packets[0].0,
-        "o1 has a new orchestrator in its worktree: {again:?}"
-    );
-    let waited = fake.stdout_of(&["packets", "wait", "1", "--timeout", "300"]);
-    let prompt =
-        fs::read_to_string(fake.project_file(".super-code/jobs/1/o1/prompt.md")).expect("prompt");
-    assert!(
-        prompt.contains("An earlier orchestrator of this job ended before"),
-        "the second orchestrator is told of the first:\n{prompt}"
-    );
-    let third = fake.refused(&["packets", "start", "1"], 1);
-    assert!(
-        waited.contains("That has happened 2 times, so it is not started again")
-            && waited.contains("Tell the person.")
-            && third.contains("o1 has had 2 orchestrators and neither finished"),
-        "the second time goes to the person: {waited}{third}"
-    );
-    fake.stdout_of(&["packets", "merge", "1"]);
-    let output = fake.super_code(&["packets", "verify", "1"]).output();
-    let unverified = String::from_utf8_lossy(&output.expect("verify").stdout).into_owned();
-    assert!(
-        unverified.starts_with(
-            "An orchestrator did not finish its job: o1 (unfinished), o2 (unfinished). \
-             Nothing is committed. The work is kept: the merged tree "
-        ),
-        "verify of an unfinished job: {unverified}"
-    );
-
-    // Only an orchestrator has the sub-agent tool turned off.
-    fake.stdout_of(&["run", "--purpose", "tier-standard", "x"]);
-    let worker = fake.args().expect("the worker ran");
-    assert!(
-        !worker
-            .windows(2)
-            .any(|pair| pair == ["--disallowedTools", "Agent,Task"]),
-        "a worker: {worker:?}"
-    );
-
-    // `packets stop` ends running orchestrators within seconds.
-    let fake = ready(VALIDATION);
-    commit_base(&fake);
-    fake.set("sleep", "900");
-    fake.stdout_of(&["packets", "start", "1"]);
-    assert_eq!(
-        fake.stdout_of(&["packets", "stop", "1"]),
-        "stopped job=1 packets=o1,o2\n",
-        "stop"
-    );
-    let waited = fake.stdout_of(&["packets", "wait", "1", "--timeout", "120"]);
-    assert!(
-        waited.contains("Request 1 stopped by the person."),
-        "wait after stop: {waited}"
-    );
-    fake.wait_for_runs_to_end();
-}
-
-#[test]
-fn a_writer_gets_its_own_worktree_and_a_run_that_outlives_done_holds_the_merge() {
-    let (fake, packets) = started(VALIDATION, &[]);
-    let (run, tree) = &packets[0];
-
-    // A parallel writer gets its own worktree and merges back.
-    let new = as_orchestrator(&fake, "o1", *run, &["tree", "new", "--label", "docs"])
-        .output()
-        .expect("tree new");
-    let path = PathBuf::from(String::from_utf8_lossy(&new.stdout).trim());
-    assert!(
-        path.ends_with("work-super-code/1/o1-w1"),
-        "the writer's worktree: {}",
-        path.display()
-    );
-    fs::write(path.join("notes.md"), "out.txt\n").expect("work");
-    let merged = as_orchestrator(
-        &fake,
-        "o1",
-        *run,
-        &["tree", "merge", path.to_str().expect("utf8")],
-    )
-    .output()
-    .expect("tree merge");
-    assert_eq!(
-        String::from_utf8_lossy(&merged.stdout),
-        "merged super-code/1/o1-w1\n",
-        "tree merge"
-    );
-    assert_eq!(
-        fs::read_to_string(tree.join("notes.md")).expect("merged"),
-        "out.txt\n",
-        "the work merged back"
-    );
-
-    // Two worktrees asked for at once are both made.
-    let ask = || {
-        as_orchestrator(&fake, "o1", *run, &["tree", "new"])
-            .output()
-            .expect("tree new runs")
-    };
-    let (first, second) = std::thread::scope(|scope| {
-        let first = scope.spawn(ask);
-        let second = scope.spawn(ask);
-        (first.join().expect("first"), second.join().expect("second"))
-    });
-    assert!(
-        first.status.success() && second.status.success() && first.stdout != second.stdout,
-        "two worktrees at once: {}{}",
-        stderr_of(&first),
-        stderr_of(&second)
-    );
-    assert_eq!(
-        fake.stdout_of(&["halt", "show"]),
-        "",
-        "two worktrees at once raise no halt"
-    );
-
-    // A second writer in one worktree is refused.
-    let mut first = writer(&fake, *run, tree);
-    let second = as_orchestrator(
-        &fake,
-        "o1",
-        *run,
-        &[
-            "run",
-            "--purpose",
-            "tier-standard",
-            "--cwd",
-            tree.to_str().expect("utf8"),
-            "more",
-        ],
-    )
-    .output()
-    .expect("second writer");
-    assert!(
-        stderr_of(&second).contains("give each parallel writer its own worktree"),
-        "a second writer: {}",
-        stderr_of(&second)
-    );
-
-    // A run that outlives `check done` holds `wait` and `merge`.
+    rejected(command(&work), "give each parallel writer its own worktree");
     finish(&fake, "o1", &packets[0], "hello\n");
     finish(&fake, "o2", &packets[1], "hello\n");
-    let waited = fake.refused(&["packets", "wait", "1", "--timeout", "1"], 1);
-    assert!(
-        waited.contains("still at work after the timeout: o1"),
-        "wait for a late run: {waited}"
+    fake.rejects(
+        &["packets", "wait", "1", "--timeout", "1"],
+        "still at work after the timeout: o1",
     );
-    let merge = fake.refused(&["packets", "merge", "1"], 1);
-    assert!(
-        merge.contains("o1 still at work"),
-        "merge with a late run: {merge}"
-    );
-    first.kill().expect("kill");
-    first.wait().expect("wait");
+    fake.rejects(MERGE, "o1 still at work");
+    first.kill().unwrap();
+    first.wait().unwrap();
 }
 
 #[test]
-fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_end() {
-    // Merge, verify with `apply: none`, then apply and remove by hand.
+fn verification_excludes_build_outputs_and_protects_the_only_copy() {
     let (fake, packets) = started_with_mode(VALIDATION, &[], "none");
-    fs::create_dir_all(packets[0].1.join("__pycache__")).expect("cache folder");
-    fs::write(packets[0].1.join("__pycache__/out.cpython-314.pyc"), "x").expect("cache");
-    fs::create_dir_all(packets[0].1.join("calc.egg-info")).expect("build folder");
-    fs::write(packets[0].1.join("calc.egg-info/PKG-INFO"), "x").expect("build output");
-    fs::write(packets[0].1.join("a-cache-1.tmp"), "x")
-        .expect("a file a pattern of the table names");
-    fs::write(packets[0].1.join("b-cache.tmp"), "x").expect("a file no pattern names");
-    fs::write(packets[0].1.join("café notes.txt"), "hello\n").expect("a name that is not ASCII");
-    finish(&fake, "o1", &packets[0], "hello\n");
-    finish(&fake, "o2", &packets[1], "hello\n");
-    edit_table(&fake, &[("never: [", "never: [\"*-cache-*.tmp\", ")]);
-    let merged = fake.stdout_of(&["packets", "merge", "1"]);
-    assert!(
-        merged.starts_with("merged job=1 tree=")
-            && merged.contains("packets=o1,o2\n")
-            && merged.contains("left_out packet=o1 file=__pycache__/out.cpython-314.pyc\n")
-            && merged.contains("left_out packet=o1 file=calc.egg-info/PKG-INFO\n")
-            && merged.contains("left_out packet=o1 file=a-cache-1.tmp\n"),
-        "merge leaves cache and build output out:\n{merged}"
-    );
-    let report = fake.stdout_of(&["packets", "verify", "1"]);
-    for said in [
-        "o1 \"Hello file\": done_with_shortfalls. Pattern not recorded; workers: none.",
-        "   M1 pass  run by super-code on the merged tree\n   N1 not met: no notes file\n",
-        "Outside super-code: none seen.\nDecisions, by policy ",
-        "  o1: pattern not recorded; step-ups none\n    run 1 purpose code-orchestration ",
-        // The fake vendor reports another model than the config asks for.
-        "Departures:\n  run 1 asked for sonnet and ran claude-haiku-5-5\n",
-        "and ran claude-haiku-5-5\nCommitted: ",
-        " on super-code/1/merged.\nNew files: b-cache.tmp, café notes.txt, out.txt.\n",
-        "New files left out: __pycache__/out.cpython-314.pyc, a-cache-1.tmp, calc.egg-info/PKG-INFO.\n",
-        "\n\nClean-up of job 1, from ",
-        "Not applied: config-orchestration.yaml says `apply: none`, so the result stays on the branch super-code/1/merged.\n",
-    ] {
-        assert!(report.contains(said), "verify says `{said}`:\n{report}");
+    let tree = &packets[0].1;
+    let excluded = [
+        "__pycache__/out.cpython-314.pyc",
+        "calc.egg-info/PKG-INFO",
+        "a-cache-1.tmp",
+    ];
+    for file in excluded.into_iter().chain(["b-cache.tmp"]) {
+        let path = tree.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "x").unwrap();
     }
+    fs::write(tree.join("café notes.txt"), "hello\n").unwrap();
+    edit_table(&fake, &[("never: [", "never: [\"*-cache-*.tmp\", ")]);
+    fake.rejects(VERIFY, "it is not merged; run `super-code packets merge 1`");
+    let merged = fake.merge_work(&packets, "out.txt", "hello\n");
+    assert!(merged.starts_with("merged job=1 tree=") && merged.contains("packets=o1,o2\n"));
+    for file in excluded {
+        assert_has(&merged, &[&format!("left_out packet=o1 file={file}\n")]);
+    }
+    assert_has(
+        &fake.packets("verify"),
+        &[
+            "o1 \"Hello file\": done_with_shortfalls. Pattern not recorded; workers: none.",
+            "   M1 pass  run by super-code on the merged tree\n   N1 not met: no notes file\n",
+            "Outside super-code: none seen.\nDecisions, by policy ",
+            "  o1: pattern not recorded; step-ups none\n    run 1 purpose code-orchestration ",
+            // The fake vendor reports another model than the config asks for.
+            "Departures:\n  run 1 asked for sonnet and ran claude-haiku-5-5\n",
+            "and ran claude-haiku-5-5\nCommitted: ",
+            " on super-code/1/merged.\nNew files: b-cache.tmp, café notes.txt, out.txt.\n",
+            "New files left out: __pycache__/out.cpython-314.pyc, a-cache-1.tmp, calc.egg-info/PKG-INFO.\n",
+            "\n\nClean-up of job 1, from ",
+            "  - Not applied: config-orchestration.yaml says `apply: none`, so the result stays on the branch super-code/1/merged.\n",
+            "\nKept: the result is not on your branch, so the job's worktrees stay in ",
+            "/1 and its branches under super-code/1/; `super-code packets remove 1` removes them.\n",
+        ],
+    );
     assert_eq!(
-        git(&fake, &["log", "-1", "--format=%B", "super-code/1/merged"]),
+        fake.git("log -1 --format=%B super-code/1/merged"),
         "Write out.txt.\n\nValidated by super-code, job 1: every must passes on the merged tree.\n\n\
          o1 \"Hello file\": 1/1 musts proved by command, 0 by the orchestrator's word.\n  \
          N1 not met: no notes file\n\n\
@@ -330,135 +197,117 @@ fn merge_and_verify_keep_only_the_jobs_files_off_the_persons_branch_until_the_en
          New files left out: __pycache__/out.cpython-314.pyc, a-cache-1.tmp, calc.egg-info/PKG-INFO.\n\n",
         "the validated commit's message"
     );
-    assert_eq!(
-        git(&fake, &["rev-parse", "super-code/1/merged^"]),
-        git(&fake, &["rev-parse", "refs/super-code/1/base"]),
-        "one commit holds the whole validated change"
-    );
+    let parent = fake.git("rev-parse super-code/1/merged^");
+    assert_eq!(parent, fake.git("rev-parse refs/super-code/1/base"));
     assert_eq!(
         git(&fake, &["show", "super-code/1/merged:café notes.txt"]),
-        "hello\n",
-        "a name that is not ASCII"
+        "hello\n"
     );
-    assert_eq!(
-        git(&fake, &["log", "--format=%s"]),
-        "base\n",
-        "the person's branch is untouched"
+    assert_eq!(fake.git("log --format=%s"), "base\n");
+    assert!(!fake.project_file("out.txt").exists());
+    for args in [MERGE, VERIFY] {
+        fake.rejects(args, "it is verified and committed already");
+    }
+    fake.rejects(
+        &["packets", "remove", "1"],
+        "its result exists only on the branch super-code/1/merged: it was neither committed \
+        onto your branch nor pushed, so removing would lose it; `super-code packets remove 1 \
+        --force` removes it anyway",
     );
-    assert!(
-        !fake.project_file("out.txt").exists(),
-        "nothing reaches the person's tree"
-    );
-    let again = fake.refused(&["packets", "merge", "1"], 1);
-    assert!(
-        again.contains("it is verified and committed already"),
-        "merge after verify: {again}"
-    );
-    // Neither on the person's branch nor pushed: the branch is the only copy.
-    let only_copy = fake.refused(&["packets", "remove", "1"], 1);
-    assert!(
-        only_copy.contains(
-            "its result exists only on the branch super-code/1/merged: it was neither committed \
-             onto your branch nor pushed, so removing would lose it; `super-code packets remove 1 \
-             --force` removes it anyway"
-        ),
-        "remove of the only copy: {only_copy}"
-    );
-    let folder = packets[0]
-        .1
-        .parent()
-        .expect("the job's worktrees")
-        .to_path_buf();
-    fs::write(folder.join(".DS_Store"), "x").expect("a stray file");
-    assert_eq!(
-        fake.stdout_of(&["packets", "remove", "1", "--force"]),
-        "removed job=1 worktrees=3 branches=3\n",
-        "remove"
-    );
-    assert!(
-        folder.join(".DS_Store").is_file(),
-        "a stray file beside the worktrees is not ours"
-    );
-    assert_eq!(
-        git(&fake, &["branch", "--list", "super-code/*"]),
-        "",
-        "the branches are removed"
-    );
-    assert_eq!(
-        fake.stdout_of(&["halt", "show"]),
-        "",
-        "remove raises no halt"
-    );
+    assert!(fake.path("work-super-code/1/merged").is_dir());
+    let stray = tree.parent().unwrap().join(".DS_Store");
+    fs::write(&stray, "x").unwrap();
+    let removed = fake.stdout_of(&["packets", "remove", "1", "--force"]);
+    assert_eq!(removed, "removed job=1 worktrees=3 branches=3\n");
+    assert!(stray.is_file());
+    assert_eq!(fake.git("branch --list super-code/*"), "");
+    assert_eq!(fake.stdout_of(&["halt", "show"]), "");
+}
 
-    // A conflict stops the merge until it is resolved, and a broken result fails verify;
-    // here out.txt is in the base, so the packets commit no new file.
+#[test]
+fn a_conflicting_merge_requires_resolution_and_escalates_failing_checks_before_commit() {
     let (fake, packets) = started(VALIDATION, &[("out.txt", "start\n")]);
     finish(&fake, "o1", &packets[0], "hello one\n");
     finish(&fake, "o2", &packets[1], "hello two\n");
-    let conflict = fake
-        .super_code(&["packets", "merge", "1"])
-        .output()
-        .expect("merge");
-    assert!(
-        String::from_utf8_lossy(&conflict.stdout) == "out.txt\n"
-            && stderr_of(&conflict).contains("merging o2 conflicts in the files above"),
-        "a conflict: {}",
-        stderr_of(&conflict)
+    let conflict = fake.super_code(MERGE).assert().code(1).stdout("out.txt\n");
+    assert_has(
+        &stderr_of(conflict.get_output()),
+        &["merging o2 conflicts in the files above"],
     );
-    let merged_tree = packets[0].1.parent().expect("job folder").join("merged");
-    let still = fake.refused(&["packets", "merge", "1", "--continue"], 1);
-    assert!(
-        still.contains("still hold conflict markers"),
-        "continue with markers: {still}"
-    );
-    // The conflict is resolved to something neither orchestrator's must accepts.
-    fs::write(merged_tree.join("out.txt"), "nope\n").expect("resolve");
-    assert!(
-        fake.stdout_of(&["packets", "merge", "1", "--continue"])
-            .ends_with("packets=o1,o2\n"),
-        "continue"
-    );
+    fake.rejects(MERGE, "has conflicts; resolve them");
+    let resume = &["packets", "merge", "1", "--continue"];
+    fake.rejects(resume, "still hold conflict markers");
+    let tree = packets[0].1.parent().unwrap().join("merged");
+    fs::write(tree.join("out.txt"), "nope\n").unwrap();
+    assert!(fake.stdout_of(resume).ends_with("packets=o1,o2\n"));
 
-    // A must that fails only on the merged tree goes to an agent there: two on the
-    // strong tier, then two a tier higher, and only then is the person told.
-    let failed = fake
-        .super_code(&["packets", "verify", "1"])
-        .output()
-        .expect("verify");
-    let report = String::from_utf8_lossy(&failed.stdout);
+    let failed = fake.super_code(VERIFY).assert().code(1);
+    let report = String::from_utf8_lossy(&failed.get_output().stdout);
     assert!(
-        failed.status.code() == Some(1)
-            && report.starts_with(&format!(
-                "A must fails on the merged tree: o1 M1, o2 M1. 4 agent(s) were given it on the \
-                 merged tree, and it still fails. Nothing is committed. The work is kept: the \
-                 merged tree {} on the branch super-code/1/merged, and each orchestrator's \
-                 worktree beside it.\n",
-                merged_tree.display()
-            ))
-            && report
-                .contains("M1 FAIL on the merged tree (passed in o1's tree): exit 1 (expected 0)")
-            && report.contains(" (tier-strong) was given o1 M1, o2 M1; it ended completed (")
-            && report.contains(", cost not reported).\nFix 3 on the merged tree: run ")
-            && report.contains(" (tier-frontier) was given o1 M1, o2 M1; it ended completed ("),
-        "verify of a result no agent fixed:\n{report}{}",
-        stderr_of(&failed)
+        report.starts_with(&format!(
+            "A must fails on the merged tree: o1 M1, o2 M1. 4 agent(s) were given it on the \
+         merged tree, and it still fails. Nothing is committed. The work is kept: the \
+         merged tree {} on the branch super-code/1/merged, and each orchestrator's \
+         worktree beside it.\n",
+            tree.display()
+        )),
+        "{report}"
     );
-    let prompt = fs::read_to_string(fake.project_file(".super-code/jobs/1/verify/fix-1.md"))
-        .expect("the prompt of the first fix");
-    assert!(
-        prompt.contains("- o1 M1 `grep -q hello out.txt`:\n    exit 1 (expected 0)\n"),
-        "the agent is given the must and what it printed:\n{prompt}"
+    assert_has(
+        &report,
+        &[
+            "M1 FAIL on the merged tree (passed in o1's tree): exit 1 (expected 0)",
+            ", cost not reported).\nFix 3 on the merged tree: run ",
+        ],
     );
-
-    // An agent that fixes it: the checks pass, and the job goes on to its commit.
+    for tier in ["tier-strong", "tier-frontier"] {
+        let run = format!(" ({tier}) was given o1 M1, o2 M1; it ended completed (");
+        assert_eq!(report.matches(&run).count(), 2, "{report}");
+    }
+    let prompt = fake.read_job("verify/fix-1.md");
+    assert_has(
+        &prompt,
+        &["- o1 M1 `grep -q hello out.txt`:\n    exit 1 (expected 0)\n"],
+    );
     fake.set("act", "echo 'hello both' > out.txt\n");
-    let report = fake.stdout_of(&["packets", "verify", "1"]);
-    assert!(
-        report.contains("   M1 pass  run by super-code on the merged tree\n")
-            && report.contains("\nFix 1 on the merged tree: run ")
-            && report.contains("\nCommitted: ")
-            && !report.contains("FAIL")
-            && git(&fake, &["show", "super-code/1/result:out.txt"]) == "hello both\n",
-        "verify of a result an agent fixed, and the fix in the job's result:\n{report}"
+    let report = fake.packets("verify");
+    assert_has(
+        &report,
+        &[
+            "   M1 pass  run by super-code on the merged tree\n",
+            "\nFix 1 on the merged tree: run ",
+            "\nCommitted: ",
+        ],
+    );
+    assert!(!report.contains("FAIL"));
+    assert_eq!(fake.git("show super-code/1/result:out.txt"), "hello both\n");
+}
+
+#[test]
+fn verification_distinguishes_manual_evidence_from_rerun_commands() {
+    let checks = r#"
+  - { id: M2, check: "`kept.txt` names the file.", observe: "`kept.txt` has a single line." }
+negotiable:
+  - { id: N2, check: "`out.txt` exists.", run: test -f out.txt }
+  - { id: N3, check: "`notes.md` exists.", run: test -f notes.md }
+  - { id: N4, check: "`out.txt` is unmerged.", run: 'test "${PWD##*/}" != merged' }"#;
+    let (fake, packets) = started(&VALIDATION.replace("negotiable:", checks), &[]);
+    let command = |args: &[&str]| as_orchestrator(&fake, "o1", packets[0].0, args);
+    stdout(command(&["run", "--tier", "small", "read files"]));
+    stdout(command(&["run", "--resume", "3", "review files"]));
+    for (id, (run, _)) in ["o1", "o2"].iter().zip(&packets) {
+        let pass = ["check", "pass", "M2", "--evidence", "kept.txt:1 says kept"];
+        stdout(as_orchestrator(&fake, id, *run, &pass));
+    }
+    fake.merge_work(&packets, "out.txt", "hello\n");
+    assert_has(
+        &fake.packets("verify"),
+        &[
+            "(resumed 1 time(s))",
+            "M2 pass  orchestrator's word: kept.txt:1 says kept",
+            "N2 pass  run by super-code",
+            "N3 not met: exit 1",
+            "N4 FAIL on the merged tree",
+        ],
     );
 }

@@ -2,7 +2,6 @@
 //! support validation that the CLI enforces so that what passed, failed or was
 //! confirmed is never only an agent's memory.
 
-use postgres::Row;
 use serde_json::Value;
 
 use super::{Param, Postgres, iso};
@@ -10,88 +9,12 @@ use crate::error::Error;
 use crate::store::records::{
     CheckRecord, FieldValue, JobField, JobRecord, NewCheck, PacketField, PacketRecord, StepUp,
 };
-
-impl PacketField {
-    /// What the field is set to, from the value in `$4`.
-    fn assignment(self) -> &'static str {
-        match self {
-            PacketField::Status => "status = $4",
-            PacketField::Decision => "decision = $4::text::jsonb",
-            PacketField::RunId => "run_id = $4",
-            PacketField::Tree => "tree = $4",
-            PacketField::Branch => "branch = $4",
-        }
-    }
-}
-
-impl JobField {
-    /// What the field is set to, from the value in `$3`.
-    fn assignment(self) -> &'static str {
-        match self {
-            JobField::Status => "status = $3",
-            JobField::Base => "base = $3",
-            JobField::MergedTree => "merged_tree = $3",
-            JobField::StopReason => "stop_reason = $3::text::jsonb",
-            JobField::PolicyHash => "policy_hash = $3",
-            JobField::TableHash => "table_hash = $3",
-            JobField::ApplyMode => "apply_mode = $3",
-        }
-    }
-}
+use crate::store::rows;
 
 const JOB_COLUMNS: &str = "id, dir, status, confirmed_hash, said, base, merged_tree, \
                            stop_reason::text AS stop_reason, policy_hash, table_hash, apply_mode";
 const PACKET_COLUMNS: &str = "job, id, label, dir, status, job_hash, fit, decision, \
                               validation_hash, run_id, tree, branch";
-
-fn job_of(row: &Row) -> Result<JobRecord, postgres::Error> {
-    Ok(JobRecord {
-        id: row.try_get("id")?,
-        dir: row.try_get("dir")?,
-        status: row.try_get("status")?,
-        confirmed_hash: row.try_get("confirmed_hash")?,
-        said: row.try_get("said")?,
-        base: row.try_get("base")?,
-        merged_tree: row.try_get("merged_tree")?,
-        stop_reason: row.try_get("stop_reason")?,
-        policy_hash: row.try_get("policy_hash")?,
-        table_hash: row.try_get("table_hash")?,
-        apply_mode: row.try_get("apply_mode")?,
-    })
-}
-
-fn packet_of(row: &Row) -> Result<PacketRecord, postgres::Error> {
-    Ok(PacketRecord {
-        job: row.try_get("job")?,
-        id: row.try_get("id")?,
-        label: row.try_get("label")?,
-        dir: row.try_get("dir")?,
-        status: row.try_get("status")?,
-        job_hash: row.try_get("job_hash")?,
-        fit: row.try_get("fit")?,
-        decision: row.try_get("decision")?,
-        validation_hash: row.try_get("validation_hash")?,
-        run_id: row.try_get("run_id")?,
-        tree: row.try_get("tree")?,
-        branch: row.try_get("branch")?,
-    })
-}
-
-fn check_of(row: &Row) -> Result<CheckRecord, postgres::Error> {
-    Ok(CheckRecord {
-        id: row.try_get("id")?,
-        check_id: row.try_get("check_id")?,
-        result: row.try_get("result")?,
-        evidence: row.try_get("evidence")?,
-        source: row.try_get("source")?,
-        phase: row.try_get("phase")?,
-        by_run: row.try_get("by_run")?,
-        after_run: row.try_get("after_run")?,
-        tree_hash: row.try_get("tree_hash")?,
-        counted: row.try_get("counted")?,
-        at: row.try_get("at")?,
-    })
-}
 
 impl Postgres {
     /// Keeps a policy's text once, under its sha256.
@@ -119,22 +42,26 @@ impl Postgres {
     /// The errors of the store.
     pub fn job(&self, id: &str) -> Result<Option<JobRecord>, Error> {
         let sql = format!("SELECT {JOB_COLUMNS} FROM job WHERE project = $1 AND id = $2");
-        self.optional(&sql, &[self.project(), &id], job_of)
+        self.optional(&sql, &[self.project(), &id], rows::job)
     }
 
     /// # Errors
     /// The errors of the store.
     pub fn jobs(&self) -> Result<Vec<JobRecord>, Error> {
         let sql = format!("SELECT {JOB_COLUMNS} FROM job WHERE project = $1 ORDER BY made_at, id");
-        self.rows(&sql, &[self.project()], job_of)
+        self.rows(&sql, &[self.project()], rows::job)
     }
 
     /// # Errors
     /// The errors of the store.
     pub fn set_job(&self, id: &str, field: JobField, value: &dyn FieldValue) -> Result<(), Error> {
+        let binding = match field {
+            JobField::StopReason => "$3::text::jsonb",
+            _ => "$3",
+        };
         let sql = format!(
-            "UPDATE job SET {} WHERE project = $1 AND id = $2",
-            field.assignment()
+            "UPDATE job SET {} = {binding} WHERE project = $1 AND id = $2",
+            field.column()
         );
         self.execute(&sql, &[self.project(), &id, value as Param<'_>])
             .map(|_| ())
@@ -193,7 +120,7 @@ impl Postgres {
             "SELECT {PACKET_COLUMNS} FROM packet WHERE project = $1 AND job = $2 \
              ORDER BY length(id), id"
         );
-        self.rows(&sql, &[self.project(), &job], packet_of)
+        self.rows(&sql, &[self.project(), &job], rows::packet)
     }
 
     /// The packet whose folder is `dir`.
@@ -202,7 +129,7 @@ impl Postgres {
     /// The errors of the store.
     pub fn packet_by_dir(&self, dir: &str) -> Result<Option<PacketRecord>, Error> {
         let sql = format!("SELECT {PACKET_COLUMNS} FROM packet WHERE project = $1 AND dir = $2");
-        self.optional(&sql, &[self.project(), &dir], packet_of)
+        self.optional(&sql, &[self.project(), &dir], rows::packet)
     }
 
     /// # Errors
@@ -214,9 +141,13 @@ impl Postgres {
         field: PacketField,
         value: &dyn FieldValue,
     ) -> Result<(), Error> {
+        let binding = match field {
+            PacketField::Decision => "$4::text::jsonb",
+            _ => "$4",
+        };
         let sql = format!(
-            "UPDATE packet SET {} WHERE project = $1 AND job = $2 AND id = $3",
-            field.assignment()
+            "UPDATE packet SET {} = {binding} WHERE project = $1 AND job = $2 AND id = $3",
+            field.column()
         );
         self.execute(&sql, &[self.project(), &job, &id, value as Param<'_>])
             .map(|_| ())
@@ -355,15 +286,7 @@ impl Postgres {
             " AS told_at, taken_by FROM step_up WHERE project = $1 AND job = $2 \
              AND packet = $3 ORDER BY id"
         );
-        self.rows(sql, &[self.project(), &job, &packet], |row| {
-            Ok(StepUp {
-                round: row.try_get("round")?,
-                check_id: row.try_get("check_id")?,
-                rung: row.try_get("rung")?,
-                told_at: row.try_get("told_at")?,
-                taken_by: row.try_get("taken_by")?,
-            })
-        })
+        self.rows(sql, &[self.project(), &job, &packet], rows::step_up)
     }
 
     /// Every result of a packet, oldest first.
@@ -377,6 +300,6 @@ impl Postgres {
             iso!("at"),
             " AS at FROM check_record WHERE project = $1 AND job = $2 AND packet = $3 ORDER BY id"
         );
-        self.rows(sql, &[self.project(), &job, &packet], check_of)
+        self.rows(sql, &[self.project(), &job, &packet], rows::check)
     }
 }

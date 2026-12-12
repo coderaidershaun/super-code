@@ -1,27 +1,8 @@
-//! Provides the test of the sentence `super-code codebase --with-context` reads from
-//! the opening comment of a file in each language it knows, to support a map of the
-//! code an agent reads before it looks so that each file is named by what its own
-//! comment says, and a file whose comment it cannot use is listed bare.
+//! Provides opening-comment examples, to support multilingual repositories
+//! so that the map extracts the first sentence and bounds oversized inputs.
 
-use std::fs;
+use crate::support::Fake;
 
-use assert_cmd::Command;
-use tempfile::tempdir;
-
-/// What `super-code codebase <args>` printed in `dir`.
-pub fn codebase(dir: &std::path::Path, args: &[&str]) -> String {
-    let assert = Command::cargo_bin("super-code")
-        .expect("find super-code binary")
-        .arg("codebase")
-        .args(args)
-        .current_dir(dir)
-        .assert()
-        .success();
-    String::from_utf8(assert.get_output().stdout.clone()).expect("utf8 stdout")
-}
-
-// Each row is one file and the sentence that `--with-context` must print
-// beside it, or `None` when the file must be listed bare.
 #[test]
 fn with_context_reads_the_opening_comment_of_each_language() {
     type Row = (&'static str, &'static [u8], Option<&'static str>);
@@ -133,46 +114,29 @@ fn with_context_reads_the_opening_comment_of_each_language() {
         ("not_utf8.go", b"// Reads the \xff\xfe feed.\n\npackage feed\n", Some("Reads the \u{FFFD}\u{FFFD} feed.")),
     ];
 
-    // A generated or minified file can be one line megabytes long, and a doc
-    // block can run for thousands of lines without a full stop. Neither may
-    // decide how long a line of the tree is.
-    let long_line = format!("//! {}\n", "x".repeat(200_000));
-    let many_lines = "//! no full stop here\n".repeat(2_000);
-
-    let dir = tempdir().expect("create tempdir");
+    let project = Fake::without_vendor();
     for (name, contents, _) in rows {
-        fs::write(dir.path().join(name), contents).expect("write fixture");
+        project.write(name, contents);
     }
-    fs::write(dir.path().join("cap_one_long_line.rs"), &long_line).expect("write long line");
-    fs::write(dir.path().join("cap_many_doc_lines.rs"), &many_lines).expect("write many lines");
-
-    let stdout = codebase(dir.path(), &["--with-context"]);
-
+    project.write("cap_line.rs", format!("//! {}", "x".repeat(200_000)));
+    project.write("cap_doc.rs", "//! no full stop here\n".repeat(2000));
+    let output = project.stdout_of(&["codebase", "--with-context"]);
     let mut printed = std::collections::BTreeMap::new();
-    for line in stdout.lines() {
-        assert!(
-            line.len() < 5_000,
-            "a tree line grew to {} bytes: {:.60}",
-            line.len(),
-            line
-        );
-        let name = line.split(" - ").next().expect("a line has a name");
-        printed.insert(name, line);
+    for line in output.lines() {
+        assert!(line.len() < 5000, "oversized line of {} bytes", line.len());
+        let (name, comment) = line
+            .split_once(" - ")
+            .map_or((line, None), |(name, s)| (name, Some(s)));
+        assert!(printed.insert(name, comment).is_none(), "duplicate {name}");
     }
     for (name, _, sentence) in rows {
-        let expected = sentence.map_or_else(|| (*name).to_string(), |s| format!("{name} - {s}"));
-        assert_eq!(printed.get(name), Some(&expected.as_str()), "row {name}");
+        assert_eq!(printed.remove(name), Some(*sentence), "{name}");
     }
+    assert_eq!(printed.len(), 2);
+    assert!(printed["cap_line.rs"].unwrap().starts_with("xxx"));
     assert!(
-        printed["cap_one_long_line.rs"].starts_with("cap_one_long_line.rs - xxx"),
-        "row cap_one_long_line.rs: {:.80}",
-        printed["cap_one_long_line.rs"]
+        printed["cap_doc.rs"]
+            .unwrap()
+            .starts_with("no full stop here no full stop")
     );
-    assert!(
-        printed["cap_many_doc_lines.rs"]
-            .starts_with("cap_many_doc_lines.rs - no full stop here no full stop"),
-        "row cap_many_doc_lines.rs: {:.80}",
-        printed["cap_many_doc_lines.rs"]
-    );
-    assert_eq!(printed.len(), rows.len() + 2, "no file is missing or extra");
 }

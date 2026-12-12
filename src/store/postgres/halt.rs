@@ -1,22 +1,10 @@
 //! Provides the record of halts in the run store, to support stopping all work on
 //! a fault of the workflow so that every command sees the same open halt.
 
-use postgres::Row;
-
 use super::{Postgres, iso};
 use crate::error::Error;
 use crate::store::records::OpenHalt;
-
-fn halt_of(row: &Row) -> Result<OpenHalt, postgres::Error> {
-    Ok(OpenHalt {
-        id: row.try_get("id")?,
-        code: row.try_get("code")?,
-        message: row.try_get("message")?,
-        raised_by_run: row.try_get("raised_by_run")?,
-        raised_at: row.try_get("raised_at")?,
-        cleared_at: row.try_get("cleared_at")?,
-    })
-}
+use crate::store::rows;
 
 impl Postgres {
     /// Records a halt and returns its id.
@@ -43,7 +31,7 @@ impl Postgres {
             " AS cleared_at FROM halt WHERE project = $1 AND ($2 OR cleared_at IS NULL) \
              ORDER BY id"
         );
-        self.rows(sql, &[self.project(), &all], halt_of)
+        self.rows(sql, &[self.project(), &all], rows::halt)
     }
 
     /// The oldest halt not yet cleared, if any.

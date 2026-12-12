@@ -219,6 +219,32 @@ pub enum JobField {
     ApplyMode,
 }
 
+impl PacketField {
+    pub(super) fn column(self) -> &'static str {
+        match self {
+            PacketField::Status => "status",
+            PacketField::Decision => "decision",
+            PacketField::RunId => "run_id",
+            PacketField::Tree => "tree",
+            PacketField::Branch => "branch",
+        }
+    }
+}
+
+impl JobField {
+    pub(super) fn column(self) -> &'static str {
+        match self {
+            JobField::Status => "status",
+            JobField::Base => "base",
+            JobField::MergedTree => "merged_tree",
+            JobField::StopReason => "stop_reason",
+            JobField::PolicyHash => "policy_hash",
+            JobField::TableHash => "table_hash",
+            JobField::ApplyMode => "apply_mode",
+        }
+    }
+}
+
 /// What is known about a run when it starts.
 pub struct NewRun<'a> {
     pub purpose: &'a str,

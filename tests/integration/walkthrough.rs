@@ -2,11 +2,10 @@
 //! so that the real CLI, checks, session messages and Git lifecycle stay connected.
 
 use std::fs;
-use std::process::Command;
 
-use crate::support::job::{git, packets_of};
+use crate::support::job::packets_of;
 use crate::support::streams::{agy_stream, codex_stream};
-use crate::support::{Fake, events};
+use crate::support::{Fake, assert_has, events};
 
 const CHECKS: &str = r#"version: 1
 good: word-count.sh prints the number of words read from standard input.
@@ -53,30 +52,24 @@ fn project() -> Fake {
     fake.install("agy");
     fake.install_super_skills();
     // A real directory is needed for the inline decision skill.
-    let skills = fake.path("bin/super-skills");
-    let shim = fs::read_to_string(&skills).unwrap();
-    fs::write(
-        &skills,
-        shim.replace("/skills-store/abc123def456", "$FAKE_STATE"),
-    )
-    .unwrap();
     fs::create_dir(fake.path("state/git-commit")).unwrap();
     fake.set("git-commit/SKILL.md", "Use a short imperative subject.");
     fs::remove_file(fake.config_path("prompt")).unwrap();
     fake.stdout_of(&["init", "--profile", "codex-agy"]);
     fake.set("act", ACT);
     // The non-default profile must survive every separate CLI invocation.
-    fake.set("stdout", &codex_stream(r#"{"improve":false,"reasons":[]}"#));
-    fake.set(
-        "stdout-2",
-        &codex_stream(r#"{"orchestrators":[{"label":"Word counter"}]}"#),
-    );
-    fake.set("stdout-4", &codex_stream("Both required checks passed."));
+    for (name, answer) in [
+        ("stdout", r#"{"improve":false,"reasons":[]}"#),
+        (
+            "stdout-2",
+            r#"{"orchestrators":[{"label":"Word counter"}]}"#,
+        ),
+        ("stdout-4", "Both required checks passed."),
+        ("stdout-7", r#"{"subject":"Count words in standard input"}"#),
+    ] {
+        fake.set(name, &codex_stream(answer));
+    }
     fake.set("stdout-6", &agy_stream("Wrote the CLI."));
-    fake.set(
-        "stdout-7",
-        &codex_stream(r#"{"subject":"Count words in standard input"}"#),
-    );
     fake.set(
         "stdout-8",
         &agy_stream("Checked two words.").replace("hydrogen", "neon"),
@@ -88,27 +81,17 @@ fn project() -> Fake {
 fn a_mixed_job_builds_checks_reviews_and_delivers_a_working_application() {
     let fake = project();
     let request = "Build word-count.sh to count words in standard input, including empty input.";
-    fake.stdout_of(&[
-        "start",
-        "--vendor",
-        "codex",
-        "--config",
-        "codex-agy",
-        request,
-    ]);
-    let dir = fake.project_file(".super-code/jobs/1");
-    fs::write(dir.join("brief.md"), request).unwrap();
-    fake.stdout_of(&[
-        "orchestrators",
-        "--brief-file",
-        ".super-code/jobs/1/brief.md",
-    ]);
-    fake.stdout_of(&["packets", "new", "1"]);
-    fs::write(dir.join("o1/job.md"), request).unwrap();
-    fs::write(dir.join("o1/validation.yaml"), CHECKS).unwrap();
-    let screen = fake.stdout_of(&["packets", "ready", "1"]);
+    let profile = ["start", "--vendor", "codex", "--config", "codex-agy"];
+    fake.super_code(&profile).arg(request).assert().success();
+    fake.write_job("brief.md", request);
+    let brief = ".super-code/jobs/1/brief.md";
+    fake.stdout_of(&["orchestrators", "--brief-file", brief]);
+    fake.packets("new");
+    fake.write_job("o1/job.md", request);
+    fake.write_job("o1/validation.yaml", CHECKS);
+    let screen = fake.packets("ready");
     assert!(!screen.contains("claude/"), "{screen}");
-    let packets = packets_of(&fake.stdout_of(&["packets", "start", "1"]));
+    let packets = packets_of(&fake.packets("start"));
     let (run, tree) = &packets[0];
     assert_eq!(*run, 4);
     fake.stdout_of(&["message", "4", "Cover empty input."]);
@@ -121,22 +104,17 @@ fn a_mixed_job_builds_checks_reviews_and_delivers_a_working_application() {
     assert!(tree.join("word-count.sh").is_file());
     assert!(!fake.project_file("word-count.sh").exists());
 
-    fake.stdout_of(&["packets", "merge", "1"]);
-    let report = fake.stdout_of(&["packets", "verify", "1"]);
-    assert!(
-        report.contains("How would you like to finish job 1?"),
-        "{report}"
-    );
+    fake.packets("merge");
+    let report = fake.packets("verify");
+    assert_has(&report, &["How would you like to finish job 1?"]);
     assert!(fake.path("state/reviewed").exists(), "{}", trace());
     assert!(!tree.exists());
-    assert_eq!(git(&fake, &["worktree", "list"]).lines().count(), 1);
+    assert_eq!(fake.git("worktree list").lines().count(), 1);
     let sessions = events(&fake.stdout_of(&["sessions", "1"]));
     assert_eq!(sessions.len(), 8, "{sessions:?}");
     for (i, s) in sessions.iter().enumerate() {
-        assert_eq!(
-            s["vendor"],
-            if matches!(i, 5 | 7) { "agy" } else { "codex" }
-        );
+        let vendor = if matches!(i, 5 | 7) { "agy" } else { "codex" };
+        assert_eq!(s["vendor"], vendor, "session {}", i + 1);
         assert!(s["session_id"].is_string());
         assert_eq!(s["status"], "completed");
     }
@@ -145,20 +123,20 @@ fn a_mixed_job_builds_checks_reviews_and_delivers_a_working_application() {
     assert_eq!(sessions[6]["purpose"], "git-commit");
     assert_eq!(fake.record("6")["skills"][0], "code-comments");
     assert_eq!(fake.record("7")["skills"][0], "git-commit");
-    fake.stdout_of(&["packets", "finish", "1", "merge"]);
-    assert_eq!(
-        git(&fake, &["log", "-1", "--format=%s"]),
-        "Count words in standard input\n"
-    );
-    assert_eq!(git(&fake, &["branch", "--list"]), "* main\n");
-    assert_eq!(git(&fake, &["ls-files"]), "word-count.sh\n");
-    assert_eq!(git(&fake, &["for-each-ref", "refs/super-code"]), "");
+    fake.deliver("merge");
+    for (args, expected) in [
+        ("log -1 --format=%s", "Count words in standard input\n"),
+        ("branch --list", "* main\n"),
+        ("ls-files", "word-count.sh\n"),
+        ("for-each-ref refs/super-code", ""),
+    ] {
+        assert_eq!(fake.git(args), expected, "git {args}");
+    }
     assert!(!fake.path("work-super-code").exists());
-    let actual = Command::new("sh")
-        .current_dir(fake.work())
-        .args(["-c", "printf 'one two three four' | sh word-count.sh"])
-        .output()
-        .unwrap();
-    assert!(actual.status.success());
-    assert_eq!(actual.stdout, b"4\n");
+    let mut cli = assert_cmd::Command::new("sh");
+    cli.current_dir(fake.work()).arg("word-count.sh");
+    cli.write_stdin("one two three four")
+        .assert()
+        .success()
+        .stdout("4\n");
 }

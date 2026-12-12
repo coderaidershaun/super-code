@@ -3,7 +3,7 @@
 //! confirmed is never only an agent's memory.
 
 use rusqlite::types::ToSql;
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
 use super::{NOW, Sqlite};
@@ -11,105 +11,13 @@ use crate::error::Error;
 use crate::store::records::{
     CheckRecord, FieldValue, JobField, JobRecord, NewCheck, PacketField, PacketRecord, StepUp,
 };
-
-impl PacketField {
-    fn column(self) -> &'static str {
-        match self {
-            PacketField::Status => "status",
-            PacketField::Decision => "decision",
-            PacketField::RunId => "run_id",
-            PacketField::Tree => "tree",
-            PacketField::Branch => "branch",
-        }
-    }
-}
-
-impl JobField {
-    fn column(self) -> &'static str {
-        match self {
-            JobField::Status => "status",
-            JobField::Base => "base",
-            JobField::MergedTree => "merged_tree",
-            JobField::StopReason => "stop_reason",
-            JobField::PolicyHash => "policy_hash",
-            JobField::TableHash => "table_hash",
-            JobField::ApplyMode => "apply_mode",
-        }
-    }
-}
-
-fn json_of(row: &Row<'_>, column: &str) -> rusqlite::Result<Option<Value>> {
-    let text: Option<String> = row.get(column)?;
-    Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
-}
-
-fn job_of(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
-    Ok(JobRecord {
-        id: row.get("id")?,
-        dir: row.get("dir")?,
-        status: row.get("status")?,
-        confirmed_hash: row.get("confirmed_hash")?,
-        said: row.get("said")?,
-        base: row.get("base")?,
-        merged_tree: row.get("merged_tree")?,
-        stop_reason: row.get("stop_reason")?,
-        policy_hash: row.get("policy_hash")?,
-        table_hash: row.get("table_hash")?,
-        apply_mode: row.get("apply_mode")?,
-    })
-}
-
-fn packet_of(row: &Row<'_>) -> rusqlite::Result<PacketRecord> {
-    Ok(PacketRecord {
-        job: row.get("job")?,
-        id: row.get("id")?,
-        label: row.get("label")?,
-        dir: row.get("dir")?,
-        status: row.get("status")?,
-        job_hash: row.get("job_hash")?,
-        fit: json_of(row, "fit")?,
-        decision: json_of(row, "decision")?,
-        validation_hash: row.get("validation_hash")?,
-        run_id: row.get("run_id")?,
-        tree: row.get("tree")?,
-        branch: row.get("branch")?,
-    })
-}
-
-fn check_of(row: &Row<'_>) -> rusqlite::Result<CheckRecord> {
-    Ok(CheckRecord {
-        id: row.get("id")?,
-        check_id: row.get("check_id")?,
-        result: row.get("result")?,
-        evidence: row.get("evidence")?,
-        source: row.get("source")?,
-        phase: row.get("phase")?,
-        by_run: row.get("by_run")?,
-        after_run: row.get("after_run")?,
-        tree_hash: row.get("tree_hash")?,
-        counted: row.get("counted")?,
-        at: row.get("at")?,
-    })
-}
+use crate::store::rows;
 
 impl Sqlite {
     fn change(&self, sql: &str, values: &[&dyn ToSql]) -> Result<usize, Error> {
         self.connection
             .execute(sql, values)
             .map_err(|source| self.failure(source))
-    }
-
-    fn rows<T>(
-        &self,
-        sql: &str,
-        values: &[&dyn ToSql],
-        of: fn(&Row<'_>) -> rusqlite::Result<T>,
-    ) -> Result<Vec<T>, Error> {
-        let rows = self.connection.prepare(sql).and_then(|mut statement| {
-            let rows = statement.query_map(values, of)?;
-            rows.collect::<rusqlite::Result<Vec<T>>>()
-        });
-        rows.map_err(|source| self.failure(source))
     }
 
     /// Keeps a policy's text once, under its sha256.
@@ -136,7 +44,9 @@ impl Sqlite {
     pub fn job(&self, id: &str) -> Result<Option<JobRecord>, Error> {
         let found = self
             .connection
-            .query_row("SELECT * FROM job WHERE id = ?1", params![id], job_of)
+            .query_row("SELECT * FROM job WHERE id = ?1", params![id], |row| {
+                rows::job(row)
+            })
             .optional();
         found.map_err(|source| self.failure(source))
     }
@@ -144,7 +54,9 @@ impl Sqlite {
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
     pub fn jobs(&self) -> Result<Vec<JobRecord>, Error> {
-        self.rows("SELECT * FROM job ORDER BY rowid", params![], job_of)
+        self.rows("SELECT * FROM job ORDER BY rowid", params![], |row| {
+            rows::job(row)
+        })
     }
 
     /// # Errors
@@ -206,7 +118,7 @@ impl Sqlite {
     /// [`Error::Store`] if SQLite fails.
     pub fn packets(&self, job: &str) -> Result<Vec<PacketRecord>, Error> {
         let sql = "SELECT * FROM packet WHERE job = ?1 ORDER BY CAST(substr(id, 2) AS INTEGER)";
-        self.rows(sql, params![job], packet_of)
+        self.rows(sql, params![job], |row| rows::packet(row))
     }
 
     /// The packet whose folder is `dir`.
@@ -216,11 +128,9 @@ impl Sqlite {
     pub fn packet_by_dir(&self, dir: &str) -> Result<Option<PacketRecord>, Error> {
         let found = self
             .connection
-            .query_row(
-                "SELECT * FROM packet WHERE dir = ?1",
-                params![dir],
-                packet_of,
-            )
+            .query_row("SELECT * FROM packet WHERE dir = ?1", params![dir], |row| {
+                rows::packet(row)
+            })
             .optional();
         found.map_err(|source| self.failure(source))
     }
@@ -370,15 +280,7 @@ impl Sqlite {
     pub fn step_ups(&self, job: &str, packet: &str) -> Result<Vec<StepUp>, Error> {
         let sql = "SELECT round, check_id, rung, told_at, taken_by FROM step_up \
                    WHERE job = ?1 AND packet = ?2 ORDER BY id";
-        self.rows(sql, params![job, packet], |row| {
-            Ok(StepUp {
-                round: row.get("round")?,
-                check_id: row.get("check_id")?,
-                rung: row.get("rung")?,
-                told_at: row.get("told_at")?,
-                taken_by: row.get("taken_by")?,
-            })
-        })
+        self.rows(sql, params![job, packet], |row| rows::step_up(row))
     }
 
     /// Every result of a packet, oldest first.
@@ -387,6 +289,6 @@ impl Sqlite {
     /// [`Error::Store`] if SQLite fails.
     pub fn checks(&self, job: &str, packet: &str) -> Result<Vec<CheckRecord>, Error> {
         let sql = "SELECT * FROM check_record WHERE job = ?1 AND packet = ?2 ORDER BY id";
-        self.rows(sql, params![job, packet], check_of)
+        self.rows(sql, params![job, packet], |row| rows::check(row))
     }
 }

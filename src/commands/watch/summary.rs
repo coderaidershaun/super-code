@@ -14,41 +14,48 @@ use super::nav::{Nav, Node, Scroll};
 use super::view::{OPENED, ellipsis, text_width};
 use super::{readable, theme, workflow};
 
-/// A steady height keeps the selected agent in view as live facts change.
-/// Even on a short screen leave space for the table header and one agent.
-const SUMMARY_LINES: u16 = 10;
-const MIN_TABLE: u16 = 4;
-
-/// Draw the summary and return the remaining area and updated scroll bounds.
-pub(super) fn draw(frame: &mut Frame, body: Rect, data: &WatchData, nav: &Nav) -> (Rect, Scroll) {
+/// Keep the list above the preview at home. Inside a job, its own
+/// summary stays above the agent tree while the selection moves.
+pub(super) fn draw(
+    frame: &mut Frame,
+    body: Rect,
+    data: &WatchData,
+    nav: &Nav,
+) -> (Option<Rect>, Scroll) {
     let Some(node) = nav.summary_node() else {
-        return (body, Scroll::default());
+        return (Some(body), Scroll::default());
     };
-    let width = body.width.saturating_sub(4);
-    if width == 0 || body.height < MIN_TABLE + 3 {
-        return (body, Scroll::default());
-    }
-    let preview = nav.current().is_none();
-    let (title, full_name) = title(data, node, usize::from(width));
-    let lines = lines(data, node, width, preview, full_name);
-    let wanted = if matches!(node, Node::Job(_)) {
-        // On an 80×24 terminal keep the live worker visible below the
-        // workflow. A single-column workflow needs the full ten rows.
-        let cap = if width >= 76 && body.height < 24 {
-            8
-        } else {
-            SUMMARY_LINES
-        };
-        u16::try_from(lines.len()).unwrap_or(u16::MAX).min(cap)
+    let list = nav.has_list() && !nav.expanded;
+    let wide = list && body.width >= 160 && body.height >= 4;
+    let width = if wide {
+        76
     } else {
-        SUMMARY_LINES
+        body.width.saturating_sub(4)
     };
-    let height = (wanted + 2).min(body.height.saturating_sub(MIN_TABLE));
-    let [area, rows] =
-        Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
-    let scroll = nav.scroll.resized(lines.len(), usize::from(height - 2));
+    if width == 0 || (list && !wide && body.height < 7) {
+        return (Some(body), Scroll::default());
+    }
+    let home = nav.current().is_none();
+    let (title, full_name) = title(data, node, usize::from(width));
+    let lines = lines(data, node, width, home && !nav.expanded, full_name);
+    let (area, rows) = if !list {
+        (body, None)
+    } else if wide {
+        let [table, details] =
+            Layout::horizontal([Constraint::Min(80), Constraint::Length(80)]).areas(body);
+        (details, Some(table))
+    } else {
+        let [details, table] = stacked(body, nav.rows.len(), home);
+        (details, Some(table))
+    };
+    let scroll = nav
+        .scroll
+        .resized(lines.len(), usize::from(area.height.saturating_sub(2)));
     let mut block = panel(title);
-    if scroll.total > scroll.room {
+    if nav.preview && nav.selected_node().is_some() && width >= 54 {
+        block = block.title_bottom(Line::styled(" Preview ", theme::header()));
+    }
+    if scroll.total > scroll.room && scroll.room > 0 {
         block = block.title_bottom(position(scroll, width).right_aligned());
     }
     let visible = lines
@@ -58,6 +65,33 @@ pub(super) fn draw(frame: &mut Frame, body: Rect, data: &WatchData, nav: &Nav) -
         .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(visible).block(block), area);
     (rows, scroll)
+}
+
+/// Size the list once for the whole screen, so scrolling the selection
+/// between items of different lengths never moves the table.
+fn stacked(body: Rect, count: usize, home: bool) -> [Rect; 2] {
+    let target = if body.height < 14 {
+        body.height / 2
+    } else if body.width < 80 {
+        12
+    } else {
+        10
+    };
+    let rows = u16::try_from(count)
+        .unwrap_or(u16::MAX)
+        .saturating_add(3)
+        .max(4);
+    let height = target
+        .max(body.height.saturating_sub(rows))
+        .min(body.height - 4);
+    let fixed = Constraint::Length(height);
+    let rest = Constraint::Min(0);
+    if home {
+        let [table, details] = Layout::vertical([rest, fixed]).areas(body);
+        [details, table]
+    } else {
+        Layout::vertical([fixed, rest]).areas(body)
+    }
 }
 
 /// A job's request or an agent's label occupies the border, keeping the
@@ -128,6 +162,7 @@ fn lines(
     };
     for (label, value) in data.facts(node) {
         let (label, value, style) = match label {
+            DECISIONS if preview => break,
             DECISIONS | USAGE | DETAILS => {
                 lines.push(Line::styled(label, theme::header()));
                 continue;
@@ -148,6 +183,9 @@ fn lines(
                 (label, format!("{mark} {status}"), style)
             }
             "request" if full_name => continue,
+            "packet" if preview && matches!(node, Node::Job(_)) => break,
+            "assigned" | "files opened" if preview => continue,
+            "stopped" | "shortfall" => (label, value, theme::halt()),
             "assigned" => {
                 let count = match node {
                     Node::Job(id) | Node::Lead(id) => {
@@ -200,7 +238,27 @@ fn lines(
         {
             lines.extend(workflow::job_lines(data, id, width));
             if preview {
-                break;
+                let mut active = data
+                    .below(node)
+                    .into_iter()
+                    .filter_map(|(child, _)| match child {
+                        Node::Run(id) => data.run(id).filter(|run| run.status == "running"),
+                        _ => None,
+                    })
+                    .peekable();
+                if active.peek().is_some() {
+                    lines.push(Line::styled("Live agents", theme::header()));
+                }
+                for run in active.take(3) {
+                    let name = run.label.as_deref().unwrap_or(&run.purpose);
+                    let label = format!("● #{}", run.run);
+                    let task = format!(
+                        "{}  ·  {}",
+                        name,
+                        super::view::duration_text(run.elapsed_ms)
+                    );
+                    push_fact(&mut lines, width, &label, &task, theme::live(true).1);
+                }
             }
         }
     }
@@ -245,7 +303,7 @@ fn push_fact(lines: &mut Vec<Line<'static>>, width: u16, label: &str, value: &st
 
 /// Prefer wrapping at a space. Split a single long token at the terminal's
 /// own grapheme boundaries, including wide and combining characters.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     if text_width(text) <= width {
         return vec![text.to_owned()];
     }

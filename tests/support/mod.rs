@@ -1,7 +1,5 @@
-//! Provides a fake vendor CLI on `PATH`, a private run store and the helpers every
-//! test target shares, to support tests that drive the built binary with no real
-//! vendor and no network so that a test sees exactly what `super-code` passed to
-//! the vendor and what it made of the vendor's output.
+//! Provides an isolated CLI, private run store and replayable vendors, to support
+//! command tests so that no real vendor or personal configuration is needed.
 
 pub mod database;
 pub mod job;
@@ -15,27 +13,24 @@ use assert_cmd::Command;
 use serde_json::Value;
 use tempfile::{TempDir, tempdir};
 
-/// The fake notes its arguments, stdin, directory and environment, then replays
-/// the stream, stderr and exit status that the test laid out. `stdout-2` is the
-/// stream of its second call, where a test lays one out. `act`, where a test
-/// lays one out, is a shell script run in the vendor's directory with the
-/// prompt on its stdin: the agent's work. After its stream it sleeps for
-/// `sleep` seconds, and then stays for as long as the file `hold` exists, so
-/// a test decides when a run ends and does not guess how long it takes.
-/// Each call notes its process id, for [`Fake`] to end what is left of it.
+/// Record each invocation separately. An optional `act` script receives the prompt,
+/// `stdout-N` overrides one reply, and `hold` keeps the vendor live until release.
 const FAKE_VENDOR: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "fake-cli 9.8.7 (test)"; exit 0; fi
 if [ "$1" = "models" ]; then cat "$FAKE_STATE/models"; exit 0; fi
+call=1
+while true; do
+  export FAKE_CALL="$FAKE_STATE/call-$call"
+  if [ ! -d "$FAKE_CALL" ] && mkdir "$FAKE_CALL" 2>/dev/null; then break; fi
+  [ -d "$FAKE_CALL" ] || exit 1
+  call=$((call + 1))
+done
 echo $$ >> "$FAKE_STATE/pids"
-call=$(( $(cat "$FAKE_STATE/calls" 2>/dev/null || echo 0) + 1 ))
-echo "$call" > "$FAKE_STATE/calls"
-printf '%s\n' "$@" > "$FAKE_STATE/args"
-env > "$FAKE_STATE/env"
-pwd > "$FAKE_STATE/pwd"
-cat > "$FAKE_STATE/stdin"
-cp "$FAKE_STATE/args" "$FAKE_STATE/args-$call"
-cp "$FAKE_STATE/stdin" "$FAKE_STATE/stdin-$call"
-if [ -f "$FAKE_STATE/act" ]; then sh "$FAKE_STATE/act" < "$FAKE_STATE/stdin"; fi
+printf '%s\n' "$@" > "$FAKE_CALL/args"
+env > "$FAKE_CALL/env"
+pwd > "$FAKE_CALL/pwd"
+cat > "$FAKE_CALL/stdin"
+if [ -f "$FAKE_STATE/act" ]; then sh "$FAKE_STATE/act" < "$FAKE_CALL/stdin"; fi
 if [ -f "$FAKE_STATE/stdout-$call" ]; then cat "$FAKE_STATE/stdout-$call"; else cat "$FAKE_STATE/stdout"; fi
 if [ -f "$FAKE_STATE/stderr" ]; then cat "$FAKE_STATE/stderr" >&2; fi
 if [ -f "$FAKE_STATE/sleep" ]; then sleep "$(cat "$FAKE_STATE/sleep")"; fi
@@ -44,8 +39,6 @@ if [ -f "$FAKE_STATE/exit" ]; then exit "$(cat "$FAKE_STATE/exit")"; fi
 exit 0
 "#;
 
-/// One purpose for each vendor, with no skills, so a test names its vendor by
-/// purpose and overrides model or effort where it needs to.
 const TEST_CONFIG: &str = "\
 ask-claude: { vendor: claude, model: haiku, effort: low }
 ask-codex: { vendor: codex, model: gpt-5.6-luna, effort: low }
@@ -54,8 +47,7 @@ ask-cursor: { vendor: cursor, model: gpt-5.4-low, effort: low }
 ask-copilot: { vendor: copilot, model: gpt-6-luna, effort: low }
 ";
 
-/// What git sets for a hook to name its repository. A test's own `git` must
-/// not inherit them, or it would act on the repository being pushed.
+/// Drop hook variables so Git never acts on the repository being pushed.
 pub const GIT_REPOSITORY_VARIABLES: [&str; 6] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -65,7 +57,6 @@ pub const GIT_REPOSITORY_VARIABLES: [&str; 6] = [
     "GIT_PREFIX",
 ];
 
-/// `git` for a test's own use, deaf to a hook's repository.
 pub fn test_git() -> std::process::Command {
     let mut command = std::process::Command::new("git");
     for variable in GIT_REPOSITORY_VARIABLES {
@@ -74,13 +65,9 @@ pub fn test_git() -> std::process::Command {
     command
 }
 
-/// Prompt notes with no vendor, so a run's prompt goes to the vendor as the
-/// test wrote it; the tests of fitting write notes of their own.
 pub const NO_PROMPT_NOTES: &str = "vendors: {}\n";
 
-/// A stand-in for `super-skills call <tool>`: it notes each call's arguments,
-/// serves a set of skills, one of them a molecule with a second file
-/// and a link, and refuses any other tool as the real one does.
+/// A single multi-file skill links to code-comments. The rest have no dependencies.
 const FAKE_SUPER_SKILLS: &str = r#"#!/bin/sh
 input=$(cat)
 printf '%s\n' "$input" >> "$FAKE_STATE/skills-calls"
@@ -91,40 +78,37 @@ case "$2" in
       *code-essentials-kit*) echo "{\"version\":\"$version\",\"skills\":[{\"skill\":\"code-essentials-kit\",\"files\":[{\"path\":\"rust.md\"}],\"layer\":\"molecule\",\"links\":[\"code-comments\"]}]}" ;;
       *) echo "{\"version\":\"$version\",\"skills\":[{\"files\":[],\"layer\":\"atom\",\"links\":[]}]}" ;;
     esac ;;
-  ingest) echo "{\"version\":\"$version\",\"dir\":\"/skills-store/abc123def456\",\"files\":[]}" ;;
+  ingest)
+    dir=/skills-store/abc123def456
+    if [ -f "$FAKE_STATE/git-commit/SKILL.md" ]; then dir=$FAKE_STATE; fi
+    echo "{\"version\":\"$version\",\"dir\":\"$dir\",\"files\":[]}" ;;
   *) echo '{"code":"unknown_tool","message":"no such tool"}'; exit 1 ;;
 esac
 "#;
 
-/// What a vendor's session, or a `super-code run` around it, sets in the
-/// environment of the commands it runs: a test must not record into the
-/// database of the run it is part of.
-const HARNESS_VARIABLES: [&str; 12] = [
-    "SUPER_CODE_CONFIG",
-    "SUPER_CODE_JOB",
-    "SUPER_CODE_RUN",
-    "SUPER_CODE_PACKET",
-    "SUPER_CODE_BASE",
+// Test jobs never inherit another job's SUPER_CODE_* settings or vendor session.
+const VENDOR_SESSION: [&str; 5] = [
     "CLAUDECODE",
     "CLAUDE_EFFORT",
     "CLAUDE_CODE_SESSION_ATTENDED",
     "CODEX_THREAD_ID",
     "ANTIGRAVITY_AGENT",
-    "SUPER_CODE_DATABASE_URL",
-    "SUPER_CODE_PROJECT",
 ];
+
+fn executable(path: &Path, script: &str) {
+    fs::write(path, script).expect("write fake executable");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make executable");
+}
 
 pub struct Fake {
     dir: TempDir,
 }
 
 impl Drop for Fake {
-    /// Ends each fake vendor that is still there, with the processes it
-    /// started: one that a test left hanging, or whose `super-code` the test
-    /// killed. A vendor is the leader of its own process group.
+    // Fake vendors lead their process groups. A killed test run can leave one alive.
     fn drop(&mut self) {
-        let noted = self.noted("pids").unwrap_or_default();
-        for pid in noted.lines().filter(|pid| !pid.is_empty()) {
+        let pids = self.noted("pids").unwrap_or_default();
+        for pid in pids.lines().filter_map(|line| line.parse::<u32>().ok()) {
             let group = format!("-{pid}");
             let _ = std::process::Command::new("kill")
                 .args(["-s", "KILL", "--", &group])
@@ -135,16 +119,13 @@ impl Drop for Fake {
 }
 
 impl Fake {
-    /// A fake `binary` that replays the fixture file `fixture`.
     pub fn replaying(binary: &str, fixture: &str) -> Fake {
         let fake = Fake::without_vendor();
-        let stream = fs::read_to_string(fixture_path(fixture)).expect("read fixture");
         fake.install(binary);
-        fake.set("stdout", &stream);
+        fs::copy(fixture_path(fixture), fake.path("state/stdout")).expect("replay fixture");
         fake
     }
 
-    /// Folders and store, but no vendor CLI on `PATH`.
     pub fn without_vendor() -> Fake {
         let dir = tempdir().expect("create tempdir");
         for folder in ["bin", "state", "work", "work/.super-code", "codex-home"] {
@@ -153,8 +134,7 @@ impl Fake {
         let fake = Fake { dir };
         let identity = fake.dir.path().file_name().expect("a name");
         if let Some(settings) = database::settings_for_new_fake(&identity.to_string_lossy()) {
-            fs::write(fake.project_file(".super-code/database.yaml"), settings)
-                .expect("the project's database");
+            fake.write(".super-code/database.yaml", settings);
         }
         fake.write_config("default", TEST_CONFIG);
         fake.write_config("prompt", NO_PROMPT_NOTES);
@@ -165,223 +145,215 @@ impl Fake {
         self.install_script(binary, FAKE_VENDOR);
     }
 
-    /// Puts a fake `super-skills` on `PATH`.
     pub fn install_super_skills(&self) {
         self.install_script("super-skills", FAKE_SUPER_SKILLS);
     }
 
-    fn install_script(&self, binary: &str, script: &str) {
-        let path = self.dir.path().join("bin").join(binary);
-        fs::write(&path, script).expect("write fake executable");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make executable");
+    pub fn install_script(&self, binary: &str, script: &str) {
+        executable(&self.path("bin").join(binary), script);
     }
 
-    /// The JSON arguments of each call of the fake `super-skills`, in order.
     pub fn skills_calls(&self) -> Vec<Value> {
         events(&self.noted("skills-calls").unwrap_or_default())
     }
 
-    /// Writes `.super-code/config-<name>.yaml` of the project the tests run in.
     pub fn write_config(&self, name: &str, yaml: &str) {
-        let path = self.config_path(name);
-        fs::write(path, yaml).expect("write config");
+        fs::write(self.config_path(name), yaml).expect("write config");
     }
 
     pub fn config_path(&self, name: &str) -> PathBuf {
-        self.dir
-            .path()
-            .join("work/.super-code")
-            .join(format!("config-{name}.yaml"))
+        super_code::config::Configs::of(&self.work()).path(name)
     }
 
-    /// Lays out one piece of the fake's behaviour: `stdout`, `stderr`, `exit`,
-    /// `sleep` or `models`.
     pub fn set(&self, name: &str, contents: &str) {
-        fs::write(self.dir.path().join("state").join(name), contents).expect("write state");
+        fs::write(self.path("state").join(name), contents).expect("write state");
     }
 
     fn noted(&self, name: &str) -> Option<String> {
-        fs::read_to_string(self.dir.path().join("state").join(name)).ok()
+        fs::read_to_string(self.path("state").join(name)).ok()
     }
 
-    /// The arguments the vendor was started with, or `None` if it never was.
+    #[track_caller]
+    pub fn read_state(&self, name: &str) -> String {
+        self.noted(name)
+            .unwrap_or_else(|| panic!("no vendor state for {name}"))
+    }
+
     pub fn args(&self) -> Option<Vec<String>> {
-        let noted = self.noted("args")?;
-        Some(noted.lines().map(str::to_owned).collect())
+        let last = self.calls();
+        (last > 0).then(|| self.call(last).0)
     }
 
     /// The arguments and the stdin of the vendor's call number `call`, from 1.
     pub fn call(&self, call: usize) -> (Vec<String>, String) {
-        let args = self
-            .noted(&format!("args-{call}"))
-            .expect("the call was made");
-        let stdin = self
-            .noted(&format!("stdin-{call}"))
-            .expect("the call was made");
+        let args = self.read_state(&format!("call-{call}/args"));
+        let stdin = self.read_state(&format!("call-{call}/stdin"));
         (args.lines().map(str::to_owned).collect(), stdin)
     }
 
-    /// How many times the vendor was started.
     pub fn calls(&self) -> usize {
-        let noted = self.noted("calls").unwrap_or_else(|| "0".to_owned());
-        noted.trim().parse().expect("a count")
+        self.noted("pids").unwrap_or_default().lines().count()
     }
 
-    /// The directory the vendor was started in.
     pub fn vendor_directory(&self) -> PathBuf {
-        PathBuf::from(self.noted("pwd").expect("the vendor was started").trim())
+        let pwd = self.read_state(&format!("call-{}/pwd", self.calls()));
+        PathBuf::from(pwd.trim())
     }
 
     pub fn stdin(&self) -> String {
-        self.noted("stdin").expect("the vendor was started")
+        self.read_state(&format!("call-{}/stdin", self.calls()))
     }
 
     pub fn environment(&self) -> String {
-        self.noted("env").expect("the vendor was started")
+        self.read_state(&format!("call-{}/env", self.calls()))
     }
 
     /// The directory the agent works in, as `super-code` reports it.
     pub fn work(&self) -> PathBuf {
-        fs::canonicalize(self.dir.path().join("work")).expect("canonical work folder")
+        fs::canonicalize(self.path("work")).expect("canonical work folder")
     }
 
-    /// A file of the project the tests run in, by its path from the project's root.
     pub fn project_file(&self, relative: &str) -> PathBuf {
-        self.dir.path().join("work").join(relative)
+        self.path("work").join(relative)
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
 
-    /// `super-code` with only the fake vendors and the system tools on `PATH`,
-    /// its own store, and a Codex home that holds no real model catalog.
-    pub fn super_code(&self, args: &[&str]) -> Command {
-        let mut command = Command::cargo_bin("super-code").expect("find super-code binary");
-        let path = format!("{}:/usr/bin:/bin", self.dir.path().join("bin").display());
-        command.args(args);
-        // A test that runs inside an agent's session must not see its marks.
-        for variable in HARNESS_VARIABLES {
-            command.env_remove(variable);
-        }
-        // Nor, when a git hook runs the tests, the hook's repository.
-        for variable in GIT_REPOSITORY_VARIABLES {
-            command.env_remove(variable);
-        }
-        command
-            .current_dir(self.dir.path().join("work"))
-            .env("PATH", path)
-            .env("FAKE_STATE", self.dir.path().join("state"))
-            .env("SUPER_CODE_STORE", self.dir.path().join("store"))
-            .env("CODEX_HOME", self.dir.path().join("codex-home"));
-        command
-    }
-
-    /// Starts `super-code` as [`Fake::super_code`] does and returns at once, so
-    /// a test can act while the run is live.
-    pub fn spawn_super_code(&self, args: &[&str]) -> std::process::Child {
-        self.spawn_with(args, &[])
-    }
-
-    /// As [`Fake::spawn_super_code`], with more variables, such as the packet
-    /// and run of an orchestrator.
-    pub fn spawn_with(&self, args: &[&str], variables: &[(&str, &str)]) -> std::process::Child {
-        let path = format!("{}:/usr/bin:/bin", self.dir.path().join("bin").display());
+    pub fn command(&self, args: &[&str]) -> std::process::Command {
         let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("super-code"));
-        for variable in HARNESS_VARIABLES.iter().chain(&GIT_REPOSITORY_VARIABLES) {
+        let path = format!("{}:/usr/bin:/bin", self.path("bin").display());
+        for (name, _) in std::env::vars_os() {
+            if name.as_encoded_bytes().starts_with(b"SUPER_CODE_") {
+                command.env_remove(name);
+            }
+        }
+        for variable in VENDOR_SESSION.iter().chain(&GIT_REPOSITORY_VARIABLES) {
             command.env_remove(variable);
         }
         command
             .args(args)
-            .current_dir(self.dir.path().join("work"))
+            .current_dir(self.path("work"))
             .env("PATH", path)
-            .env("FAKE_STATE", self.dir.path().join("state"))
-            .env("SUPER_CODE_STORE", self.dir.path().join("store"))
+            .env("FAKE_STATE", self.path("state"))
+            .env("SUPER_CODE_STORE", self.path("store"))
+            .env("CODEX_HOME", self.path("codex-home"));
+        command
+    }
+
+    pub fn super_code(&self, args: &[&str]) -> Command {
+        self.command(args).into()
+    }
+
+    pub fn spawn_super_code(&self, args: &[&str]) -> std::process::Child {
+        self.spawn_with(args, &[])
+    }
+
+    pub fn spawn_with(&self, args: &[&str], variables: &[(&str, &str)]) -> std::process::Child {
+        use std::process::Stdio;
+        self.command(args)
             .envs(variables.iter().copied())
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .expect("start super-code")
     }
 
-    /// Lets every fake vendor that waits on the `hold` file end.
-    pub fn release(&self) {
-        let _ = fs::remove_file(self.dir.path().join("state/hold"));
+    #[track_caller]
+    pub fn write(&self, relative: &str, contents: impl AsRef<[u8]>) {
+        fs::write(self.project_file(relative), contents)
+            .unwrap_or_else(|error| panic!("write {relative}: {error}"));
     }
 
-    /// Waits until no run of the store is live: the orchestrators that
-    /// `packets start` left running have ended, however slowly the machine
-    /// started them. A test that goes on before that races them.
+    #[track_caller]
+    pub fn read(&self, relative: &str) -> String {
+        fs::read_to_string(self.project_file(relative))
+            .unwrap_or_else(|error| panic!("read {relative}: {error}"))
+    }
+
+    #[track_caller]
+    pub fn query<T: rusqlite::types::FromSql>(&self, sql: &str) -> Vec<T> {
+        let store = rusqlite::Connection::open(self.path("store/runs.db")).expect("store");
+        store
+            .prepare(sql)
+            .and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect())
+            .unwrap_or_else(|error| panic!("{sql}: {error}"))
+    }
+
+    #[track_caller]
+    pub fn rejects(&self, args: &[&str], reason: &str) {
+        assert_has(&self.refused(args, 1), &[reason]);
+    }
+
+    pub fn packets(&self, action: &str) -> String {
+        self.stdout_of(&["packets", action, "1"])
+    }
+
+    pub fn release(&self) {
+        let _ = fs::remove_file(self.path("state/hold"));
+    }
+
     pub fn wait_for_runs_to_end(&self) {
         wait_until("every run of the store ends", || {
-            !self
-                .stdout_of(&["watch", "--once"])
-                .contains("status=running")
+            let watch = self.stdout_of(&["watch", "--once"]);
+            !watch.contains("status=running")
         });
     }
 
-    /// The record of run `run`, as `super-code show <run> --json` prints it.
     pub fn record(&self, run: &str) -> Value {
         serde_json::from_str(&self.stdout_of(&["show", run, "--json"])).expect("a JSON record")
     }
 
-    /// Runs `super-code` with `args`, expects it to exit with `code`, and
-    /// returns its stderr.
+    #[track_caller]
     pub fn refused(&self, args: &[&str], code: i32) -> String {
-        let output = self.super_code(args).output().expect("super-code runs");
-        let stderr = stderr_of(&output);
-        assert_eq!(
-            output.status.code(),
-            Some(code),
-            "super-code {args:?}: {stderr}"
-        );
-        stderr
+        stderr_of(self.super_code(args).assert().code(code).get_output())
     }
 
-    /// Runs `super-code` with `args`, expects success, and returns its stdout.
+    #[track_caller]
     pub fn stdout_of(&self, args: &[&str]) -> String {
-        let assert = self.super_code(args).assert().success();
-        String::from_utf8(assert.get_output().stdout.clone()).expect("utf8 stdout")
+        stdout(self.super_code(args))
     }
 }
 
-/// A run that passed its `--timeout` after its vendor had done what the test
-/// is about. How long a vendor takes to start depends on the machine, so no
-/// one timeout is both short and sure: the run is made in a fresh fake with
-/// 1 s, and again with 4, 16 and 64 s while `reached` says the vendor was
-/// stopped too early. The last attempt is returned as it is, for the test to
-/// judge.
+#[track_caller]
+pub fn stdout(mut command: Command) -> String {
+    let result = command.assert().success();
+    String::from_utf8(result.get_output().stdout.clone()).expect("utf8 stdout")
+}
+
+#[track_caller]
+pub fn rejected(mut command: Command, reason: &str) {
+    assert_has(&stderr_of(command.assert().code(1).get_output()), &[reason]);
+}
+
+/// Retry with a longer timeout only if startup latency prevented the vendor reaching the scenario.
 pub fn timed_out(
     make: &dyn Fn() -> Fake,
     purpose: &str,
     reached: &dyn Fn(&Fake, &str) -> bool,
 ) -> (Fake, std::process::Output) {
-    let mut attempt = None;
     for seconds in ["1", "4", "16", "64"] {
         let fake = make();
         let output = fake
             .super_code(&["run", "--purpose", purpose, "--timeout", seconds, "x"])
             .output()
             .expect("super-code runs");
-        let early = !reached(&fake, &String::from_utf8_lossy(&output.stdout));
-        attempt = Some((fake, output));
-        if !early {
-            break;
+        if reached(&fake, &String::from_utf8_lossy(&output.stdout)) {
+            return (fake, output);
         }
     }
-    attempt.expect("an attempt was made")
+    panic!("vendor never reached {purpose} before timeout")
 }
 
-/// Asks `done` every 100 ms until it holds, and fails naming `what` when it
-/// has not after 300 s: a loaded machine starts a fake vendor slowly, so a
-/// test waits for what it needs, never for a guessed time.
+#[track_caller]
 pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let started = std::time::Instant::now();
     while !done() {
         assert!(
             started.elapsed().as_secs() < 300,
-            "waited 300 s, and still not: {what}"
+            "timed out awaiting {what}"
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
@@ -393,7 +365,6 @@ pub fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// Each JSON line of a stream.
 pub fn events(stream: &str) -> Vec<Value> {
     stream
         .lines()
@@ -401,7 +372,6 @@ pub fn events(stream: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The `type` of each event, in order.
 pub fn types(events: &[Value]) -> Vec<&str> {
     events
         .iter()
@@ -409,7 +379,6 @@ pub fn types(events: &[Value]) -> Vec<&str> {
         .collect()
 }
 
-/// The one event of this type.
 pub fn only<'a>(events: &'a [Value], kind: &str) -> &'a Value {
     let mut found = events.iter().filter(|event| event["type"] == kind);
     let event = found.next().expect("an event of this type");
@@ -417,51 +386,40 @@ pub fn only<'a>(events: &'a [Value], kind: &str) -> &'a Value {
     event
 }
 
+#[track_caller]
+pub fn assert_has(text: &str, fragments: &[&str]) {
+    for fragment in fragments {
+        assert!(text.contains(fragment), "missing {fragment:?} in:\n{text}");
+    }
+}
+
 pub fn stderr_of(output: &std::process::Output) -> String {
     String::from_utf8(output.stderr.clone()).expect("utf8 stderr")
 }
 
-/// The recorded runs, newest first, one line each: the first line of `show`
-/// for every run; empty when the store holds none.
+/// Run summaries, newest first. A malformed `show` must never pass as an empty store.
 pub fn listed_runs(fake: &Fake) -> String {
-    let newest = fake
-        .super_code(&["show"])
-        .output()
-        .expect("super-code runs");
-    let first = String::from_utf8_lossy(&newest.stdout);
-    let Some(count) = first
-        .split_whitespace()
-        .find_map(|field| field.strip_prefix("run="))
-        .and_then(|run| run.parse::<i64>().ok())
-    else {
+    let newest = fake.super_code(&["show", "--json"]).output().expect("show");
+    if !newest.status.success() {
+        assert_has(&stderr_of(&newest), &["no run is recorded"]);
         return String::new();
-    };
-    (1..=count)
-        .rev()
-        .filter_map(|run| {
-            let shown = fake.super_code(&["show", &run.to_string()]).output().ok()?;
-            let text = String::from_utf8_lossy(&shown.stdout).into_owned();
-            text.lines().next().map(|line| format!("{line}\n"))
-        })
-        .collect()
+    }
+    let row: Value = serde_json::from_slice(&newest.stdout).unwrap();
+    let mut runs = String::new();
+    for id in (1..=row["run"].as_i64().unwrap()).rev() {
+        let text = fake.stdout_of(&["show", &id.to_string()]);
+        runs.push_str(text.lines().next().expect("summary line"));
+        runs.push('\n');
+    }
+    runs
 }
 
 /// `run --purpose <purpose> --fit-prompt improve <prompt>`: the prompt the
 /// run was given, None when it was refused before it started, and stderr.
 pub fn fitted_run(fake: &Fake, purpose: &str, prompt: &str) -> (Option<String>, String) {
-    let output = fake
-        .super_code(&[
-            "run",
-            "--purpose",
-            purpose,
-            "--fit-prompt",
-            "improve",
-            prompt,
-        ])
-        .output()
-        .expect("run super-code");
-    let stream = String::from_utf8_lossy(&output.stdout).into_owned();
-    let given = events(&stream)
+    let mut run = fake.super_code(&["run", "--purpose", purpose, "--fit-prompt", "improve"]);
+    let output = run.arg(prompt).output().expect("run super-code");
+    let given = events(&String::from_utf8_lossy(&output.stdout))
         .iter()
         .find(|event| event["type"] == "started")
         .map(|started| {

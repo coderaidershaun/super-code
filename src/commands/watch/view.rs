@@ -1,15 +1,14 @@
-//! Provides the texts of `super-code watch`: rows, crumbs, rail and tree guides, to
+//! Provides the texts of `super-code watch`: rows, crumbs and tree guides, to
 //! support the screen and its tests so that a figure is written one way everywhere.
 
-use ratatui::text::Span;
+use ratatui::{style::Style, text::Span};
 
 use super::data::{Tokens, WatchData, is_tally, tokens_of};
 use super::nav::{Kind, Nav, Node};
 use crate::store::RunRecord;
 
 /// What the home screen says when the store holds no run of the project.
-pub const NO_RUN: &str = "This store holds no run. Runs are recorded for the project: the nearest \
-     folder above where super-code was started that holds .super-code, else the top of its git tree.";
+pub const NO_RUN: &str = "No runs yet for this project.\nStart a job in another terminal or try super-code watch --demo.";
 
 /// One row of a screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,62 +394,48 @@ pub fn breadcrumb(data: &WatchData, nav: &Nav) -> Vec<String> {
 /// The crumbs that fit in `width` columns joined by ` › `. The crumbs nearest
 /// home give way first, to one `…`, so the node in view always shows.
 pub fn fit_crumbs(crumbs: &[String], width: usize) -> Vec<String> {
-    let joined_width = |parts: &[String]| {
-        parts.iter().map(|part| text_width(part)).sum::<usize>() + 3 * parts.len().saturating_sub(1)
+    let Some(last) = crumbs.last() else {
+        return Vec::new();
     };
-    if joined_width(crumbs) <= width {
+    let mut used = text_width(last);
+    let mut start = crumbs.len() - 1;
+    // A shortened trail needs four extra columns for “…” and the divider.
+    for (i, crumb) in crumbs[..start].iter().enumerate().rev() {
+        let next = used + 3 + text_width(crumb);
+        if next > width {
+            break;
+        }
+        used = next;
+        start = i;
+    }
+    if start == 0 && used <= width {
         return crumbs.to_vec();
     }
-    for first_kept in 1..crumbs.len() {
-        let mut parts = vec!["…".to_owned()];
-        parts.extend_from_slice(&crumbs[first_kept..]);
-        if joined_width(&parts) <= width {
-            return parts;
-        }
+    while start < crumbs.len() && used + 4 > width {
+        used = used.saturating_sub(text_width(&crumbs[start]) + 3);
+        start += 1;
     }
-    let last = crumbs
-        .last()
-        .map_or_else(String::new, |crumb| ellipsis(crumb, width));
-    vec![last]
-}
-
-/// The kinds from the top of the tree to the node in view, that one in
-/// brackets: `job › orchestrator › [worker]`. Empty on the home screen.
-pub fn rail_text(data: &WatchData, nav: &Nav) -> String {
-    let Some(at) = nav.current() else {
-        return String::new();
-    };
-    data.trail(at)
-        .iter()
-        .map(|node| {
-            let name = data.kind(node).name();
-            if node == at {
-                format!("[{name}]")
-            } else {
-                name.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" › ")
+    if start == crumbs.len() {
+        return vec![ellipsis(last, width)];
+    }
+    let mut parts = vec!["…".to_owned()];
+    parts.extend_from_slice(&crumbs[start..]);
+    parts
 }
 
 /// The guide in front of each row, such as `│  └─ `, from the depth of every
 /// row in the order they are shown. A row at depth 0 has none.
-pub fn tree_guides(depths: &[usize]) -> Vec<String> {
-    (0..depths.len())
-        .map(|row| {
-            let depth = depths[row];
-            (1..=depth)
-                .map(
-                    |level| match (level == depth, has_later_sibling(depths, row, level)) {
-                        (true, true) => "├─ ",
-                        (true, false) => "└─ ",
-                        (false, true) => "│  ",
-                        (false, false) => "   ",
-                    },
-                )
-                .collect()
-        })
+pub fn tree_guide(depths: &[usize], row: usize) -> String {
+    let depth = depths[row];
+    (1..=depth)
+        .map(
+            |level| match (level == depth, has_later_sibling(depths, row, level)) {
+                (true, true) => "├─ ",
+                (true, false) => "└─ ",
+                (false, true) => "│  ",
+                (false, false) => "   ",
+            },
+        )
         .collect()
 }
 
@@ -478,14 +463,12 @@ pub fn ellipsis(text: &str, width: usize) -> String {
     }
     let mut kept = String::new();
     let mut used = 0;
-    let mut buffer = [0; 4];
-    for character in text.chars() {
-        let character_width = text_width(character.encode_utf8(&mut buffer));
-        if used + character_width > width - 1 {
+    for cluster in Span::raw(text).styled_graphemes(Style::new()) {
+        used += text_width(cluster.symbol);
+        if used >= width {
             break;
         }
-        kept.push(character);
-        used += character_width;
+        kept.push_str(cluster.symbol);
     }
     // `Billing…`, not `Billing …`.
     kept.truncate(kept.trim_end().len());

@@ -1,22 +1,12 @@
 //! Provides the record of halts in the run store, to support stopping all work on
 //! a fault of the workflow so that every command sees the same open halt.
 
-use rusqlite::{Row, params};
+use rusqlite::params;
 
 use super::{NOW, Sqlite};
 use crate::error::Error;
 use crate::store::records::OpenHalt;
-
-fn halt_of(row: &Row<'_>) -> rusqlite::Result<OpenHalt> {
-    Ok(OpenHalt {
-        id: row.get("id")?,
-        code: row.get("code")?,
-        message: row.get("message")?,
-        raised_by_run: row.get("raised_by_run")?,
-        raised_at: row.get("raised_at")?,
-        cleared_at: row.get("cleared_at")?,
-    })
-}
+use crate::store::rows;
 
 impl Sqlite {
     /// Records a halt and returns its id.
@@ -42,11 +32,7 @@ impl Sqlite {
     /// [`Error::Store`] if SQLite fails.
     pub fn halts(&self, all: bool) -> Result<Vec<OpenHalt>, Error> {
         let query = "SELECT * FROM halt WHERE ?1 OR cleared_at IS NULL ORDER BY id";
-        let halts = self.connection.prepare(query).and_then(|mut statement| {
-            let rows = statement.query_map(params![all], halt_of)?;
-            rows.collect::<rusqlite::Result<Vec<OpenHalt>>>()
-        });
-        halts.map_err(|source| self.failure(source))
+        self.rows(query, params![all], |row| rows::halt(row))
     }
 
     /// The oldest halt not yet cleared, if any.

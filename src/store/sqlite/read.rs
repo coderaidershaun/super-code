@@ -6,6 +6,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use super::Sqlite;
 use crate::error::Error;
 use crate::store::records::{RawLine, RunRecord, is_alive};
+use crate::store::rows;
 
 /// A run's length when it is over, its age while it runs.
 macro_rules! elapsed_ms {
@@ -18,60 +19,20 @@ const RUN_COLUMNS: &str = concat!("*, ", elapsed_ms!());
 /// How many characters of a final message a brief run keeps.
 const BRIEF_MESSAGE: usize = 400;
 
-fn run_of(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
-    // These columns are written as JSON.
-    let command: String = row.get("command")?;
-    let skills: String = row.get("skills")?;
-    let overridden: Option<String> = row.get("overridden")?;
-    let skills_read: Option<String> = row.get("skills_read")?;
-    Ok(RunRecord {
-        run: row.get("id")?,
-        purpose: row.get("purpose")?,
-        label: row.get("label")?,
-        status: row.get("status")?,
-        vendor: row.get("vendor")?,
-        model: row.get("model")?,
-        effort: row.get("effort")?,
-        config: row.get("config")?,
-        config_file: row.get("config_file")?,
-        overridden: overridden.and_then(|text| serde_json::from_str(&text).ok()),
-        skills: serde_json::from_str(&skills).unwrap_or_default(),
-        skills_version: row.get("skills_version")?,
-        inexact: row.get("inexact")?,
-        model_reported: row.get("model_reported")?,
-        session_id: row.get("session_id")?,
-        resumed_from: row.get("resumed_from")?,
-        exit_code: row.get("exit_code")?,
-        started_at: row.get("started_at")?,
-        ended_at: row.get("ended_at")?,
-        duration_ms: row.get("duration_ms")?,
-        elapsed_ms: row.get("elapsed_ms")?,
-        tokens_input: row.get("tokens_input")?,
-        tokens_output: row.get("tokens_output")?,
-        tokens_cache_read: row.get("tokens_cache_read")?,
-        tokens_cache_write: row.get("tokens_cache_write")?,
-        tokens_reasoning: row.get("tokens_reasoning")?,
-        tokens_from: row.get("tokens_from")?,
-        cost_usd: row.get("cost_usd")?,
-        cwd: row.get("cwd")?,
-        command: serde_json::from_str(&command).unwrap_or_default(),
-        prompt: row.get("prompt")?,
-        final_message: row.get("final_message")?,
-        parent: row.get("parent")?,
-        recorder_pid: row.get("recorder_pid")?,
-        job: row.get("job")?,
-        packet: row.get("packet")?,
-        step: row.get("step")?,
-        skills_from: row.get("skills_from")?,
-        role: row.get("role")?,
-        why: row.get("why")?,
-        skills_read: skills_read
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default(),
-    })
-}
-
 impl Sqlite {
+    pub(super) fn rows<T>(
+        &self,
+        sql: &str,
+        values: &[&dyn rusqlite::ToSql],
+        of: fn(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, Error> {
+        let rows = self.connection.prepare(sql).and_then(|mut statement| {
+            let rows = statement.query_map(values, of)?;
+            rows.collect::<rusqlite::Result<Vec<T>>>()
+        });
+        rows.map_err(|source| self.failure(source))
+    }
+
     /// Marks as killed each run that is still 'running' though its recorder
     /// process is gone: it was killed too hard to close its own row.
     ///
@@ -108,11 +69,7 @@ impl Sqlite {
             "SELECT {RUN_COLUMNS} FROM run WHERE (?1 IS NULL OR status = ?1) \
              ORDER BY id DESC LIMIT ?2"
         );
-        let runs = self.connection.prepare(&query).and_then(|mut statement| {
-            let rows = statement.query_map(params![status, limit], run_of)?;
-            rows.collect::<rusqlite::Result<Vec<RunRecord>>>()
-        });
-        runs.map_err(|source| self.failure(source))
+        self.rows(&query, params![status, limit], |row| rows::run(row))
     }
 
     /// The newest runs first, at most `limit`, each without its prompt and
@@ -134,11 +91,7 @@ impl Sqlite {
              ORDER BY id DESC LIMIT ?1",
             elapsed_ms!()
         );
-        let runs = self.connection.prepare(&query).and_then(|mut statement| {
-            let rows = statement.query_map(params![limit], run_of)?;
-            rows.collect::<rusqlite::Result<Vec<RunRecord>>>()
-        });
-        runs.map_err(|source| self.failure(source))
+        self.rows(&query, params![limit], |row| rows::run(row))
     }
 
     /// Every run recorded for the packet whose folder is `packet`, oldest
@@ -149,11 +102,7 @@ impl Sqlite {
     pub fn runs_of_packet(&self, job: &str, packet: &str) -> Result<Vec<RunRecord>, Error> {
         let query =
             format!("SELECT {RUN_COLUMNS} FROM run WHERE job = ?1 AND packet = ?2 ORDER BY id");
-        let runs = self.connection.prepare(&query).and_then(|mut statement| {
-            let rows = statement.query_map(params![job, packet], run_of)?;
-            rows.collect::<rusqlite::Result<Vec<RunRecord>>>()
-        });
-        runs.map_err(|source| self.failure(source))
+        self.rows(&query, params![job, packet], |row| rows::run(row))
     }
 
     /// The run with this id, or the newest run when `id` is `None`.
@@ -167,7 +116,7 @@ impl Sqlite {
              ORDER BY id DESC LIMIT 1"
         );
         self.connection
-            .query_row(&query, params![id], run_of)
+            .query_row(&query, params![id], |row| rows::run(row))
             .optional()
             .map_err(|source| self.failure(source))
     }
@@ -178,12 +127,9 @@ impl Sqlite {
     /// [`Error::Store`] if SQLite fails.
     pub fn events_after(&self, run: i64, after: i64) -> Result<Vec<(i64, String)>, Error> {
         let query = "SELECT seq, body FROM event WHERE run_id = ?1 AND seq > ?2 ORDER BY seq";
-        let events = self.connection.prepare(query).and_then(|mut statement| {
-            let rows =
-                statement.query_map(params![run, after], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            rows.collect::<rusqlite::Result<Vec<(i64, String)>>>()
-        });
-        events.map_err(|source| self.failure(source))
+        self.rows(query, params![run, after], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
     }
 
     /// Every line the vendor wrote during `run`, in order.
@@ -192,17 +138,6 @@ impl Sqlite {
     /// [`Error::Store`] if SQLite fails.
     pub fn raw_lines(&self, run: i64) -> Result<Vec<RawLine>, Error> {
         let query = "SELECT seq, at, stream, line FROM raw_line WHERE run_id = ?1 ORDER BY seq";
-        let lines = self.connection.prepare(query).and_then(|mut statement| {
-            let rows = statement.query_map(params![run], |row| {
-                Ok(RawLine {
-                    seq: row.get(0)?,
-                    at: row.get(1)?,
-                    stream: row.get(2)?,
-                    line: row.get(3)?,
-                })
-            })?;
-            rows.collect::<rusqlite::Result<Vec<RawLine>>>()
-        });
-        lines.map_err(|source| self.failure(source))
+        self.rows(query, params![run], |row| rows::raw_line(row))
     }
 }

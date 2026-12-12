@@ -1,14 +1,12 @@
 //! Provides the reading side of the run store, to support the commands that list,
 //! show and follow runs so that they all see one shape of a run.
 
-use postgres::Row;
-use serde_json::Value;
-
 use super::{Postgres, iso};
 use crate::error::Error;
 use crate::store::records::{RawLine, RunRecord, is_alive};
+use crate::store::rows;
 
-/// Every column of a run as [`run_of`] reads it, with the run's length when
+/// Every column of a run as [`rows::run`] reads it, with the run's length when
 /// it is over, its age while it runs. `$prompt` and `$message` stand for how
 /// the prompt and final message are read.
 macro_rules! run_columns {
@@ -35,56 +33,6 @@ macro_rules! run_columns {
 const RUN_COLUMNS: &str = run_columns!("prompt", "final_message");
 /// A brief run: no prompt, and only the start of its final message.
 const BRIEF_COLUMNS: &str = run_columns!("''", "left(final_message, 400)");
-
-fn run_of(row: &Row) -> Result<RunRecord, postgres::Error> {
-    let command: Value = row.try_get("command")?;
-    let skills: Value = row.try_get("skills")?;
-    let skills_read: Option<Value> = row.try_get("skills_read")?;
-    let strings = |value: Value| serde_json::from_value(value).unwrap_or_default();
-    Ok(RunRecord {
-        run: row.try_get("id")?,
-        purpose: row.try_get("purpose")?,
-        label: row.try_get("label")?,
-        status: row.try_get("status")?,
-        vendor: row.try_get("vendor")?,
-        model: row.try_get("model")?,
-        effort: row.try_get("effort")?,
-        config: row.try_get("config")?,
-        config_file: row.try_get("config_file")?,
-        overridden: row.try_get("overridden")?,
-        skills: strings(skills),
-        skills_version: row.try_get("skills_version")?,
-        inexact: row.try_get("inexact")?,
-        model_reported: row.try_get("model_reported")?,
-        session_id: row.try_get("session_id")?,
-        resumed_from: row.try_get("resumed_from")?,
-        exit_code: row.try_get("exit_code")?,
-        started_at: row.try_get("started_at")?,
-        ended_at: row.try_get("ended_at")?,
-        duration_ms: row.try_get("duration_ms")?,
-        elapsed_ms: row.try_get("elapsed_ms")?,
-        tokens_input: row.try_get("tokens_input")?,
-        tokens_output: row.try_get("tokens_output")?,
-        tokens_cache_read: row.try_get("tokens_cache_read")?,
-        tokens_cache_write: row.try_get("tokens_cache_write")?,
-        tokens_reasoning: row.try_get("tokens_reasoning")?,
-        tokens_from: row.try_get("tokens_from")?,
-        cost_usd: row.try_get("cost_usd")?,
-        cwd: row.try_get("cwd")?,
-        command: strings(command),
-        prompt: row.try_get("prompt")?,
-        final_message: row.try_get("final_message")?,
-        parent: row.try_get("parent")?,
-        recorder_pid: row.try_get("recorder_pid")?,
-        job: row.try_get("job")?,
-        packet: row.try_get("packet")?,
-        step: row.try_get("step")?,
-        skills_from: row.try_get("skills_from")?,
-        role: row.try_get("role")?,
-        why: row.try_get("why")?,
-        skills_read: skills_read.map(strings).unwrap_or_default(),
-    })
-}
 
 impl Postgres {
     /// Marks as killed each run that is still 'running' though its recorder
@@ -118,7 +66,7 @@ impl Postgres {
              AND ($2::text IS NULL OR status = $2) ORDER BY id DESC LIMIT $3"
         );
         let limit = i64::from(limit);
-        self.rows(&query, &[self.project(), &status, &limit], run_of)
+        self.rows(&query, &[self.project(), &status, &limit], rows::run)
     }
 
     /// The newest runs first, at most `limit`, each without its prompt and
@@ -130,7 +78,7 @@ impl Postgres {
     pub fn newest_runs_in_brief(&self, limit: u32) -> Result<Vec<RunRecord>, Error> {
         let query =
             format!("SELECT {BRIEF_COLUMNS} FROM run WHERE project = $1 ORDER BY id DESC LIMIT $2");
-        self.rows(&query, &[self.project(), &i64::from(limit)], run_of)
+        self.rows(&query, &[self.project(), &i64::from(limit)], rows::run)
     }
 
     /// Every run recorded for the packet whose folder is `packet`, oldest
@@ -143,7 +91,7 @@ impl Postgres {
             "SELECT {RUN_COLUMNS} FROM run WHERE project = $1 AND job = $2 AND packet = $3 \
              ORDER BY id"
         );
-        self.rows(&query, &[self.project(), &job, &packet], run_of)
+        self.rows(&query, &[self.project(), &job, &packet], rows::run)
     }
 
     /// The run with this number, or the newest run when `id` is `None`.
@@ -156,7 +104,7 @@ impl Postgres {
             "SELECT {RUN_COLUMNS} FROM run WHERE project = $1 \
              AND ($2::bigint IS NULL OR id = $2) ORDER BY id DESC LIMIT 1"
         );
-        self.optional(&query, &[self.project(), &id], run_of)
+        self.optional(&query, &[self.project(), &id], rows::run)
     }
 
     /// The events of `run` after sequence number `after`, each with its number.
@@ -180,15 +128,8 @@ impl Postgres {
         let query = concat!(
             "SELECT seq, ",
             iso!("at"),
-            ", stream, line FROM raw_line WHERE project = $1 AND run_id = $2 ORDER BY seq"
+            " AS at, stream, line FROM raw_line WHERE project = $1 AND run_id = $2 ORDER BY seq"
         );
-        self.rows(query, &[self.project(), &run], |row| {
-            Ok(RawLine {
-                seq: row.try_get(0)?,
-                at: row.try_get(1)?,
-                stream: row.try_get(2)?,
-                line: row.try_get(3)?,
-            })
-        })
+        self.rows(query, &[self.project(), &run], rows::raw_line)
     }
 }

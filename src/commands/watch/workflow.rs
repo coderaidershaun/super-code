@@ -103,21 +103,24 @@ impl Progress {
 
     fn step(&self, index: usize, width: usize) -> Vec<Span<'static>> {
         let (name, description) = STEPS[index];
-        let (color, style) = if index < self.done {
-            (DONE, Style::new())
+        let (marker, color, style) = if index < self.done {
+            ("✓ ", DONE, Style::new())
         } else if index == self.done && !self.paused {
             (
+                "▶ ",
                 CURRENT,
                 Style::new().fg(CURRENT).add_modifier(Modifier::BOLD),
             )
+        } else if index == self.done {
+            ("■ ", PENDING, theme::halt())
         } else {
-            (PENDING, theme::dim())
+            ("○ ", PENDING, theme::dim())
         };
         let number = index + 1;
         let label = format!("{number} {name:<7} ");
         let room = width.saturating_sub(2 + label.len());
         let mut spans = vec![
-            Span::styled("● ", Style::new().fg(color)),
+            Span::styled(marker, Style::new().fg(color)),
             Span::styled(ellipsis(&label, width.saturating_sub(2)), style),
         ];
         if room > 0 {

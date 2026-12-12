@@ -1,293 +1,150 @@
-//! Provides the contract of a vendor that fails or would change what it was asked
-//! for — a failed run in the vendor's own words, and a model or effort refused before
-//! the vendor starts — to support runs whose record is true so that no run says it
-//! used a model or effort it did not.
+//! Provides refusals and failed streams, to support precise vendor diagnostics
+//! so that a failed call is recorded and a rejected one never starts.
 
-use std::fs;
-
-use serde_json::{Value, json};
-
-use crate::support::{Fake, events, only, stderr_of, types};
-
-/// Replays a stream in which the vendor reports a failure, with the exit
-/// status the real vendor ended with, and returns the printed events.
-fn failed_run(binary: &str, vendor: &str, fixture: &str) -> Vec<Value> {
-    let fake = Fake::replaying(binary, fixture);
-    fake.set("exit", "1");
-    let output = fake
-        .super_code(&[
-            "run",
-            "--purpose",
-            &format!("ask-{vendor}"),
-            "--model",
-            "no-such-model",
-            "--allow-inexact",
-            "x",
-        ])
-        .output()
-        .expect("super-code runs");
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "a failed {vendor} run exits 1"
-    );
-    let error = stderr_of(&output);
-    assert!(error.contains("run 1 ended as failed"), "{vendor}: {error}");
-    events(&String::from_utf8_lossy(&output.stdout))
-}
-
-fn message(events: &[Value]) -> String {
-    only(events, "error")["message"]
-        .as_str()
-        .expect("a message")
-        .to_owned()
-}
+use super::vendors::tools;
+use crate::support::{Fake, assert_has, events, listed_runs, only, stderr_of, types};
 
 #[test]
-fn a_vendor_that_fails_ends_its_run_as_failed_in_its_own_words() {
-    let claude = failed_run("claude", "claude", "claude_bad_model.jsonl");
-    assert!(
-        message(&claude).contains("issue with the selected model (no-such-model)"),
-        "claude's own words: {claude:?}"
-    );
-    assert_eq!(
-        only(&claude, "result")["status"],
-        "failed",
-        "claude's run failed"
-    );
-
-    let codex = failed_run("codex", "codex", "codex_bad_model.jsonl");
-    let errors: Vec<&Value> = codex
-        .iter()
-        .filter(|event| event["type"] == "error")
-        .collect();
-    assert_eq!(
-        errors.len(),
-        2,
-        "the warning, and the failure once though Codex says it twice"
-    );
-    assert!(
-        errors[1]["message"]
-            .as_str()
-            .expect("message")
-            .contains("is not supported"),
-        "codex's own words: {errors:?}"
-    );
-
-    let agy = failed_run("agy", "agy", "agy_bad_effort.jsonl");
-    assert!(
-        message(&agy).contains("has no \"max\" effort (available: low, medium, high, xhigh)"),
-        "agy's own words: {agy:?}"
-    );
-
-    let copilot = failed_run("copilot", "copilot", "copilot_bad_model.jsonl");
-    assert!(
-        message(&copilot).contains("\"no-such-model\" is not available"),
-        "copilot's own words: {copilot:?}"
-    );
-
-    // A vendor that says nothing gets an error from its stderr.
-    let fake = Fake::replaying("cursor-agent", "cursor_tool.jsonl");
-    fake.set("stdout", "");
-    fake.set(
-        "stderr",
-        "Error: Authentication required. Please run 'agent login' first\n",
-    );
-    fake.set("exit", "1");
-    let output = fake
-        .super_code(&["run", "--purpose", "ask-cursor", "x"])
-        .output()
-        .expect("super-code runs");
-    let cursor = events(&String::from_utf8_lossy(&output.stdout));
-    assert_eq!(
-        types(&cursor),
-        ["started", "error", "result"],
-        "cursor's events"
-    );
-    assert_eq!(
-        cursor[1]["message"],
-        "`cursor-agent` exited with status 1: Error: Authentication required. Please run \
-         'agent login' first",
-        "the error from cursor's stderr"
-    );
-    assert_eq!(
-        (&cursor[2]["status"], &cursor[2]["exit_code"]),
-        (&json!("failed"), &json!(1)),
-        "cursor's result"
-    );
-
-    // A vendor that is not installed is named and leaves no run.
-    let none = Fake::without_vendor();
-    let error = none.refused(
-        &[
-            "run",
-            "--purpose",
-            "ask-copilot",
-            "--model",
-            "gpt-6-luna",
-            "x",
-        ],
-        1,
-    );
-    assert!(
-        error.contains("`copilot` is not on PATH, so GitHub Copilot CLI cannot run"),
-        "a missing vendor: {error}"
-    );
-    assert_eq!(
-        crate::support::listed_runs(&none),
-        "",
-        "no run is recorded for a missing vendor"
-    );
-}
-
-/// Runs `super-code run` with `args` on a fake `binary`, expects a refusal that
-/// starts no vendor and records no run, and returns the error.
-fn refusal(binary: &str, fixture: &str, args: &[&str]) -> String {
-    let fake = Fake::replaying(binary, fixture);
-    let error = fake.refused(args, 1);
-    assert_eq!(fake.args(), None, "the vendor must not start: {args:?}");
-    assert_eq!(
-        crate::support::listed_runs(&fake),
-        "",
-        "no run may be recorded: {args:?}"
-    );
-    error
-}
-
-fn run_args<'a>(purpose: &'a str, model: &'a str, effort: &'a str) -> [&'a str; 8] {
-    [
-        "run",
-        "--purpose",
-        purpose,
-        "--model",
-        model,
-        "--effort",
-        effort,
-        "x",
-    ]
-}
-
-#[test]
-fn a_model_or_effort_a_vendor_would_change_is_refused_before_it_starts() {
-    let claude = |model, effort| {
-        refusal(
-            "claude",
-            "claude_tool.jsonl",
-            &run_args("ask-claude", model, effort),
-        )
-    };
-    assert_eq!(
-        claude("claude-sonnet-4-6", "xhigh"),
-        "error: claude cannot run model claude-sonnet-4-6 at effort xhigh; it accepts low, \
-         medium, high, max for that model; pass --allow-inexact to run anyway\n",
-        "claude: an effort the model would lower"
-    );
-    let unknown = claude("claude-3-haiku", "low");
-    assert!(
-        unknown.contains("does not know that model's levels")
-            && unknown.contains("it accepts the aliases fable, opus, sonnet and haiku"),
-        "claude: a model whose levels are unknown: {unknown}"
-    );
-    for model in ["opus", "sonnet[1m]", "claude-haiku-5-5", "claude-fable-5-2"] {
-        let fake = Fake::replaying("claude", "claude_tool.jsonl");
-        fake.stdout_of(&run_args("ask-claude", model, "max"));
+fn vendor_failures_keep_vendor_words_and_deduplicate_repeated_errors() {
+    let bad_effort = r#"has no "max" effort (available: low, medium, high, xhigh)"#;
+    let claude = "issue with the selected model (no-such-model)";
+    let copilot = r#""no-such-model" is not available"#;
+    for (vendor, fixture, reason) in [
+        ("claude", "bad_model", claude),
+        ("codex", "bad_model", "is not supported"),
+        ("agy", "bad_effort", bad_effort),
+        ("copilot", "bad_model", copilot),
+    ] {
+        let fake = Fake::replaying(vendor, &format!("{vendor}_{fixture}.jsonl"));
+        fake.set("exit", "1");
+        let mut run = fake.super_code(&["run", "--purpose", &format!("ask-{vendor}")]);
+        let args = ["--model", "no-such-model", "--allow-inexact", "x"];
+        let failed = run.args(args).assert().code(1);
+        let out = failed.get_output();
+        assert_has(&stderr_of(out), &["run 1 ended as failed"]);
+        let stream = events(&String::from_utf8_lossy(&out.stdout));
+        let errors: Vec<_> = stream.iter().filter(|e| e["type"] == "error").collect();
+        // Codex also emits an independent warning before the repeated failure.
+        let count = if vendor == "codex" { 2 } else { 1 };
+        assert_eq!(errors.len(), count, "{vendor}: {errors:?}");
+        let last = errors.last().unwrap();
+        assert_has(last["message"].as_str().unwrap(), &[reason]);
+        assert_eq!(only(&stream, "result")["status"], "failed", "{vendor}");
+        assert_eq!(fake.record("1")["status"], "failed", "{vendor}");
     }
+}
 
-    let fake = Fake::replaying("codex", "codex_tool.jsonl");
-    fs::write(
-        fake.path("codex-home").join("models_cache.json"),
-        r#"{"models":[{"slug":"gpt-small","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]}]}"#,
-    )
-    .expect("write catalog");
-    let error = fake.refused(&run_args("ask-codex", "gpt-small", "high"), 1);
-    assert!(
-        error.contains("codex cannot run model gpt-small at effort high; it accepts low, medium"),
-        "codex: an effort its catalog does not list: {error}"
-    );
-    // A model the catalog does not hold is left to Codex, which fails loudly.
-    fake.stdout_of(&run_args("ask-codex", "gpt-other", "high"));
+#[test]
+fn cursor_preserves_stream_errors_and_falls_back_to_stderr() {
+    let fake = tools("cursor");
+    let message = "Error: Authentication required. Please run 'agent login' first";
+    fake.set("stderr", &format!("{message}\n"));
+    fake.set("exit", "1");
+    let stderr = format!("`cursor-agent` exited with status 1: {message}");
+    let args = ["run", "--purpose", "ask-cursor", "x"];
+    for (stdout, expected) in [
+        ("", stderr.as_str()),
+        (r#"{"type":"error"}"#, "cursor-agent reported an error"),
+    ] {
+        fake.set("stdout", stdout);
+        let failed = fake.super_code(&args).assert().code(1);
+        let stream = events(&String::from_utf8_lossy(&failed.get_output().stdout));
+        assert_eq!(types(&stream), ["started", "error", "result"]);
+        assert_eq!(stream[1]["message"], expected);
+        assert_eq!(stream[2]["exit_code"], 1);
+        assert_eq!(stream[2]["status"], "failed");
+    }
+}
 
-    let agy = refusal(
-        "agy",
-        "agy_tool.jsonl",
-        &run_args("ask-agy", "gemini-4-hydrogen-low", "high"),
-    );
-    assert!(
-        agy.contains("which states effort low, at effort high"),
-        "agy: {agy}"
-    );
-    let planner = refusal(
-        "agy",
-        "agy_tool.jsonl",
-        &run_args("ask-agy", "gemini-pro-orchestrator-neon", "medium"),
-    );
-    assert!(planner.contains("adjustable effort"), "agy: {planner}");
-    for (model, effort, available) in [
-        ("gemini-4-hydrogen", "max", "low, medium, high, xhigh"),
-        ("gemini-4-neon-max", "max", "low, medium, high, xhigh"),
+#[test]
+fn missing_copilot_leaves_no_run() {
+    let none = Fake::without_vendor();
+    let reason = "`copilot` is not on PATH, so GitHub Copilot CLI cannot run";
+    none.rejects(&["run", "--purpose", "ask-copilot", "x"], reason);
+    assert!(listed_runs(&none).is_empty());
+}
+
+#[test]
+fn vendor_effort_must_match_model_or_catalog_before_start() {
+    let reject = |vendor, model, effort| {
+        let fake = tools(vendor);
+        let result = fake.model_run(vendor, model, effort).assert().code(1);
+        assert_eq!(fake.args(), None, "{model}");
+        assert!(listed_runs(&fake).is_empty(), "{model}");
+        stderr_of(result.get_output())
+    };
+    let levels = "low, medium, high, xhigh";
+    let mismatch = "which states effort low, at effort high";
+    let planner = "gemini-pro-orchestrator-neon";
+    for (model, effort, reason) in [
+        ("gemini-4-hydrogen-low", "high", mismatch),
+        (planner, "medium", "adjustable effort"),
+        ("gemini-4-hydrogen", "max", levels),
+        ("gemini-4-neon-max", "max", levels),
         ("gemini-4-carbon", "xhigh", "low, medium, high"),
     ] {
-        let problem = refusal("agy", "agy_tool.jsonl", &run_args("ask-agy", model, effort));
-        assert!(problem.contains(available), "{model}: {problem}");
+        assert_has(&reject("agy", model, effort), &[reason]);
     }
+    let unknown = reject("claude", "claude-3-haiku", "low");
+    let aliases = "it accepts the aliases fable, opus, sonnet and haiku";
+    assert_has(&unknown, &["does not know that model's levels", aliases]);
+    let none = reject("cursor", "composer-2.5", "high");
+    let named = reject("cursor", "gpt-5.5-extra-high", "high");
+    let missing = "which names no effort, at effort high";
+    assert_has(&none, &[missing, "such as gpt-5.4-high"]);
+    assert_has(&named, &["which names effort xhigh, at effort high"]);
+    let fake = tools("codex");
+    let catalog = r#"{"models":[{"slug":"gpt-small","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]}]}"#;
+    std::fs::write(fake.path("codex-home/models_cache.json"), catalog).unwrap();
+    let codex = |model, effort| fake.model_run("codex", model, effort).assert();
+    let failed = codex("gpt-small", "high").code(1);
+    let reason = "codex cannot run model gpt-small at effort high; it accepts low, medium";
+    assert_has(&stderr_of(failed.get_output()), &[reason]);
+    assert_eq!(fake.calls(), 0);
+    codex("gpt-small", "medium").success();
+    codex("gpt-other", "high").success();
+}
 
-    let cursor = |model| {
-        refusal(
-            "cursor-agent",
-            "cursor_tool.jsonl",
-            &run_args("ask-cursor", model, "high"),
-        )
+#[test]
+fn aliases_and_embedded_efforts_are_accepted() {
+    let accept = |vendor, model, effort| {
+        let fake = tools(vendor);
+        fake.model_run(vendor, model, effort).assert().success();
     };
-    let none = cursor("composer-2.5");
-    assert!(
-        none.contains("which names no effort, at effort high")
-            && none.contains("such as gpt-5.4-high"),
-        "cursor: a model that names no effort: {none}"
-    );
-    let other = cursor("gpt-5.5-extra-high");
-    assert!(
-        other.contains("which names effort xhigh, at effort high"),
-        "cursor: {other}"
-    );
+    for model in ["opus", "sonnet[1m]", "claude-haiku-5-5", "claude-fable-5-2"] {
+        accept("claude", model, "max");
+    }
+    let bracket = "claude-sonnet-5[thinking=true,context=1m,effort=high]";
     for (model, effort) in [
         ("gpt-5.5-extra-high", "xhigh"),
         ("gpt-5.4-xhigh", "xhigh"),
         ("claude-opus-4-8-thinking-max", "max"),
         ("claude-4.6-sonnet-medium-thinking", "medium"),
-        (
-            "claude-sonnet-5[thinking=true,context=1m,effort=high]",
-            "high",
-        ),
+        (bracket, "high"),
     ] {
-        let fake = Fake::replaying("cursor-agent", "cursor_tool.jsonl");
-        fake.stdout_of(&run_args("ask-cursor", model, effort));
+        accept("cursor", model, effort);
     }
+}
 
-    // --allow-inexact runs it and records why.
-    let fake = Fake::replaying("claude", "claude_tool.jsonl");
-    let mut args = run_args("ask-claude", "claude-sonnet-4-6", "xhigh").to_vec();
-    args.insert(7, "--allow-inexact");
-    let output = fake.super_code(&args).output().expect("super-code runs");
+#[test]
+fn inexact_run_records_the_exact_refusal_as_a_warning() {
+    let fake = tools("claude");
+    let run = |effort| fake.model_run("claude", "claude-sonnet-4-6", effort);
+    let invalid = run("ultra").assert().code(2);
+    let values = "[possible values: low, medium, high, xhigh, max]";
+    assert_has(&stderr_of(invalid.get_output()), &[values]);
     let reason = "claude cannot run model claude-sonnet-4-6 at effort xhigh; it accepts low, \
-                  medium, high, max for that model";
-    assert_eq!(
-        stderr_of(&output),
-        format!("warning: {reason}; running anyway\n"),
-        "the warning of an inexact run"
-    );
-    let stream = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(
-        only(&events(&stream), "started")["inexact"],
-        reason,
-        "the started event says why"
-    );
-    assert_eq!(fake.record("1")["inexact"], reason, "the record says why");
-
-    // An effort outside the five words is refused by the command line.
-    let words = Fake::replaying("claude", "claude_tool.jsonl")
-        .refused(&run_args("ask-claude", "haiku", "ultra"), 2);
-    assert!(
-        words.contains("[possible values: low, medium, high, xhigh, max]"),
-        "an effort outside the five words: {words}"
-    );
+                medium, high, max for that model";
+    let error = format!("error: {reason}; pass --allow-inexact to run anyway\n");
+    run("xhigh").assert().code(1).stderr(error);
+    assert_eq!(fake.calls(), 0);
+    assert!(listed_runs(&fake).is_empty());
+    let allowed = run("xhigh")
+        .arg("--allow-inexact")
+        .assert()
+        .success()
+        .stderr(format!("warning: {reason}; running anyway\n"));
+    let stream = events(&String::from_utf8_lossy(&allowed.get_output().stdout));
+    assert_eq!(only(&stream, "started")["inexact"], reason);
+    assert_eq!(fake.record("1")["inexact"], reason);
 }

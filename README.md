@@ -25,31 +25,39 @@ To adopt the new delivery question, set `apply: ask` in `.super-code/config-orch
 
 ## Watch a job
 
-Try `super-code watch --demo` from any folder. It opens an offline example at Build. Press `p` to step back to the brief or `n` to walk through delivery. Explore the agent tree with the normal controls. The example uses in-memory data and makes no vendor calls or project changes.
+Run `super-code watch --demo` from any folder to try the controls offline. The example starts at Build. Press `n` to advance or `p` to go back. It uses no store or vendor.
 
-Select a job with ↑ or ↓. The summary shows its goal, status and current stage. Green dots mean finished, yellow marks the current stage and gray marks pending work. A paused job says where it stopped. Numbering and the progress line work without color. At 80 columns the steps fit in two columns. Narrower terminals use one.
+To find a running worker, open a job with **Enter**, press **a** to show live work, then press **Space**. Move with ↑ and ↓ to compare agents without leaving the list. Press **Tab** to read the full summary. At 160 columns or wider the list and summary sit side by side.
+
+| Key | Action |
+| --- | --- |
+| ↑ ↓ or `k` `j` | Select a row. Scroll when the summary fills the screen. |
+| `^` / `G` or End | Jump to the first / last row or the top / bottom of a full summary. |
+| Enter or → | Open a job or agent. |
+| `/` | Filter this list by text, model, status, assigned skill or exact run number such as `#6`. Enter keeps matches. Esc clears the search. |
+| `a` | Toggle live work only. Parents of running agents stay visible. |
+| Space | Switch between the current summary and a preview of the selected agent. |
+| Tab | Expand or restore the summary. An agent without children already has the full screen. |
+| `[` `]` or Page Up / Page Down | Scroll the summary by line or page without changing the selection. |
+| Esc or ← | Close the current view or clear filters, then return to the previous list with its selection. |
+| `g` or Home | Return to all jobs and runs. |
+| `?` / `q` | Show the scrollable key guide / quit the monitor. The job keeps running. |
+
+The job preview shows which stages are complete (✓), current (▶), pending (○) or paused (■). A **●** in the list marks work in progress in that row or below it.
 
 ```text
  job 3 · Count words from standard input
  status         ▶ running
  Workflow  3/8 done  Build · 1/2 complete
- ● 1 Brief   Define the goal.          ● 5 Merge   Combine the branches.
- ● 2 Plan    Split work by feature.    ● 6 Verify  Retest and commit.
- ● 3 Prepare Set tasks and checks.     ● 7 Review  Refine and recheck.
- ● 4 Build   Implement and test.       ● 8 Deliver Keep, open PR or merge.
+ ✓ 1 Brief   Define the goal.          ○ 5 Merge   Combine the branches.
+ ✓ 2 Plan    Split work by feature.    ○ 6 Verify  Retest and commit.
+ ✓ 3 Prepare Set tasks and checks.     ○ 7 Review  Refine and recheck.
+ ▶ 4 Build   Implement and test.       ○ 8 Deliver Keep, open PR or merge.
 ```
 
-| Key | Action |
-| --- | --- |
-| ↑ ↓ or `k` `j` | Select a job or agent. |
-| Enter | Open the selection. A job shows the agent tree. An agent shows its own summary. |
-| `[` `]` or Page Up / Page Down | Scroll the summary by line or page. On a leaf agent the arrow keys also scroll. |
-| Esc / `g` | Go back one level / return home. |
-| `?` / `q` | Show help / quit the monitor. The job keeps running. |
+The **skills** column counts assignments. A job shows the lead's assignments. Preview or open an agent for the names. A ✓ beside a skill means a tool call referenced a file in it. Skills supplied directly in a prompt may need no file read.
 
-The **skills** column counts assignments to that agent. A job shows the lead's recorded assignments. Open an agent, including the interactive lead, to see its status, model and assigned skills in the first three rows. A ✓ beside a skill means a tool call referenced a file in it. Skills supplied directly in a structured prompt need no file read. Scroll for the task, usage, decisions and session ID.
-
-The table refreshes every two seconds. A ● in a row marks live work anywhere below it. `≈` marks an estimate. A vendor may omit costs or report tokens only at the end. `watch --once` keeps the plain-text format for scripts, including skill names on each active run.
+The store refreshes every two seconds. `≈` marks a token estimate, `≥` a lower bound on spending and **hit** the share of prompt tokens read from cache. A vendor may omit costs or report tokens only at the end. `watch --once` keeps the plain-text format for scripts.
 
 ## The process, end to end
 

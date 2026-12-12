@@ -1,196 +1,236 @@
-//! Provides the drawing of the `super-code watch` screen from its plain values, to
-//! support the terminal view so that the layout lives in one place and reads nothing.
+//! Provides the watch layout and help, to support keyboard navigation so that
+//! the visible actions and the current location follow the reader.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
 
 use super::data::WatchData;
-use super::nav::{Nav, Scroll};
+use super::nav::{Nav, Node, Scroll};
 use super::rows::draw_rows;
-use super::view::{breadcrumb, counted, fit_crumbs, rail_text, text_width};
+use super::view::{breadcrumb, counted, ellipsis, fit_crumbs, text_width};
 use super::{summary, theme};
 
-/// The keys and what they do, for the `?` screen.
-const KEYS: [(&str, &str); 14] = [
-    (
-        "↑ ↓  k j",
-        "Select a row, or scroll if there are no child agents.",
-    ),
-    ("enter → l", "Open a job or agent."),
-    ("esc ← h ⌫", "Back one level."),
-    ("[ ]", "Scroll the summary up or down one line."),
-    ("PgUp PgDn", "Scroll the summary one page."),
-    ("home g", "Return to the job list."),
-    ("?", "Show or hide this guide."),
-    ("q  ctrl-c", "Quit."),
-    (
-        "Workflow",
-        "Green = done, yellow = current, gray = pending.",
-    ),
-    ("●", "This row or an agent beneath it is working."),
-    ("skills", "Assigned count. Open a run to see the names."),
-    (
-        "✓ on skill",
-        "A tool call named a skill file. Some reads can go unseen.",
-    ),
-    (
-        "≈",
-        "Live token estimate, replaced by the final vendor total.",
-    ),
-    (
-        "↻ ⇧ [role]",
-        "Resumed run, effort increase, role given by the caller.",
-    ),
-];
-
-/// `age_seconds` is the time since the data was last read.
-pub fn draw(frame: &mut Frame, data: &WatchData, nav: &Nav, age_seconds: u64) -> Scroll {
+pub fn draw(frame: &mut Frame, data: &WatchData, nav: &mut Nav, age: u64) {
+    let area = frame.area();
+    if let Some(scroll) = &mut nav.help {
+        draw_help(frame, area, scroll, data);
+        return;
+    }
     let [top, rail, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(1),
     ])
-    .areas(frame.area());
-    frame.render_widget(top_bar(data, nav, top.width), top);
-    frame.render_widget(rail_bar(data, nav, rail.width), rail);
-    let (rows_area, scroll) = summary::draw(frame, body, data, nav);
-    draw_rows(frame, rows_area, data, nav);
-    frame.render_widget(footer_bar(data, nav, age_seconds, footer.width), footer);
-    if nav.is_help_shown {
-        draw_help(frame, frame.area());
+    .areas(area);
+    let width = usize::from(area.width);
+    frame.render_widget(top_bar(data, nav, width, age), top);
+    frame.render_widget(rail_bar(data, nav, width), rail);
+    let (list, scroll) = summary::draw(frame, body, data, nav);
+    nav.scroll = scroll;
+    if let Some(list) = list {
+        draw_rows(frame, list, data, nav);
     }
-    scroll
+    frame.render_widget(footer_bar(nav, width), footer);
 }
 
-/// The badge, then the path from home to the node in view, the last part bright.
-fn top_bar(data: &WatchData, nav: &Nav, width: u16) -> Line<'static> {
-    let badge = if data.demo.is_some() {
-        " ◆ DEMO  super-code watch "
+/// Right align a secondary label only when it fits alongside the first.
+fn with_end(mut start: Line<'static>, end: Span<'static>, width: usize) -> Line<'static> {
+    if let Some(gap) = width.checked_sub(start.width() + end.width() + 1)
+        && gap > 0
+    {
+        start.push_span(" ".repeat(gap));
+        start.push_span(end);
+    }
+    start
+}
+
+fn top_bar(data: &WatchData, nav: &Nav, width: usize, age: u64) -> Line<'static> {
+    let badge = if width < 52 {
+        " watch "
     } else {
         " ◆ super-code watch "
     };
-    let mut spans = vec![Span::styled(badge, theme::badge()), Span::raw("  ")];
-    let room = usize::from(width).saturating_sub(text_width(badge) + 2);
+    let source = match (data.demo, &data.unreadable) {
+        (Some(_), _) if width < 36 => Span::styled("DEMO", theme::header()),
+        (Some(_), _) => Span::styled("DEMO   p/n stage", theme::header()),
+        (_, Some(_)) => Span::styled("retrying", theme::halt()),
+        _ => Span::styled(format!("read {age}s ago"), theme::dim()),
+    };
+    let mut line = Line::from(vec![Span::styled(badge, theme::badge()), Span::raw("  ")]);
+    let room = width.saturating_sub(line.width() + source.width() + 2);
     let crumbs = fit_crumbs(&breadcrumb(data, nav), room);
-    let last = crumbs.len().saturating_sub(1);
-    for (index, crumb) in crumbs.into_iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::styled(" › ", theme::faint()));
+    for (i, crumb) in crumbs.iter().enumerate() {
+        if i != 0 {
+            line.push_span(Span::styled(" › ", theme::dim()));
         }
-        let style = if index == last {
+        let style = if i + 1 == crumbs.len() {
             theme::accent()
         } else {
             theme::dim()
         };
-        spans.push(Span::styled(crumb, style));
+        line.push_span(Span::styled(crumb.clone(), style));
     }
-    Line::from(spans)
+    with_end(line, source, width)
 }
 
-/// A store that cannot be read above all, since what shows may be old; then
-/// an open halt, since no work goes on; else on the home screen the
-/// counts of jobs and runs, and below it how deep the node in view is, then
-/// the kinds from the top of its tree with the current one marked.
-fn rail_bar(data: &WatchData, nav: &Nav, width: u16) -> Line<'static> {
+fn rail_bar(data: &WatchData, nav: &Nav, width: usize) -> Line<'static> {
     if let Some(problem) = &data.unreadable {
-        return Line::styled(format!(" ■ STORE {problem}"), theme::halt());
+        return Line::styled(
+            ellipsis(&format!(" ■ STORE {problem}"), width),
+            theme::halt(),
+        );
     }
     if let Some(halt) = data.halts.first() {
         let more = match data.halts.len() {
             1 => String::new(),
-            count => format!("  (+{} more)", count - 1),
+            count => format!(" (+{} more)", count - 1),
         };
-        return Line::styled(format!(" ■ HALT {halt}{more}"), theme::halt());
+        return Line::styled(
+            ellipsis(&format!(" ■ HALT {halt}{more}"), width),
+            theme::halt(),
+        );
     }
-    let Some(at) = nav.current() else {
-        let running = data.running_count();
-        let mut spans = vec![Span::styled(
+    let mut line = if let Some(at) = nav.current() {
+        Line::styled(
+            format!(" Level {} of {}", nav.at.len(), data.tree_depth(at)),
+            theme::dim(),
+        )
+    } else {
+        Line::styled(
             format!(
                 " {}  ·  {}",
                 counted(data.jobs.len(), "job", "jobs"),
                 counted(data.runs.len(), "run", "runs"),
             ),
             theme::dim(),
-        )];
-        if running > 0 {
-            spans.push(Span::styled(
-                format!("  ·  ● {running} at work"),
-                theme::live(true).1,
-            ));
-        }
-        return Line::from(spans);
+        )
     };
-    let rail = rail_text(data, nav);
-    let pieces: Vec<String> = rail.split(" › ").map(str::to_owned).collect();
-    let level = format!(" level {} of {}   ", pieces.len(), data.tree_depth(at));
-    let pieces = fit_crumbs(&pieces, usize::from(width).saturating_sub(level.len()));
-    let mut spans = vec![Span::styled(level, theme::dim())];
-    for (index, piece) in pieces.iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::styled(" › ", theme::faint()));
-        }
-        let style = if piece.starts_with('[') {
-            theme::kind(data.kind(at)).add_modifier(Modifier::REVERSED)
-        } else {
-            theme::faint()
-        };
-        spans.push(Span::styled(piece.clone(), style));
+    let runs = data.runs.iter().filter(|run| match nav.at.first() {
+        Some(Node::Job(id)) => run.job.as_ref() == Some(id),
+        _ => true,
+    });
+    let running = runs.clone().filter(|run| run.status == "running").count();
+    if running > 0 {
+        line.push_span(Span::styled(
+            format!("  ·  ● {running} live"),
+            theme::live(true).1,
+        ));
     }
-    Line::from(spans)
+    let failed = runs.filter(|run| run.status == "failed").count();
+    if failed > 0 {
+        line.push_span(Span::styled(
+            format!("  ·  ✗ {failed} failed"),
+            theme::halt(),
+        ));
+    }
+    if let Some(Node::Job(id)) = nav.at.first()
+        && nav.at.len() > 1
+    {
+        return with_end(line, Span::styled(format!("Job {id}"), theme::id()), width);
+    }
+    if data.demo.is_some() {
+        return with_end(line, Span::styled("Offline example", theme::dim()), width);
+    }
+    with_end(
+        line,
+        Span::styled(format!("store {}", data.store), theme::dim()),
+        width,
+    )
 }
 
-/// Keep the key labels on a typical terminal, adding the full path and
-/// refresh age when they fit. A tiny terminal keeps the keys alone.
-fn footer_bar(data: &WatchData, nav: &Nav, age_seconds: u64, width: u16) -> Line<'static> {
+/// Prefer a few labelled shortcuts to a long string of anonymous keys.
+fn footer_bar(nav: &Nav, width: usize) -> Line<'static> {
+    if nav.editing() {
+        let hint = if width >= 55 {
+            "↑↓ move   Enter apply   Esc clear"
+        } else if width >= 37 {
+            "Enter apply   Esc clear"
+        } else {
+            "Esc clear"
+        };
+        let room = width.saturating_sub(text_width(hint) + 6);
+        let value = &nav.filter.query;
+        let mut overflow = text_width(value).saturating_sub(room);
+        let mut start = 0;
+        for cluster in Span::raw(value).styled_graphemes(theme::key()) {
+            if overflow == 0 {
+                break;
+            }
+            overflow = overflow.saturating_sub(text_width(cluster.symbol));
+            start += cluster.symbol.len();
+        }
+        return with_end(
+            Line::from(vec![
+                Span::styled(" / ", theme::key()),
+                Span::raw(value[start..].to_owned()),
+                Span::styled("▏", theme::accent()),
+            ]),
+            Span::styled(hint, theme::dim()),
+            width,
+        );
+    }
     let mut keys = Vec::new();
-    if data.demo.is_some() {
-        keys.push(("p/n", "stage"));
+    let summary = nav.expanded || !nav.has_list();
+    let selected = nav.selected_node().is_some();
+    let compact = width < 53;
+    if !compact && (summary || selected) {
+        keys.push(("↑↓", if summary { "scroll" } else { "move" }));
     }
-    if nav.selected_node().is_some() {
-        keys.extend([("↑↓", "move"), ("enter", "open")]);
-    } else if nav.current().is_some() {
-        keys.push(("↑↓", "scroll"));
+    if !summary && selected {
+        keys.push(("Enter", "open"));
     }
-    if nav.current().is_some() {
-        keys.extend([("esc", "back"), ("g", "home")]);
-    }
-    keys.extend([("?", "keys"), ("q", "quit")]);
-    let age = format!("read {age_seconds}s ago");
-    let full = format!("store {}  ·  {age}", data.store);
-    let keys_line = |labels: bool| {
-        let mut line = Line::from(" ");
-        for (key, label) in &keys {
-            line.push_span(Span::styled(*key, theme::key()));
-            if labels {
-                line.push_span(Span::styled(format!(" {label}   "), theme::dim()));
-            } else {
-                line.push_span(" ");
+    if nav.expanded {
+        keys.push(("Tab", "restore"));
+    } else {
+        if nav.filter.active() {
+            keys.push(("Esc", "clear"));
+        } else if nav.preview {
+            keys.push(("Esc", "summary"));
+        } else if nav.current().is_some() {
+            keys.push(("Esc", "back"));
+        }
+        if nav.has_list() {
+            keys.extend([
+                ("/", "find"),
+                (
+                    "a",
+                    if nav.filter.live {
+                        "show all"
+                    } else {
+                        "live only"
+                    },
+                ),
+            ]);
+            if nav.summary_node().is_some() {
+                keys.push(("Tab", "expand"));
             }
         }
-        line
-    };
-    let width = usize::from(width);
-    let mut line = keys_line(true);
-    if line.width() > width {
-        return keys_line(false);
-    }
-    if data.demo.is_some() {
-        return line;
-    }
-    for source in [full, age] {
-        if line.width() + text_width(&source) <= width {
-            line.push_span(Span::styled(source, theme::dim()));
-            break;
+        if nav.current().is_some() {
+            keys.push(("g", "home"));
         }
     }
-    line
+    let mut line = Line::from(" ");
+    if compact && (summary || selected) {
+        line.push_span(Span::styled("↑↓  ", theme::key()));
+    }
+    let end = if compact {
+        "? help  q"
+    } else {
+        "? help  q quit"
+    };
+    for (key, label) in keys {
+        let hint = format!(" {label}  ");
+        if line.width() + text_width(key) + hint.len() + end.len() + 2 <= width {
+            line.push_span(Span::styled(key, theme::key()));
+            line.push_span(Span::styled(hint, theme::dim()));
+        }
+    }
+    with_end(line, Span::styled(end, theme::key()), width)
 }
 
-/// A rounded panel with `title`, as every panel of the screen has.
 pub fn panel(title: Line<'_>) -> Block<'_> {
     Block::bordered()
         .border_type(BorderType::Rounded)
@@ -199,47 +239,108 @@ pub fn panel(title: Line<'_>) -> Block<'_> {
         .padding(Padding::horizontal(1))
 }
 
-fn draw_help(frame: &mut Frame, area: Rect) {
-    let width = area.width.min(76);
-    let lines: Vec<Line> = KEYS
-        .iter()
-        .map(|(key, what)| {
-            Line::from(vec![
-                Span::styled(format!("{key:<12}"), theme::key()),
-                Span::raw(*what),
-            ])
-        })
-        .collect();
-    // The borders and the padding take four columns and two lines; a line
-    // wider than the rest wraps onto as many lines as it needs.
+const KEYS: &[(&str, &str)] = &[
+    ("Browse", ""),
+    (
+        "↑ ↓   k j",
+        "Select a row. Scroll on a leaf or in expanded view.",
+    ),
+    ("Enter → l", "Open the selected job or agent."),
+    (
+        "Esc ← h ⌫",
+        "Clear filters, close a view or return to the previous list.",
+    ),
+    ("g   Home", "Return to all jobs and runs."),
+    (
+        "^   G",
+        "Jump to the first or last row. End also jumps to the last.",
+    ),
+    (
+        "/",
+        "Find a name, model, state, skill or #run in this list.",
+    ),
+    ("", "↑↓ selects a match. Enter applies. Esc cancels."),
+    ("a", "Toggle live work only, including its parents."),
+    (
+        "Space",
+        "Preview each agent as you move. Press again to stop.",
+    ),
+    ("Tab", "Expand or restore the summary."),
+    (
+        "[ ]",
+        "Scroll the summary one line. PgUp and PgDn turn pages.",
+    ),
+    ("?   Esc", "Close this guide."),
+    ("q   Ctrl-C", "Quit watch. Running agents continue."),
+    ("Reading the screen", ""),
+    (
+        "✓ ▶ ○ ■",
+        "Workflow steps are done, current, pending or paused.",
+    ),
+    ("●", "This row or an agent below it is working."),
+    (
+        "skills",
+        "Assigned count. Open an agent for names. A ✓ marks a",
+    ),
+    (
+        "",
+        "skill file seen in a tool call. Some reads can go unseen.",
+    ),
+    ("≈   ≥", "Estimated tokens or a lower bound on spending."),
+    ("hit", "Share of prompt tokens read from cache."),
+    ("↻ ⇧ [role]", "Resumed run, effort increase, assigned role."),
+];
+
+fn draw_help(frame: &mut Frame, area: Rect, scroll: &mut Scroll, data: &WatchData) {
+    let width = area.width.min(78);
     let inner = usize::from(width.saturating_sub(4)).max(1);
-    let text_height: usize = lines
-        .iter()
-        .map(|line| line.width().div_ceil(inner).max(1))
-        .sum();
-    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
-    let height = area.height.min(
-        u16::try_from(text_height)
-            .unwrap_or(u16::MAX)
-            .saturating_add(2),
+    let indent = if inner >= 32 { 13 } else { 0 };
+    let mut lines = Vec::new();
+    for &(key, text) in KEYS {
+        if text.is_empty() {
+            lines.push(Line::styled(key, theme::header()));
+            continue;
+        }
+        if indent == 0 && !key.is_empty() {
+            lines.push(Line::styled(key, theme::key()));
+        }
+        for (index, part) in summary::wrap(text, inner - indent).into_iter().enumerate() {
+            let key = if index == 0 && indent > 0 { key } else { "" };
+            lines.push(Line::from(vec![
+                Span::styled(format!("{key:<indent$}"), theme::key()),
+                Span::raw(part),
+            ]));
+        }
+    }
+    let source = if data.demo.is_some() {
+        "Demo    p/n changes stage without using a store or vendor."
+    } else {
+        &data.store
+    };
+    lines.extend(
+        summary::wrap(source, inner)
+            .into_iter()
+            .map(|part| Line::styled(part, theme::dim())),
     );
-    let [_, middle, _] = Layout::vertical([
-        Constraint::Fill(1),
-        Constraint::Length(height),
-        Constraint::Fill(1),
-    ])
-    .areas(area);
-    let [_, popup, _] = Layout::horizontal([
-        Constraint::Fill(1),
-        Constraint::Length(width),
-        Constraint::Fill(1),
-    ])
-    .areas(middle);
-    let title = Line::from(vec![
-        Span::raw(" "),
-        Span::styled("keys", theme::accent()),
-        Span::raw(" "),
-    ]);
-    frame.render_widget(Clear, popup);
-    frame.render_widget(paragraph.block(panel(title)), popup);
+    let height = area
+        .height
+        .min(u16::try_from(lines.len() + 2).unwrap_or(u16::MAX));
+    let popup = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    *scroll = scroll.resized(lines.len(), usize::from(height.saturating_sub(2)));
+    let mut block = panel(Line::styled(" Watch help ", theme::accent()));
+    if scroll.total > scroll.room {
+        block = block.title_bottom(Line::styled(" ↑↓ scroll · Esc close ", theme::key()));
+    }
+
+    let visible = lines
+        .into_iter()
+        .skip(scroll.offset)
+        .take(scroll.room)
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(visible).block(block), popup);
 }

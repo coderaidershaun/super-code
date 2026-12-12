@@ -7,6 +7,7 @@ pub mod place;
 mod postgres;
 mod records;
 mod repo;
+mod rows;
 mod sqlite;
 
 use std::path::Path;

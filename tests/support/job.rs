@@ -1,14 +1,13 @@
-//! Provides a job at each of its stages — a brief, written packets, made ready,
-//! started in git, finished and merged — to support the tests of the job's path
-//! so that each test starts where its story starts and walks on from there.
+//! Provides test jobs from the initial brief to delivery, to support real Git
+//! scenarios so that tests can start at the step they exercise.
 
 use std::fs;
 use std::path::PathBuf;
 
 use super::Fake;
 use super::streams::claude_stream;
+use super_code::config::orchestration;
 
-/// Every purpose a job uses, on the fake Claude.
 pub const CONFIG: &str = "\
 code-orchestration: { vendor: claude, model: sonnet, effort: high }
 system-1: { vendor: claude, model: haiku, effort: low }
@@ -34,72 +33,46 @@ negotiable:
     observe: \"`notes.md` has a line naming `out.txt`.\"
 ";
 
-/// A project with a fake Claude, a brief and two orchestrators, "Hello file"
-/// and "Notes".
 pub fn project() -> Fake {
     let fake = Fake::without_vendor();
     fake.install("claude");
     fake.write_config("default", CONFIG);
     // system-1 finds each job fit for its model as written.
-    fake.set(
-        "stdout",
-        &claude_stream(r#"{"improve":false,"reasons":[]}"#),
-    );
-    let job = fake.project_file(".super-code/jobs/1");
-    fs::create_dir_all(&job).expect("job folder");
-    fs::write(
-        job.join("brief.md"),
-        "# Brief: the greeting\n\n## Goal\nWrite out.txt. It holds the word hello, and nothing else of the project changes.\n",
-    )
-    .expect("brief");
-    fs::write(
-        job.join("orchestrators.txt"),
-        "label=\"Hello file\"\nlabel=Notes\n",
-    )
-    .expect("list");
+    let fit = r#"{"improve":false,"reasons":[]}"#;
+    fake.set("stdout", &claude_stream(fit));
+    fs::create_dir_all(fake.job_file("")).expect("job folder");
+    fake.write_job("brief.md", "# Brief: the greeting\n\n## Goal\nWrite out.txt. It holds the word hello, and nothing else of the project changes.\n");
+    fake.write_job("orchestrators.txt", "label=\"Hello file\"\nlabel=Notes\n");
     fake
 }
 
-/// The project with both packets written as `validation` says.
 pub fn written(validation: &str) -> Fake {
     let fake = project();
-    fake.stdout_of(&["packets", "new", "1"]);
+    fake.packets("new");
     for packet in ["o1", "o2"] {
-        let dir = fake.project_file(&format!(".super-code/jobs/1/{packet}"));
-        fs::write(dir.join("job.md"), "Write out.txt with the word hello.\n").expect("job");
-        fs::write(dir.join("validation.yaml"), validation).expect("validation");
+        fake.write_packet(packet, validation);
     }
     fake
 }
 
-/// The project with both packets made ready: with no approval asked, what
-/// `ready` showed is what `start` starts.
 pub fn ready(validation: &str) -> Fake {
     let fake = written(validation);
-    fake.stdout_of(&["packets", "ready", "1"]);
+    fake.packets("ready");
     fake
 }
 
-/// The hash on the screen of `packets ready`: on its start line, or on its
-/// confirm line when the table asks the person.
 pub fn hash_of(screen: &str) -> String {
-    let line = screen
+    screen
         .lines()
         .find(|line| line.starts_with("To start:") || line.starts_with("To confirm:"))
-        .expect("a start or confirm line");
-    line.rsplit(' ').next().expect("a hash").to_owned()
+        .and_then(|line| line.split_whitespace().next_back())
+        .expect("start or confirmation hash")
+        .to_owned()
 }
 
-/// Replaces each `from` of the project's orchestration table with its `to`,
-/// writing the table first if no command has.
 pub fn edit_table(fake: &Fake, edits: &[(&str, &str)]) {
-    let path = fake.config_path("orchestration");
-    if !path.is_file() {
-        // Any command that reads the table writes it when it is missing.
-        fake.super_code(&["config", "check"])
-            .output()
-            .expect("config check");
-    }
+    orchestration::write_default(&fake.work()).unwrap();
+    let path = orchestration::path(&fake.work());
     let mut text = fs::read_to_string(&path).expect("table");
     for (from, to) in edits {
         assert!(text.contains(from), "the table has no `{from}`");
@@ -109,158 +82,187 @@ pub fn edit_table(fake: &Fake, edits: &[(&str, &str)]) {
 }
 
 /// `git` in the project, as a person with no e-mail.
+#[track_caller]
 pub fn git(fake: &Fake, args: &[&str]) -> String {
-    let output = super::test_git()
-        .args(args)
+    let mut git = super::test_git();
+    git.args(args)
         .current_dir(fake.project_file(""))
         .env("GIT_AUTHOR_NAME", "test")
         .env("GIT_AUTHOR_EMAIL", "")
         .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "")
-        .output()
-        .expect("git runs");
-    assert!(output.status.success(), "git {args:?}: {output:?}");
-    String::from_utf8_lossy(&output.stdout).into_owned()
+        .env("GIT_COMMITTER_EMAIL", "");
+    super::stdout(git.into())
 }
 
-/// Makes the project a repository whose one commit holds `kept.txt`.
 pub fn commit_base(fake: &Fake) {
     commit_files(fake, &[]);
 }
 
 fn commit_files(fake: &Fake, files: &[(&str, &str)]) {
-    git(fake, &["init", "-q", "--initial-branch=main"]);
+    fake.git("init -q --initial-branch=main");
     for (name, text) in files {
-        fs::write(fake.project_file(name), text).expect("a file of the base");
+        fake.write(name, text);
         git(fake, &["add", "--", name]);
     }
-    fs::write(fake.project_file("kept.txt"), "kept\n").expect("kept");
-    git(fake, &["add", "kept.txt"]);
-    git(fake, &["commit", "-q", "-m", "base"]);
+    fake.commit("kept.txt", "kept\n", "base");
 }
 
-/// Each packet's orchestrator run and worktree, from what `packets start` printed.
-pub fn packets_of(printed: &str) -> Vec<(i64, PathBuf)> {
-    printed
-        .lines()
-        .map(|line| {
-            let line: serde_json::Value = serde_json::from_str(line).expect("json");
-            let run = line["run"].as_i64().expect("run");
-            (run, PathBuf::from(line["tree"].as_str().expect("tree")))
+/// Run number and private worktree returned by `packets start`.
+type Packet = (i64, PathBuf);
+
+pub fn packets_of(printed: &str) -> Vec<Packet> {
+    super::events(printed)
+        .iter()
+        .map(|packet| {
+            let run = packet["run"].as_i64().expect("run");
+            let tree = packet["tree"].as_str().expect("tree");
+            (run, PathBuf::from(tree))
         })
         .collect()
 }
 
-/// A started job, `validation` the checks of both packets, in a repository
-/// whose one commit holds `kept.txt` and the `files` given, with `draft.txt`
-/// not yet committed; returns each packet's orchestrator run and worktree once
-/// the fake orchestrators have ended.
-pub fn started(validation: &str, files: &[(&str, &str)]) -> (Fake, Vec<(i64, PathBuf)>) {
+/// Commit the base files and leave draft.txt untracked before launching both packets.
+pub fn started(validation: &str, files: &[(&str, &str)]) -> (Fake, Vec<Packet>) {
     started_with_mode(validation, files, "ask")
 }
 
-/// Choose the delivery mode before review, just as a project does.
 pub fn started_with_mode(
     validation: &str,
     files: &[(&str, &str)],
     apply: &str,
-) -> (Fake, Vec<(i64, PathBuf)>) {
+) -> (Fake, Vec<Packet>) {
     let fake = written(validation);
     if apply != "ask" {
         edit_table(&fake, &[("apply: ask", &format!("apply: {apply}"))]);
     }
-    fake.stdout_of(&["packets", "ready", "1"]);
+    fake.packets("ready");
     commit_files(&fake, files);
-    fs::write(fake.project_file("draft.txt"), "draft\n").expect("draft");
-    let printed = fake.stdout_of(&["packets", "start", "1"]);
-    // What a test does next must not depend on how soon the orchestrators end.
-    fake.wait_for_runs_to_end();
-    (fake, packets_of(&printed))
+    fake.write("draft.txt", "draft\n");
+    let packets = fake.start_job();
+    (fake, packets)
 }
 
-/// `super-code` as the orchestrator of packet `packet`, run `run`.
 pub fn as_orchestrator(fake: &Fake, packet: &str, run: i64, args: &[&str]) -> assert_cmd::Command {
-    let mut command = fake.super_code(args);
-    command
-        .env(
-            "SUPER_CODE_PACKET",
-            fake.project_file(&format!(".super-code/jobs/1/{packet}")),
-        )
-        .env("SUPER_CODE_RUN", run.to_string());
+    let mut command = fake.in_packet(packet, args);
+    command.env("SUPER_CODE_RUN", run.to_string());
     command
 }
 
 /// Writes `text` into out.txt of a packet's worktree and has its orchestrator
 /// end the job, N1 not met.
-pub fn finish(fake: &Fake, packet: &str, work: &(i64, PathBuf), text: &str) {
+pub fn finish(fake: &Fake, packet: &str, work: &Packet, text: &str) {
     finish_in(fake, packet, work, "out.txt", text);
 }
 
-/// As [`finish`], with the work written into `file`, whose folder is made.
-pub fn finish_in(fake: &Fake, packet: &str, (run, tree): &(i64, PathBuf), file: &str, text: &str) {
+fn finish_in(fake: &Fake, packet: &str, (run, tree): &Packet, file: &str, text: &str) {
     let path = tree.join(file);
     fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
     fs::write(path, text).expect("work");
-    as_orchestrator(
-        fake,
-        packet,
-        *run,
-        &["check", "fail", "N1", "--reason", "no notes file"],
-    )
-    .assert()
-    .success();
-    as_orchestrator(fake, packet, *run, &["check", "done"])
-        .assert()
-        .success();
+    let check = |args: &[&str]| as_orchestrator(fake, packet, *run, args).assert().success();
+    check(&["check", "fail", "N1", "--reason", "no notes file"]);
+    check(&["check", "done"]);
 }
 
 /// The fake vendor's script: `orchestrator` for the clean-up orchestrator,
 /// and `agent` for every other run, each with `$prompt` its prompt.
 pub fn act(fake: &Fake, orchestrator: &str, agent: &str) {
-    fake.set(
-        "act",
-        &format!(
-            "prompt=$(cat)\ncase \"$prompt\" in\n  *\"You are the clean-up orchestrator of job\"*)\n{orchestrator}\n    ;;\n  *)\n{agent}\n    ;;\nesac\n"
-        ),
+    let script = format!(
+        r#"prompt=$(cat)
+case "$prompt" in
+  *"You are the clean-up orchestrator of job"*) {orchestrator} ;;
+  *) {agent} ;;
+esac"#
     );
+    fake.set("act", &script);
 }
 
-/// A job whose both packets wrote `hello\n` to out.txt and are merged, ready
-/// for `verify`, the files `base` in its first commit.
 pub fn merged(validation: &str, base: &[(&str, &str)]) -> Fake {
     merged_with_mode(validation, base, "ask")
 }
 
 pub fn merged_with_mode(validation: &str, base: &[(&str, &str)], apply: &str) -> Fake {
     let (fake, packets) = started_with_mode(validation, base, apply);
-    finish(&fake, "o1", &packets[0], "hello\n");
-    finish(&fake, "o2", &packets[1], "hello\n");
-    fake.stdout_of(&["packets", "merge", "1"]);
+    fake.merge_work(&packets, "out.txt", "hello\n");
     fake
 }
 
-/// A bare repository beside the project, as its `origin`.
-pub fn with_remote(fake: &Fake) -> PathBuf {
+pub fn with_remote(fake: &Fake) {
+    fake.git("init -q --bare ../remote.git");
     let remote = fake.path("remote.git");
-    let made = super::test_git()
-        .args(["init", "-q", "--bare"])
-        .arg(&remote)
-        .status()
-        .expect("git");
-    assert!(made.success());
-    git(
-        fake,
-        &["remote", "add", "origin", remote.to_str().expect("utf8")],
-    );
-    remote
+    git(fake, &["remote", "add", "origin", remote.to_str().unwrap()]);
 }
 
-/// Makes `path` a pre-commit hook of the project with `script`.
 pub fn hook(fake: &Fake, script: &str) -> PathBuf {
     let hook = fake.project_file(".git/hooks/pre-commit");
-    fs::write(&hook, script).expect("hook");
-    let mut permissions = fs::metadata(&hook).expect("hook").permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-    fs::set_permissions(&hook, permissions).expect("executable");
+    super::executable(&hook, script);
     hook
+}
+
+pub const JOB_TEXT: &str = "Write out.txt with the word hello.\n";
+
+impl Fake {
+    /// Git commands with plain, whitespace-separated arguments. Use `git` for paths with spaces.
+    #[track_caller]
+    pub fn git(&self, args: &str) -> String {
+        git(self, &args.split_ascii_whitespace().collect::<Vec<_>>())
+    }
+
+    pub fn commit(&self, file: &str, text: &str, message: &str) {
+        self.write(file, text);
+        git(self, &["add", "--", file]);
+        git(self, &["commit", "-qm", message]);
+    }
+
+    pub fn job_file(&self, name: &str) -> PathBuf {
+        self.project_file(".super-code/jobs/1").join(name)
+    }
+
+    pub fn write_job(&self, name: &str, text: &str) {
+        fs::write(self.job_file(name), text).expect("job file");
+    }
+
+    pub fn read_job(&self, name: &str) -> String {
+        fs::read_to_string(self.job_file(name)).expect("job file")
+    }
+
+    pub fn write_packet(&self, packet: &str, validation: &str) {
+        self.write_job(&format!("{packet}/job.md"), JOB_TEXT);
+        self.write_job(&format!("{packet}/validation.yaml"), validation);
+    }
+
+    pub fn in_packet(&self, packet: &str, args: &[&str]) -> assert_cmd::Command {
+        let mut command = self.super_code(args);
+        command.env("SUPER_CODE_PACKET", self.job_file(packet));
+        command
+    }
+
+    pub fn start_job(&self) -> Vec<Packet> {
+        let packets = packets_of(&self.packets("start"));
+        self.wait_for_runs_to_end();
+        packets
+    }
+
+    pub fn merge_work(&self, packets: &[Packet], file: &str, text: &str) -> String {
+        assert_eq!(packets.len(), 2, "both orchestrators must start");
+        for (id, work) in ["o1", "o2"].iter().zip(packets) {
+            finish_in(self, id, work, file, text);
+        }
+        self.packets("merge")
+    }
+
+    #[track_caller]
+    pub fn assert_no_trees(&self) {
+        assert_eq!(self.git("worktree list").lines().count(), 1);
+        assert_eq!(self.git("for-each-ref refs/super-code"), "");
+        assert!(!self.path("work-super-code").exists());
+    }
+
+    #[track_caller]
+    pub fn verify_has(&self, expected: &str) {
+        super::assert_has(&self.packets("verify"), &[expected]);
+    }
+
+    pub fn deliver(&self, choice: &str) -> String {
+        self.stdout_of(&["packets", "finish", "1", choice])
+    }
 }

@@ -11,6 +11,7 @@ mod readable;
 mod rows;
 mod summary;
 mod theme;
+mod tree;
 mod view;
 mod workflow;
 
@@ -26,7 +27,7 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event};
 
 use self::data::WatchData;
-use self::nav::{Action, Key, Nav, on_key};
+use self::nav::Nav;
 use super::stdout::print_to_stdout;
 use super::store_options::StoreOptions;
 use crate::error::Error;
@@ -42,9 +43,12 @@ On a terminal, select a job to preview its workflow. Open it to see the agent tr
 Each row shows an assigned skill count. Open an agent to see its skills by name.
 A ✓ beside a skill means a tool call referenced one of its files.
 
-Use ↑ ↓ (or k j) to select a row, Enter to open it, Esc to go back and g to go home.
-Use [ and ] to scroll the summary by line or Page Up and Page Down to move by page.
-With no child agents, ↑ ↓ also scroll the summary. Press ? for all keys or q to quit.
+Move with ↑ ↓ or k j. Enter opens the selection, Esc goes back and g goes home.
+Press / to filter this list by name, model, state, skill or #run. Press Enter
+to keep the matches or Esc to clear. Press a to toggle live work only.
+Space previews agents as you move. Tab expands or restores the summary.
+Scroll with [ ] or Page Up and Page Down. When a summary fills the screen,
+↑ ↓ also scroll. Press ? for help or q to quit.
 
 The screen refreshes every 2 seconds. A ● marks a row with work in progress,
 including child agents. A ≈ marks a live token estimate until the vendor's final
@@ -177,37 +181,31 @@ fn event_loop(
     let terminal_error = |source| Error::Terminal { source };
     let mut data = first;
     let mut refreshed = read;
-    let mut nav = Nav::default().refreshed(&data);
+    let mut nav = Nav::new(&data);
+    let mut last_age = None;
     loop {
-        let age = refreshed.elapsed().as_secs();
-        terminal
-            .draw(|frame| nav.scroll = draw::draw(frame, &data, &nav, age))
-            .map_err(terminal_error)?;
-        if event::poll(Duration::from_millis(250)).map_err(terminal_error)?
-            && let Event::Key(key) = event::read().map_err(terminal_error)?
-        {
-            let key = Key::of(&key);
-            if !nav.is_help_shown
-                && let Some(done) = data.demo.and_then(|done| demo::next(done, key))
+        let age = updates.map_or(0, |_| refreshed.elapsed().as_secs());
+        if last_age != Some(age) {
+            terminal
+                .draw(|frame| draw::draw(frame, &data, &mut nav, age))
+                .map_err(terminal_error)?;
+            last_age = Some(age);
+        }
+        // The offline demo only changes on input or resize and can block on read.
+        if updates.is_none() || event::poll(Duration::from_millis(250)).map_err(terminal_error)? {
+            if let Event::Key(key) = event::read().map_err(terminal_error)?
+                && nav.handle(key, &mut data)
             {
-                data = demo::sample(done);
-                // An agent has no workflow. Show the job again when stepping.
-                nav.at.truncate(1);
-                nav.scroll = Default::default();
-                nav = nav.refreshed(&data);
-                continue;
-            }
-            let (next, action) = on_key(&nav, key, &data);
-            if action == Action::Quit {
                 return Ok(());
             }
-            nav = next;
+            last_age = None;
         }
         let Some(updates) = updates else { continue };
         while let Ok(update) = updates.try_recv() {
+            last_age = None;
             if let Some(at) = apply(&mut data, update) {
                 refreshed = at;
-                nav = nav.refreshed(&data);
+                nav.refresh(&data);
             }
         }
     }

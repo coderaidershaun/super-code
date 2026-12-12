@@ -3,30 +3,16 @@
 
 use super::{Postgres, iso};
 use crate::error::Error;
+use crate::store::rows;
 use crate::store::{Message, Session};
 
 impl Postgres {
     pub fn sessions(&self, job: &str) -> Result<Vec<Session>, Error> {
         let sql = "SELECT id, parent, resumed_from, packet, purpose, label, status, vendor, \
-                   COALESCE(model_reported, model), effort, session_id, \
-                   (SELECT count(*) FROM agent_message WHERE project = $1 AND recipient = run.id AND read_at IS NULL) \
+                   COALESCE(model_reported, model) AS model, effort, session_id, \
+                   (SELECT count(*) FROM agent_message WHERE project = $1 AND recipient = run.id AND read_at IS NULL) AS unread \
                    FROM run WHERE project = $1 AND job = $2 ORDER BY id";
-        self.rows(sql, &[self.project(), &job], |row| {
-            Ok(Session {
-                run: row.try_get(0)?,
-                parent: row.try_get(1)?,
-                resumed_from: row.try_get(2)?,
-                packet: row.try_get(3)?,
-                purpose: row.try_get(4)?,
-                label: row.try_get(5)?,
-                status: row.try_get(6)?,
-                vendor: row.try_get(7)?,
-                model: row.try_get(8)?,
-                effort: row.try_get(9)?,
-                session_id: row.try_get(10)?,
-                unread: row.try_get(11)?,
-            })
-        })
+        self.rows(sql, &[self.project(), &job], rows::session)
     }
 
     pub fn send_message(
@@ -46,19 +32,11 @@ impl Postgres {
         let sql = concat!(
             "SELECT id, sender, body, ",
             iso!("sent_at"),
-            ", ",
+            " AS sent_at, ",
             iso!("read_at"),
-            " FROM agent_message WHERE project = $1 AND recipient = $2 AND ($3 OR read_at IS NULL) ORDER BY id"
+            " AS read_at FROM agent_message WHERE project = $1 AND recipient = $2 AND ($3 OR read_at IS NULL) ORDER BY id"
         );
-        self.rows(sql, &[self.project(), &recipient, &all], |row| {
-            Ok(Message {
-                id: row.try_get(0)?,
-                sender: row.try_get(1)?,
-                body: row.try_get(2)?,
-                sent_at: row.try_get(3)?,
-                read_at: row.try_get(4)?,
-            })
-        })
+        self.rows(sql, &[self.project(), &recipient, &all], rows::message)
     }
 
     pub fn acknowledge(&self, recipient: i64, id: i64) -> Result<(), Error> {

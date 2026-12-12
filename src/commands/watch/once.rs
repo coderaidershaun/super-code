@@ -1,15 +1,13 @@
 //! Provides the plain lines of `super-code watch --once`, one per run in progress, to
 //! support agents and scripts so that they split every line the same way.
 
-use std::path::Path;
-
 use super::super::fields::identity_fields;
 use super::super::fields::{field, list_or_dash, optional_field};
 use super::super::halt::halt_line;
 use super::super::run::CLEAN_ORCHESTRATION;
+use super::data::CheckSummary;
 use super::view::{OPENED, skills_of};
 use crate::error::Error;
-use crate::packets::{VALIDATION_FILE, read_validation};
 use crate::store::{RunRecord, Store};
 
 /// More runs than this are never in progress at once in one project.
@@ -115,29 +113,14 @@ fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
             adds.join(",")
         }
     ));
-    let records = store.checks(&packet.job, &packet.id)?;
-    let validation = read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)).ok();
-    if let Some(validation) = validation {
-        let passed = |checks: &[crate::packets::validation::Check]| {
-            let ids: Vec<&String> = checks.iter().map(|check| &check.id).collect();
-            let latest = ids.iter().filter(|id| {
-                records
-                    .iter()
-                    .rev()
-                    .find(|record| &&record.check_id == *id)
-                    .is_some_and(|record| record.result == "pass")
-            });
-            format!("{}/{}", latest.count(), ids.len())
-        };
-        fields.push(format!("musts={}", passed(&validation.must)));
-        fields.push(format!("negotiables={}", passed(&validation.negotiable)));
+    let checks = CheckSummary::load(store, &packet)?;
+    if let Some((passed, total)) = checks.musts {
+        fields.push(format!("musts={passed}/{total}"));
     }
-    let round = records
-        .iter()
-        .map(|record| record.counted)
-        .max()
-        .unwrap_or(0);
-    fields.push(format!("round={round}"));
+    if let Some((passed, total)) = checks.negotiables {
+        fields.push(format!("negotiables={passed}/{total}"));
+    }
+    fields.push(format!("round={}", checks.round));
     Ok(fields)
 }
 
