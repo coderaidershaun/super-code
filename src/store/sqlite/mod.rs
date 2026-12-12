@@ -282,13 +282,17 @@ impl Sqlite {
     pub fn start_run(&self, run: &NewRun<'_>) -> Result<i64, Error> {
         let command = serde_json::Value::from(run.command).to_string();
         let skills = serde_json::Value::from(run.skills).to_string();
+        // SQLite serializes writers. Checking and claiming the vendor
+        // session in the same statement protects even simultaneous resumes.
         let inserted = self.connection.execute(
             &format!(
                 "INSERT INTO run (purpose, label, config, config_file, overridden, skills, \
                  skills_version, vendor, model, effort, inexact, prompt, cwd, command, \
                  resumed_from, recorder_pid, parent, job, packet, step, skills_from, role, why, \
-                 started_at, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, \
-                 ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, {NOW}, 'running')"
+                 started_at, status, session_id) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, \
+                 ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, {NOW}, 'running', ?24 \
+                 WHERE ?24 IS NULL OR NOT EXISTS (SELECT 1 FROM run WHERE vendor = ?8 \
+                 AND session_id = ?24 AND status = 'running')"
             ),
             params![
                 run.purpose,
@@ -314,11 +318,13 @@ impl Sqlite {
                 run.skills_from,
                 run.role,
                 run.why,
+                run.session,
             ],
         );
-        inserted
-            .map(|_| self.connection.last_insert_rowid())
-            .map_err(|source| self.failure(source))
+        match inserted.map_err(|source| self.failure(source))? {
+            0 => Err(super::records::session_busy()),
+            _ => Ok(self.connection.last_insert_rowid()),
+        }
     }
 
     /// Appends one normalised event, already encoded as a JSON line.
@@ -359,7 +365,7 @@ impl Sqlite {
     /// [`Error::Store`] if SQLite fails.
     pub fn note_session(&self, run: i64, outcome: &Outcome) -> Result<(), Error> {
         let noted = self.connection.execute(
-            "UPDATE run SET session_id = ?2, model_reported = ?3 WHERE id = ?1",
+            "UPDATE run SET session_id = COALESCE(?2, session_id), model_reported = ?3 WHERE id = ?1",
             params![run, outcome.session_id, outcome.model],
         );
         noted.map(|_| ()).map_err(|source| self.failure(source))
@@ -388,7 +394,7 @@ impl Sqlite {
         let finished = self.connection.execute(
             &format!(
                 "UPDATE run SET ended_at = {NOW}, status = ?2, exit_code = ?3, \
-                 duration_ms = ?4, session_id = ?5, model_reported = ?6, final_message = ?7, \
+                 duration_ms = ?4, session_id = COALESCE(?5, session_id), model_reported = ?6, final_message = ?7, \
                  cost_usd = ?8, {}, {}, {}, {}, {}, \
                  tokens_from = CASE WHEN ?14 THEN 'end' ELSE tokens_from END WHERE id = ?1",
                 counted("tokens_input", 9),

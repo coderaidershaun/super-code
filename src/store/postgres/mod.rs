@@ -189,11 +189,11 @@ impl Postgres {
                    INSERT INTO run (project, id, purpose, label, config, config_file, \
                    overridden, skills, skills_version, vendor, model, effort, inexact, prompt, \
                    cwd, command, resumed_from, recorder_pid, parent, job, packet, step, \
-                   skills_from, role, why, status) \
+                   skills_from, role, why, status, session_id) \
                    SELECT $1, last_run, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                   $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'running' FROM next \
+                   $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'running', $25 FROM next \
                    RETURNING id";
-        let values: [Param<'_>; 24] = [
+        let values: [Param<'_>; 25] = [
             self.project(),
             &run.purpose,
             &run.label,
@@ -218,8 +218,32 @@ impl Postgres {
             &run.skills_from,
             &run.role,
             &run.why,
+            &run.session,
         ];
-        self.call(|client| client.query_one(sql, &values)?.try_get(0))
+        let started = self.call(|client| {
+            let Some(session) = run.session else {
+                return client.query_one(sql, &values)?.try_get(0).map(Some);
+            };
+            // The normal insert already takes this lock to allocate its id.
+            // Take it before checking for a competing continuation.
+            let mut tx = client.transaction()?;
+            tx.query_one(
+                "SELECT id FROM project WHERE id = $1 FOR UPDATE",
+                &[self.project()],
+            )?;
+            let busy = tx.query_opt(
+                "SELECT id FROM run WHERE project = $1 AND vendor = $2 \
+                 AND session_id = $3 AND status = 'running' LIMIT 1",
+                &[self.project(), &run.vendor, &session],
+            )?;
+            if busy.is_some() {
+                return Ok(None);
+            }
+            let id = tx.query_one(sql, &values)?.try_get(0)?;
+            tx.commit()?;
+            Ok(Some(id))
+        })?;
+        started.ok_or_else(super::records::session_busy)
     }
 
     /// Appends one normalised event, already encoded as a JSON line.
@@ -252,7 +276,7 @@ impl Postgres {
     /// # Errors
     /// The errors of the store.
     pub fn note_session(&self, run: i64, outcome: &Outcome) -> Result<(), Error> {
-        let sql = "UPDATE run SET session_id = $3, model_reported = $4 \
+        let sql = "UPDATE run SET session_id = COALESCE($3, session_id), model_reported = $4 \
                    WHERE project = $1 AND id = $2";
         let values: [Param<'_>; 4] = [self.project(), &run, &outcome.session_id, &outcome.model];
         self.execute(sql, &values).map(|_| ())
@@ -280,7 +304,7 @@ impl Postgres {
         };
         let sql = format!(
             "UPDATE run SET ended_at = now(), status = $3, exit_code = $4, duration_ms = $5, \
-             session_id = $6, model_reported = $7, final_message = $8, cost_usd = $9, \
+             session_id = COALESCE($6, session_id), model_reported = $7, final_message = $8, cost_usd = $9, \
              {}, {}, {}, {}, {}, tokens_from = CASE WHEN $15 THEN 'end' ELSE tokens_from END \
              WHERE project = $1 AND id = $2",
             counted("tokens_input", 10),

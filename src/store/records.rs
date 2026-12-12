@@ -233,6 +233,8 @@ pub struct NewRun<'a> {
     pub prompt: &'a str,
     pub cwd: &'a str,
     pub command: &'a [String],
+    /// A continuation claims the session before any vendor events arrive.
+    pub session: Option<&'a str>,
     pub resumed_from: Option<i64>,
     /// The run whose agent started this one.
     pub parent: Option<i64>,
@@ -336,6 +338,13 @@ pub(super) fn is_alive(pid: i64) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+/// Two turns on one vendor session can overwrite each other's work.
+pub(super) fn session_busy() -> crate::error::Error {
+    crate::error::Error::CheckRefused {
+        reason: "this session is active. Find its run in `super-code sessions <JOB>` and steer it with `super-code message <RUN> <text>`".to_owned(),
+    }
 }
 
 /// The routing details of one run, without its prompt or transcript.

@@ -105,10 +105,9 @@ fn the_lead_profile_survives_separate_commands_and_reinitialization_preserves_ed
     fake.install_super_skills();
     // An existing project's customized default is preserved.
     let original = fs::read(fake.config_path("default")).expect("default");
-    let _ = fake
-        .super_code(&["init", "--profile", "codex-agy"])
-        .output()
-        .expect("init");
+    fake.super_code(&["init", "--profile", "codex-agy"])
+        .assert()
+        .success();
     assert_eq!(
         fs::read(fake.config_path("default")).expect("config"),
         original
@@ -116,10 +115,9 @@ fn the_lead_profile_survives_separate_commands_and_reinitialization_preserves_ed
     let profile = fs::read_to_string(fake.config_path("codex-agy")).expect("profile");
     assert!(!profile.contains("vendor: claude"));
     fs::remove_file(fake.config_path("default")).expect("fresh config");
-    let _ = fake
-        .super_code(&["init", "--profile", "codex-agy"])
-        .output()
-        .expect("init");
+    fake.super_code(&["init", "--profile", "codex-agy"])
+        .assert()
+        .success();
     assert_eq!(
         fs::read_to_string(fake.config_path("default")).expect("default"),
         profile

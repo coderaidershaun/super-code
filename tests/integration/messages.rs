@@ -72,4 +72,15 @@ fn exchange() {
             .contains("run --resume 1")
     );
     assert_eq!(sessions().len(), 2);
+
+    // Continuing the older run again would open two writers in one session.
+    // The claim belongs to the vendor session, even before the CLI reports it.
+    fake.set("hold", "");
+    let mut continuation = fake.spawn_super_code(&["run", "--resume", "1", "Continue"]);
+    wait_until("continuation claims session", || sessions().len() == 3);
+    let busy = fake.refused(&["run", "--resume", "1", "Again"], 1);
+    fake.release();
+    continuation.wait().expect("resumed run ends");
+    assert!(busy.contains("this session is active") && busy.contains("message"));
+    assert_eq!(sessions().len(), 3);
 }

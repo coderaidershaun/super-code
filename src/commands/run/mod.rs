@@ -316,6 +316,7 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         prompt: &prompt,
         cwd: &cwd_text,
         command: &command,
+        session: plan.session.as_deref(),
         resumed_from: execution.resumed_from,
         parent: halt::calling_run(),
         job: packet
