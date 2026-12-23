@@ -16,6 +16,40 @@ const START: &[&str] = &["packets", "start", "1"];
 const WAIT: &[&str] = &["packets", "wait", "1", "--timeout", "300"];
 
 #[test]
+fn packet_contention_yields_to_the_wait_timeout_and_limits_nested_writers() {
+    let (fake, packets) = started(VALIDATION, &[]);
+    let (owner, tree) = &packets[0];
+    let guard = fs::File::open(fake.job_file("o1")).unwrap();
+    guard.lock().unwrap();
+    let mut wait = fake.super_code(&["packets", "wait", "1", "--timeout", "0"]);
+    wait.timeout(std::time::Duration::from_secs(3));
+    rejected(wait, "still at work after the timeout");
+    // A check inside the final judgement can itself try to start a worker.
+    // It cannot wait on the outer command's own packet lock.
+    let mut writer = as_orchestrator(
+        &fake,
+        "o1",
+        *owner,
+        &[
+            "run",
+            "--tier",
+            "standard",
+            "--cwd",
+            tree.to_str().unwrap(),
+            "write",
+        ],
+    );
+    writer.timeout(std::time::Duration::from_secs(6));
+    rejected(writer, "packet o1 is busy");
+    drop(guard);
+    finish(&fake, "o1", &packets[0], "hello\n");
+    assert!(
+        fake.stdout_of(WAIT)
+            .contains("o1 status=done_with_shortfalls")
+    );
+}
+
+#[test]
 fn detached_orchestrators_get_a_private_copy_and_one_retry_with_the_same_brief() {
     let (fake, packets) = started(VALIDATION, &[]);
     for (id, (_, tree)) in ["o1", "o2"].iter().zip(&packets) {
@@ -136,7 +170,23 @@ fn parallel_writers_get_distinct_trees_and_a_live_writer_blocks_merge() {
             .contains("purpose=tier-standard")
     });
     rejected(command(&work), "give each parallel writer its own worktree");
-    finish(&fake, "o1", &packets[0], "hello\n");
+    let subdir = tree.join("nested");
+    fs::create_dir(&subdir).unwrap();
+    rejected(
+        command(&[
+            "run",
+            "--tier",
+            "small",
+            "--cwd",
+            subdir.to_str().unwrap(),
+            "write",
+        ]),
+        "give each parallel writer its own worktree",
+    );
+    fs::write(tree.join("out.txt"), "hello\n").unwrap();
+    stdout(command(&["check", "fail", "N1", "--reason", "no notes"]));
+    rejected(command(&["check", "done"]), "still writing");
+    rejected(command(&["tree", "merge", path]), "still writing");
     finish(&fake, "o2", &packets[1], "hello\n");
     fake.rejects(
         &["packets", "wait", "1", "--timeout", "1"],

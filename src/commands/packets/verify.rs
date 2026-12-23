@@ -1,6 +1,5 @@
-//! Provides `super-code packets verify`, every command check run again on the merged
-//! tree and the report the lead shows the person, to support one final word on the
-//! whole request so that proof by command is never mixed up with an agent's word.
+//! Provides checks on the merged tree, to support final review so that the lead can distinguish
+//! command results from agent judgements.
 
 use std::path::Path;
 
@@ -8,21 +7,14 @@ use serde_json::Value;
 
 use super::super::stdout::print_to_stdout;
 use super::mend::{Failure, Mending};
-use super::merge::{FINISHED, started};
+use super::merge::started;
 use super::validated::{self, Tally};
 use super::{JobPlace, job_error, packets_of};
 use crate::error::Error;
 use crate::halt;
 use crate::packets::runner::{Place, run_check};
 use crate::packets::validation::Level;
-use crate::packets::{VALIDATION_FILE, read_validation};
 use crate::store::{CheckRecord, JobField, NewCheck, PacketRecord, RunRecord, Store};
-
-/// How many musts a packet's validation holds.
-fn validation_musts(packet: &PacketRecord) -> usize {
-    read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE))
-        .map_or(0, |validation| validation.must.len())
-}
 
 /// The latest record of `check` before the verify, from the packet's own work.
 fn own_result<'a>(records: &'a [CheckRecord], check: &str) -> Option<&'a CheckRecord> {
@@ -42,8 +34,8 @@ fn runs_line(packet: &PacketRecord, runs: &[RunRecord]) -> String {
         .iter()
         // A resumed run is the same agent again, not another worker.
         .filter(|run| {
-            Some(run.run) != packet.run_id
-                && run.purpose != "system-1"
+            run.purpose != super::super::run::ORCHESTRATION
+                && run.step.is_none()
                 && run.resumed_from.is_none()
         })
         .map(|run| {
@@ -87,7 +79,8 @@ fn descends(runs: &[RunRecord], run: &RunRecord, first: i64) -> bool {
         current = runs
             .iter()
             .find(|other| other.run == id)
-            .and_then(|other| other.resumed_from);
+            .and_then(|other| other.resumed_from)
+            .filter(|previous| *previous < id);
     }
     false
 }
@@ -127,22 +120,19 @@ fn check_all(
             packet.status,
             runs_line(packet, &runs)
         ));
-        if !FINISHED.contains(&packet.status.as_str()) {
+        if !super::finished(&packet.status) {
             unfinished.push(format!("{} ({})", packet.id, packet.status));
             continue;
         }
+        let validation = super::confirmed_validation(store, packet)?;
         let mut tally = Tally {
             id: packet.id.clone(),
             label: packet.label.clone(),
             by_command: 0,
             by_word: 0,
-            musts: validation_musts(packet),
+            musts: validation.must.len(),
             not_met: Vec::new(),
         };
-        let validation =
-            read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)).map_err(|error| {
-                halt::raise(store, "packet-missing", &format!("{}: {error}", packet.dir))
-            })?;
         let records = store.checks(&packet.job, &packet.id)?;
         env.retain(|(name, _)| name != "SUPER_CODE_PACKET");
         env.push(("SUPER_CODE_PACKET".to_owned(), packet.dir.clone()));
@@ -261,7 +251,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
     }
     let packets = packets_of(place, store)?;
     let (job, top) = started(place, store)?;
-    let Some(merged) = job.merged_tree.clone() else {
+    let Some(merged) = job.merged_tree.clone().filter(|_| job.status == "merged") else {
         return Err(job_error(
             &place.job,
             &format!(
@@ -271,6 +261,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
         ));
     };
     let base = job.base.clone().unwrap_or_default();
+    super::super::run::require_idle(store, &place.job)?;
     super::artefacts::require(place, &top, Path::new(&merged), "merged")?;
     let checked_in = super::merge::project_in(Path::new(&merged), place, &top);
     let head = format!("Job {}, merged tree {merged}\n", place.job)
@@ -278,6 +269,14 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
     let mending = Mending::of(place, store, config, (Path::new(&merged), &top, &base))?;
     // Each agent that was given a failure, in order.
     let mut mended: Vec<String> = Vec::new();
+    let mut tried = 0;
+    if let Some(number) = mending.pending()? {
+        for packet in &packets {
+            super::confirmed_validation(store, packet)?;
+        }
+        mended.push(mending.mend(&[], number - 1)?);
+        tried = number;
+    }
     loop {
         let checked = check_all(store, &packets, &checked_in, &base)?;
         let mut text = format!("{head}{}", checked.text);
@@ -330,8 +329,8 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
             }
         }
         // A failure that a change to the files can end goes to one agent on the merged tree.
-        if checked.unfinished.is_empty() && mending.may_try(&failures, mended.len()) {
-            let line = match mending.mend(&failures, mended.len()) {
+        if checked.unfinished.is_empty() && mending.may_try(&failures, tried) {
+            let line = match mending.mend(&failures, tried) {
                 Ok(line) => line,
                 Err(error) => {
                     print_to_stdout(&text)?;
@@ -339,16 +338,10 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
                 }
             };
             mended.push(line);
+            tried += 1;
             continue;
         }
-        return not_done(
-            place,
-            &merged,
-            &text,
-            &checked.unfinished,
-            &failures,
-            mended.len(),
-        );
+        return not_done(place, &merged, &text, &checked.unfinished, &failures, tried);
     }
 }
 

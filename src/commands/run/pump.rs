@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::child::{Next, VendorProcess};
-use super::recorder::Recorder;
+use super::recorder::{Output, Recorder};
 use super::skill_reads::SkillReads;
 use crate::error::Error;
-use crate::store::OpenHalt;
+use crate::store::{OpenHalt, RunStop};
+use crate::vendors::Interruption;
 use crate::vendors::event::{Event, Normaliser, Outcome, Status, Stream, Usage};
 
 pub(super) struct Launch<'a> {
@@ -25,8 +26,9 @@ pub(super) struct Launch<'a> {
     /// Variables set for the vendor and every tool it starts.
     pub(super) env_set: Vec<(String, String)>,
     pub(super) timeout_seconds: Option<u64>,
-    /// The folder of the packet the run works for, whose stop ends it.
+    pub(super) job: Option<&'a str>,
     pub(super) packet: Option<&'a str>,
+    pub(super) session: Option<&'a str>,
     /// The skills the run was handed and the folder that holds them, so the
     /// files its tool calls name are noted.
     pub(super) skills: Option<(String, Vec<String>)>,
@@ -37,8 +39,7 @@ enum Stopped {
     Interrupted,
     TimedOut(u64),
     Halted(OpenHalt),
-    /// The packet's request was stopped, or its must blocked; the reason.
-    PacketEnded(String),
+    Requested(RunStop),
 }
 
 /// How long the runs of a packet whose must is blocked may go on, so that its
@@ -51,8 +52,10 @@ struct Progress {
     outcome: Outcome,
     /// The session id already stored and announced.
     announced_session: Option<String>,
+    native_count: usize,
     last_text: Option<String>,
     last_error: Option<String>,
+    diagnostic_limit: Option<Interruption>,
     stderr_tail: Vec<String>,
     /// The tally of tokens last written to the run's row.
     turns_written: Option<Usage>,
@@ -82,10 +85,15 @@ pub(super) fn run_to_end(
     let started = Instant::now();
     let mut progress = Progress {
         normaliser,
-        outcome: Outcome::default(),
+        outcome: Outcome {
+            session_id: launch.session.map(str::to_owned),
+            ..Outcome::default()
+        },
         announced_session: None,
+        native_count: 0,
         last_text: None,
         last_error: None,
+        diagnostic_limit: None,
         stderr_tail: Vec::new(),
         turns_written: None,
         skill_reads: launch
@@ -93,15 +101,24 @@ pub(super) fn run_to_end(
             .as_ref()
             .map(|(dir, skills)| SkillReads::new(dir, skills)),
     };
-    let spawned = VendorProcess::spawn(
-        launch.binary,
-        &launch.args,
-        launch.cwd,
-        launch.stdin.clone(),
-        &launch.env_remove,
-        &launch.env_set,
-    );
-    let mut process = match spawned {
+    let spawn = || {
+        // Nested job workers have their own recorder and stop channel.
+        // Silent decisions run inside their caller's command.
+        if launch.job.is_some()
+            && crate::halt::calling_run().is_some()
+            && !matches!(recorder.output, Output::Silent)
+        {
+            crate::process::separate_recorder()?;
+        }
+        VendorProcess::spawn(
+            launch.binary,
+            &launch.args,
+            launch.cwd,
+            &launch.env_remove,
+            &launch.env_set,
+        )
+    };
+    let mut process = match spawn() {
         Ok(process) => process,
         Err(source) => {
             // The run's row exists already, so it is closed before the error leaves.
@@ -115,26 +132,38 @@ pub(super) fn run_to_end(
         }
     };
 
-    let deadline = launch
-        .timeout_seconds
-        .map(|seconds| (seconds, started + Duration::from_secs(seconds)));
+    if let Err(error) = recorder.store.note_vendor(recorder.run, process.id()) {
+        process.stop()?;
+        return Err(error);
+    }
+    let deadline = launch.timeout_seconds.map(|seconds| (seconds, started));
     let stopped = match pump(
         &mut process,
         &mut progress,
         recorder,
         interrupted,
         deadline,
-        launch.packet,
+        launch,
     ) {
         Ok(stopped) => stopped,
         Err(error) => {
             // Nothing can be recorded any more; the vendor must not run on unwatched.
-            process.stop();
+            process.stop()?;
             return Err(error);
         }
     };
+    // A tool can outlive even a successful vendor and keep writing to the
+    // checkout. Do not publish the result until its group has drained.
+    process.stop()?;
     if stopped.is_some() {
-        process.stop();
+        // A process can flush a session ID and partial answer while handling TERM.
+        let draining = Instant::now();
+        while draining.elapsed() < DRAIN_MOST {
+            match process.next(POLL_INTERVAL)? {
+                Next::Line(stream, line) => read_line(stream, &line, &mut progress, recorder)?,
+                Next::Quiet | Next::Closed => break,
+            }
+        }
     }
     let exit = process.wait().map_err(|source| Error::Spawn {
         binary: launch.binary,
@@ -191,39 +220,51 @@ fn pump(
     recorder: &Recorder<'_>,
     interrupted: &AtomicBool,
     deadline: Option<(u64, Instant)>,
-    packet: Option<&str>,
+    launch: &Launch<'_>,
 ) -> Result<Option<Stopped>, Error> {
-    let mut halt_checked = Instant::now();
+    let mut halt_checked: Option<Instant> = None;
     loop {
-        if interrupted.load(Ordering::SeqCst) {
-            return Ok(Some(Stopped::Interrupted));
-        }
-        if halt_checked.elapsed() >= HALT_INTERVAL {
-            halt_checked = Instant::now();
+        // An ancestor may receive the master pause first. Its group TERM
+        // reaches nested recorders before their next scheduled store poll.
+        let signalled = interrupted.load(Ordering::SeqCst);
+        if signalled || halt_checked.is_none_or(|last| last.elapsed() >= HALT_INTERVAL) {
             if let Some(halt) = recorder.store.open_halt()? {
                 return Ok(Some(Stopped::Halted(halt)));
             }
-            if let Some(packet) = packet
-                && let Some(reason) = recorder.store.packet_stop(packet, BLOCK_GRACE_S)?
+            if let Some(job) = launch.job
+                && let Some(reason) = recorder.store.run_stop(
+                    job,
+                    launch.packet,
+                    // Only an agent already at work needs time to report a block.
+                    if halt_checked.is_none() {
+                        0
+                    } else {
+                        BLOCK_GRACE_S
+                    },
+                    Some(recorder.run),
+                )?
             {
-                return Ok(Some(Stopped::PacketEnded(reason)));
+                return Ok(Some(Stopped::Requested(reason)));
             }
+            if signalled {
+                return Ok(Some(Stopped::Interrupted));
+            }
+            if halt_checked.is_none() {
+                process
+                    .release(launch.stdin.clone())
+                    .map_err(|source| Error::Spawn {
+                        binary: launch.binary,
+                        source,
+                    })?;
+            }
+            halt_checked = Some(Instant::now());
         }
-        if let Some((seconds, at)) = deadline
-            && Instant::now() >= at
+        if let Some((seconds, started)) = deadline
+            && started.elapsed() >= Duration::from_secs(seconds)
         {
-            // What the vendor wrote before the deadline is still read, so a
-            // killed run keeps its last events and its session id.
-            let draining = Instant::now();
-            while draining.elapsed() < DRAIN_MOST {
-                match process.next(Duration::ZERO) {
-                    Next::Line(stream, line) => read_line(stream, &line, progress, recorder)?,
-                    Next::Quiet | Next::Closed => break,
-                }
-            }
             return Ok(Some(Stopped::TimedOut(seconds)));
         }
-        match process.next(POLL_INTERVAL) {
+        match process.next(POLL_INTERVAL)? {
             Next::Line(stream, line) => read_line(stream, &line, progress, recorder)?,
             Next::Quiet => {}
             Next::Closed => return Ok(None),
@@ -239,21 +280,26 @@ fn read_line(
 ) -> Result<(), Error> {
     recorder.keep_raw(stream, line)?;
     if stream == Stream::Stderr {
+        if let Some(reason) = Interruption::diagnostic(line) {
+            progress.diagnostic_limit = Some(reason);
+        }
         if progress.stderr_tail.len() == STDERR_TAIL_LINES {
             progress.stderr_tail.remove(0);
         }
         progress.stderr_tail.push(line.to_owned());
         return Ok(());
     }
-    // A stdout line that is not JSON is a vendor's plain message; it stays in
-    // the raw lines and has no event.
+    // Some vendors fail before the event stream starts. Only use a
+    // plain diagnostic when the process actually fails.
     let Ok(json) = serde_json::from_str::<Value>(line) else {
+        progress.diagnostic_limit = Interruption::diagnostic(line).or(progress.diagnostic_limit);
         return Ok(());
     };
+    let child = progress.normaliser.is_child(&json, &progress.outcome);
     for event in progress.normaliser.read(&json, &mut progress.outcome) {
         match &event {
-            Event::Text { text } => progress.last_text = Some(text.clone()),
-            Event::Error { message } => progress.last_error = Some(message.clone()),
+            Event::Text { text } if !child => progress.last_text = Some(text.clone()),
+            Event::Error { message } if !child => progress.last_error = Some(message.clone()),
             Event::ToolCall { input, .. } => note_skill_read(progress, recorder, input)?,
             _ => {}
         }
@@ -294,15 +340,19 @@ fn note_skill_read(
 /// Stores and prints the session id the first time the vendor tells it, so a
 /// run that is killed later can still be resumed.
 fn announce_session(progress: &mut Progress, recorder: &Recorder<'_>) -> Result<(), Error> {
-    let Some(session_id) = progress.outcome.session_id.clone() else {
-        return Ok(());
-    };
-    if progress.announced_session.as_deref() == Some(session_id.as_str()) {
+    let session = &progress.outcome.session_id;
+    let native_count = progress.outcome.native_session_ids.len();
+    let changed = progress.announced_session != *session;
+    if !changed && progress.native_count == native_count {
         return Ok(());
     }
     recorder
         .store
         .note_session(recorder.run, &progress.outcome)?;
+    progress.native_count = native_count;
+    let Some(session_id) = session.clone().filter(|_| changed) else {
+        return Ok(());
+    };
     progress.announced_session = Some(session_id.clone());
     recorder.emit(&Event::Session {
         session_id,
@@ -320,7 +370,25 @@ fn finish(
     recorder: &Recorder<'_>,
 ) -> Result<Status, Error> {
     if progress.outcome.final_message.is_none() {
-        progress.outcome.final_message = progress.last_text.take();
+        progress.outcome.final_message = progress
+            .normaliser
+            .partial_message()
+            .or_else(|| progress.last_text.take());
+    }
+    if matches!(stopped, Some(Stopped::Requested(RunStop::Master))) {
+        progress.outcome.interruption = Some(Interruption::Stopped);
+    } else if stopped.is_some() {
+        progress.outcome.interruption = None;
+    } else if progress.outcome.failed || !exit.success() {
+        let from_error = progress
+            .last_error
+            .as_deref()
+            .and_then(Interruption::diagnostic);
+        progress.outcome.interruption = progress
+            .outcome
+            .interruption
+            .or(from_error)
+            .or(progress.diagnostic_limit);
     }
     let (status, message) = match stopped {
         Some(Stopped::Interrupted) => (
@@ -334,9 +402,9 @@ fn finish(
                 halt.code, halt.message
             )),
         ),
-        Some(Stopped::PacketEnded(reason)) => (
+        Some(Stopped::Requested(reason)) => (
             Status::Killed,
-            Some(format!("stopped by super-code: {reason}")),
+            Some(format!("stopped by super-code: {}", reason.reason())),
         ),
         Some(Stopped::TimedOut(seconds)) => (
             Status::Killed,
@@ -344,7 +412,22 @@ fn finish(
                 "the run passed its timeout of {seconds} s and was stopped"
             )),
         ),
-        None if exit.success() && !progress.outcome.failed => (Status::Completed, None),
+        None if exit.success() && !progress.outcome.failed => match progress.outcome.interruption {
+            Some(Interruption::Network) => (
+                Status::Failed,
+                Some(format!(
+                    "`{binary}` lost its connection. Resume once the network is available"
+                )),
+            ),
+            Some(reason) => (
+                Status::Failed,
+                Some(format!(
+                    "`{binary}` stopped at a provider limit ({})",
+                    reason.as_str()
+                )),
+            ),
+            None => (Status::Completed, None),
+        },
         None if progress.last_error.is_some() => (Status::Failed, None),
         None => {
             let ending = match exit.code() {
@@ -379,22 +462,17 @@ fn close(
 ) -> Result<(), Error> {
     let duration = started.elapsed();
     let mut outcome = progress.outcome.clone();
-    outcome.cost_usd = outcome
-        .cost_usd
-        .map(|cost| (cost - recorder.cost_before).max(0.0));
-    let outcome = &outcome;
-    recorder
-        .store
-        .finish_run(recorder.run, status, exit_code, duration, outcome)?;
-    recorder.emit(&Event::Result {
-        run: recorder.run,
-        status,
-        exit_code,
-        session_id: outcome.session_id.clone(),
-        model: outcome.model.clone(),
-        final_message: outcome.final_message.clone(),
-        usage: outcome.usage.clone(),
-        cost_usd: outcome.cost_usd,
-        duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-    })
+    if let Some((session, before)) = recorder.cost_before
+        && outcome.session_id.as_deref() == Some(session)
+    {
+        outcome.cost_usd = outcome.cost_usd.map(|cost| (cost - before).max(0.0));
+    }
+    let body =
+        recorder
+            .store
+            .finish_and_encode(recorder.run, status, exit_code, duration, &outcome)?;
+    if matches!(recorder.output, Output::Silent) {
+        return Ok(());
+    }
+    crate::commands::stdout::print_line_to_stdout(&body)
 }

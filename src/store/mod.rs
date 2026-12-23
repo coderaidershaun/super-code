@@ -1,28 +1,32 @@
-//! Provides the record of every run, in a SQLite file of the project or in any
-//! Postgres database a URL names, to support watching, resuming and validating
-//! work so that every caller records and reads alike whichever back end holds it.
+//! Provides a common run store, to support monitoring and recovery so that SQLite and
+//! PostgreSQL expose the same job and session records.
 
 mod lost;
+mod master;
 pub mod place;
 mod postgres;
 mod records;
 mod repo;
 mod rows;
 mod sqlite;
+mod stop;
+mod transcript;
+pub(crate) mod watch;
 
 use std::path::Path;
-use std::time::Duration;
 
 use crate::error::Error;
-use crate::vendors::event::{Outcome, Status, Stream, Usage};
+use crate::vendors::event::{Outcome, Stream, Usage};
 
 use self::place::Kept;
 use self::postgres::Postgres;
 use self::sqlite::Sqlite;
 
+pub use self::master::{Assignment, Master, MasterMember};
 pub use self::place::Place;
 pub use self::postgres::Endpoint;
 pub use self::sqlite::DATABASE_FILE;
+pub(crate) use self::stop::RunStop;
 
 pub use self::records::{
     CheckRecord, CleanStep, FieldValue, JobField, JobRecord, Message, NewCheck, NewCleanStep,
@@ -43,6 +47,49 @@ pub struct Project {
     /// The repository as the world knows it, such as `owner/name`.
     pub repo: String,
     pub host: String,
+}
+
+/// A run number identifies one attempt. The lead's address survives a change of host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mailbox<'a> {
+    Run(i64),
+    Lead(&'a str),
+}
+
+impl<'a> Mailbox<'a> {
+    fn columns(self) -> (Option<i64>, Option<&'a str>) {
+        match self {
+            Self::Run(id) => (Some(id), None),
+            Self::Lead(job) => (None, Some(job)),
+        }
+    }
+}
+
+/// A reply keeps the original message ID even after its sender has read it.
+#[derive(Debug)]
+pub struct NewMessage<'a> {
+    pub recipient: Mailbox<'a>,
+    pub sender: Option<i64>,
+    pub in_reply_to: Option<i64>,
+    pub peer: bool,
+    pub body: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailFilter {
+    Unread,
+    All,
+    Message(i64),
+}
+
+impl MailFilter {
+    fn columns(self) -> (bool, Option<i64>) {
+        match self {
+            Self::Unread => (false, None),
+            Self::All => (true, None),
+            Self::Message(id) => (true, Some(id)),
+        }
+    }
 }
 
 /// One project's records, in whichever back end its place names.
@@ -78,16 +125,36 @@ macro_rules! operations {
 }
 
 operations! {
+    /// Records the request before a planner can spend a turn on it.
+    fn create_master(&self, request: &str, config: &str, root: &str) -> Result<i64, Error>;
+    /// Lists a project's masters, newest first.
+    fn masters(&self) -> Result<Vec<Master>, Error>;
+    /// Looks up the original request and the current stop switch.
+    fn master(&self, id: i64) -> Result<Option<Master>, Error>;
+    /// Lists the jobs assigned to one master in job order.
+    fn assignments(&self, master: i64) -> Result<Vec<(String, Assignment)>, Error>;
+    /// Lists the membership and stop switch without retrieving request bodies.
+    fn master_members(&self) -> Result<Vec<MasterMember>, Error>;
+    /// The master supervising a job, if any.
+    fn master_for_job(&self, job: &str) -> Result<Option<i64>, Error>;
+    /// Whether a master is holding this job.
+    fn master_stopped(&self, job: &str) -> Result<bool, Error>;
+    /// Stop admission or release only the hold this session inspected.
+    fn set_master_stop(&self, master: &Master, stopped: bool) -> Result<(), Error>;
+    /// Claims a job number and its assignment together.
+    fn assign_job(&self, id: &str, dir: &str, assignment: &Assignment) -> Result<bool, Error>;
     /// Lists every run of one job, including ended runs without a session id.
     fn sessions(&self, job: &str) -> Result<Vec<Session>, Error>;
-    /// Queues a note only if the target is still running.
-    fn send_message(&self, recipient: i64, sender: Option<i64>, body: &str) -> Result<Option<i64>, Error>;
-    /// Reads the messages addressed to a run in send order.
-    fn messages(&self, recipient: i64, all: bool) -> Result<Vec<Message>, Error>;
+    /// Queues a note only while its participating runs are active.
+    fn queue_message(&self, message: &NewMessage<'_>) -> Result<Option<i64>, Error>;
+    /// Restricts lookups by ID to the recipient's mailbox.
+    fn mail(&self, mailbox: Mailbox<'_>, filter: MailFilter) -> Result<Vec<Message>, Error>;
     /// Acknowledges a message the recipient has printed.
-    fn acknowledge(&self, recipient: i64, id: i64) -> Result<(), Error>;
-    /// Records a run that is about to start and returns its number, the next of the project.
-    fn start_run(&self, run: &NewRun<'_>) -> Result<i64, Error>;
+    fn mark_read(&self, mailbox: Mailbox<'_>, id: i64) -> Result<(), Error>;
+    /// Counts pending mail without loading message bodies into the monitor.
+    fn lead_unread(&self, job: &str) -> Result<i64, Error>;
+    /// Lists jobs with pending lead mail in a single query for watch.
+    fn lead_unread_counts(&self) -> Result<Vec<(String, i64)>, Error>;
     /// Appends one normalised event, already encoded as a JSON line.
     fn add_event(&self, run: i64, body: &str) -> Result<(), Error>;
     /// Appends one line exactly as the vendor wrote it.
@@ -95,21 +162,16 @@ operations! {
     /// Saves the session id and model as soon as the vendor tells them, so a
     /// run that is killed later can still be resumed.
     fn note_session(&self, run: i64, outcome: &Outcome) -> Result<(), Error>;
-    /// Closes a run's row with how it ended.
-    fn finish_run(&self, run: i64, status: Status, exit_code: Option<i32>, duration: Duration, outcome: &Outcome) -> Result<(), Error>;
     /// Marks a run that stopped at `seconds` since 1970 as killed, if it is still running.
     fn kill_lost_run(&self, run: i64, seconds: f64) -> Result<(), Error>;
     /// Adds the token counts of one model call to a run while it goes.
     fn note_turns(&self, run: i64, usage: &Usage) -> Result<(), Error>;
     /// Records the skill files a run's agent named.
     fn note_skills_read(&self, run: i64, files: &[String]) -> Result<(), Error>;
-    /// Marks as killed each run still 'running' whose recorder process is gone.
+    /// Marks a running row killed once both the recorder and vendor are gone.
     fn close_abandoned_runs(&self) -> Result<(), Error>;
     /// The newest runs first, at most `limit`, only those of `status` when given.
     fn runs(&self, status: Option<&str>, limit: u32) -> Result<Vec<RunRecord>, Error>;
-    /// The newest runs first, at most `limit`, each without its prompt and with
-    /// only the start of its final message: what a view that reads often needs.
-    fn newest_runs_in_brief(&self, limit: u32) -> Result<Vec<RunRecord>, Error>;
     /// Every run recorded for packet `packet` of job `job`, oldest first.
     fn runs_of_packet(&self, job: &str, packet: &str) -> Result<Vec<RunRecord>, Error>;
     /// The events of `run` after sequence number `after`, each with its number.
@@ -160,8 +222,6 @@ operations! {
     fn add_check(&self, check: &NewCheck<'_>) -> Result<i64, Error>;
     /// Marks a check result as the end of counted round `round`.
     fn mark_counted(&self, record: i64, round: i64, tree_hash: Option<&str>) -> Result<(), Error>;
-    /// Why the packet whose folder is `dir` must stop, if it must.
-    fn packet_stop(&self, dir: &str, grace_s: u64) -> Result<Option<String>, Error>;
     /// Records a step-up told to a packet's orchestrator at `round`, for `check_id`:
     /// the rung of the policy's ladder super-code named.
     fn add_step_up(&self, job: &str, packet: &str, round: i64, check_id: &str, rung: i64) -> Result<(), Error>;
@@ -174,6 +234,141 @@ operations! {
 }
 
 impl Store {
+    /// # Errors
+    /// Returns a store error if the note cannot be queued.
+    pub fn send_message(
+        &self,
+        recipient: i64,
+        sender: Option<i64>,
+        body: &str,
+    ) -> Result<Option<i64>, Error> {
+        self.queue_message(&NewMessage {
+            recipient: Mailbox::Run(recipient),
+            sender,
+            in_reply_to: None,
+            peer: false,
+            body,
+        })
+    }
+
+    /// # Errors
+    /// Returns a store error if the inbox cannot be read.
+    pub fn messages(&self, recipient: i64, all: bool) -> Result<Vec<Message>, Error> {
+        let filter = if all {
+            MailFilter::All
+        } else {
+            MailFilter::Unread
+        };
+        self.mail(Mailbox::Run(recipient), filter)
+    }
+
+    /// # Errors
+    /// Returns a store error if the receipt cannot be saved.
+    pub fn acknowledge(&self, recipient: i64, id: i64) -> Result<(), Error> {
+        self.mark_read(Mailbox::Run(recipient), id)
+    }
+
+    /// The most recent runs, without prompts and with truncated final messages.
+    ///
+    /// # Errors
+    /// The errors of the store.
+    pub fn newest_runs_in_brief(&self, limit: u32) -> Result<Vec<RunRecord>, Error> {
+        self.runs_in_brief(limit, false)
+    }
+
+    /// Watch also needs every running agent and the chain of parents that
+    /// connects it to the job, even if they predate the recent history.
+    pub(crate) fn runs_in_brief(
+        &self,
+        limit: u32,
+        include_live: bool,
+    ) -> Result<Vec<RunRecord>, Error> {
+        match &self.backend {
+            Backend::Sqlite(records) => records.runs_in_brief(limit, include_live),
+            Backend::Postgres(records) => records.runs_in_brief(limit, include_live),
+        }
+    }
+
+    /// Records a standalone run and returns its number in this project.
+    ///
+    /// # Errors
+    /// The errors of the store, or a refusal if the session is already active.
+    pub fn start_run(&self, run: &NewRun<'_>) -> Result<i64, Error> {
+        self.register_run(run, None, None)
+    }
+
+    /// Claim a new job before fitting its request. Two workspaces sharing
+    /// a store must not reuse a number or replace the original host session.
+    pub(crate) fn claim_job(
+        &self,
+        id: &str,
+        dir: &str,
+        lead: &serde_json::Value,
+    ) -> Result<bool, Error> {
+        match &self.backend {
+            Backend::Sqlite(records) => records.claim_job(id, dir, lead),
+            Backend::Postgres(records) => records.claim_job(id, dir, lead),
+        }
+    }
+
+    /// Publish the owner and its checkout in the same transaction as the
+    /// run. No vendor process can start before this transaction commits.
+    pub(crate) fn register_run(
+        &self,
+        run: &NewRun<'_>,
+        owner: Option<&PacketRecord>,
+        generation: Option<i64>,
+    ) -> Result<i64, Error> {
+        match &self.backend {
+            Backend::Sqlite(records) => records.register_run(run, owner, generation),
+            Backend::Postgres(records) => records.register_run(run, owner, generation),
+        }
+    }
+
+    /// Even a hard kill of the recorder need not end the vendor. Remember
+    /// the process to avoid admitting another writer into its checkout.
+    pub(crate) fn note_vendor(&self, run: i64, pid: u32) -> Result<(), Error> {
+        let recorded = match &self.backend {
+            Backend::Sqlite(records) => records.note_vendor(run, i64::from(pid)),
+            Backend::Postgres(records) => records.note_vendor(run, i64::from(pid)),
+        }?;
+        if !recorded {
+            return Err(Error::CheckRefused {
+                reason: format!("run {run} closed before its vendor could start"),
+            });
+        }
+        Ok(())
+    }
+
+    /// A waiter may only settle the attempt it actually inspected.
+    pub(crate) fn transition_packet(
+        &self,
+        packet: &PacketRecord,
+        next: &str,
+    ) -> Result<bool, Error> {
+        match &self.backend {
+            Backend::Sqlite(records) => records.transition_packet(packet, next),
+            Backend::Postgres(records) => records.transition_packet(packet, next),
+        }
+    }
+
+    pub(crate) fn transition_job(
+        &self,
+        job: &str,
+        previous: &str,
+        next: &str,
+    ) -> Result<bool, Error> {
+        // A stop can overtake a command holding the folder lock. Even if
+        // that command rereads the job, a permanent stop cannot be resumed.
+        if previous == "stopped" {
+            return Ok(false);
+        }
+        match &self.backend {
+            Backend::Sqlite(records) => records.transition_job(job, previous, next),
+            Backend::Postgres(records) => records.transition_job(job, previous, next),
+        }
+    }
+
     /// Opens the records `place` names, makes what is missing, and records
     /// which repository and host the project is.
     ///
@@ -239,7 +434,7 @@ impl Store {
     pub fn schema(&self) -> Result<Option<String>, Error> {
         match &self.backend {
             Backend::Sqlite(_) => Ok(None),
-            Backend::Postgres(records) => records.schema().map(Some),
+            Backend::Postgres(records) => Ok(Some(records.schema().to_owned())),
         }
     }
 

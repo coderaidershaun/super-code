@@ -1,7 +1,7 @@
 //! Provides the job and agent hierarchy, to support navigation and usage totals
 //! so that both follow the same parent links even in incomplete records.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::data::WatchData;
 use crate::store::RunRecord;
@@ -9,6 +9,7 @@ use crate::store::RunRecord;
 /// The interactive lead belongs to the job but has no CLI run of its own.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Node {
+    Master(i64),
     Job(String),
     Lead(String),
     Run(i64),
@@ -17,8 +18,10 @@ pub enum Node {
 /// What a node is, named the same way in every view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    Master,
     Job,
     Lead,
+    CodeLead,
     Orchestrator,
     /// A system-1 or prompt-improve run that answers one question.
     Decision,
@@ -35,8 +38,10 @@ pub enum Kind {
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
+            Kind::Master => "master",
             Kind::Job => "job",
             Kind::Lead => "lead",
+            Kind::CodeLead => "code-lead",
             Kind::Orchestrator => "orchestrator",
             Kind::Decision => "decision",
             Kind::CleanUp => "clean-up",
@@ -68,7 +73,12 @@ impl WatchData {
 
     pub fn parent(&self, node: &Node) -> Option<Node> {
         match node {
-            Node::Job(_) => None,
+            Node::Master(_) => None,
+            Node::Job(id) => self
+                .activity
+                .members
+                .get(id)
+                .map(|member| Node::Master(member.master)),
             Node::Lead(id) => Some(Node::Job(id.clone())),
             Node::Run(id) => self.run(*id).and_then(|run| self.parent_of_run(run)),
         }
@@ -76,6 +86,7 @@ impl WatchData {
 
     pub fn contains(&self, node: &Node) -> bool {
         match node {
+            Node::Master(_) => self.kids.contains_key(&Some(node.clone())),
             Node::Job(id) => self.job(id).is_some(),
             Node::Lead(id) => self.lead(id).is_some(),
             Node::Run(id) => self.run(*id).is_some(),
@@ -102,10 +113,34 @@ impl WatchData {
                 .or_default()
                 .push((run.run, Node::Run(run.run)));
         }
-        let home = kids.entry(None).or_default();
+        let mut masters = BTreeMap::new();
         for job in self.jobs.iter().rev() {
-            let first = first_run.get(job.id.as_str()).copied().unwrap_or(i64::MAX);
-            home.push((first, Node::Job(job.id.clone())));
+            let first = self
+                .usage
+                .get(&job.id)
+                .map(|usage| usage.first)
+                .or_else(|| first_run.get(job.id.as_str()).copied())
+                .unwrap_or(i64::MAX);
+            let node = Node::Job(job.id.clone());
+            if let Some(member) = self.activity.members.get(&job.id) {
+                let order = job.id.parse().unwrap_or(first);
+                kids.entry(Some(Node::Master(member.master)))
+                    .or_default()
+                    .push((order, node));
+                let latest = masters.entry(member.master).or_insert(first);
+                *latest = first.max(*latest);
+            } else {
+                kids.entry(None).or_default().push((first, node));
+            }
+        }
+        for &master in self.activity.empty_masters.keys() {
+            kids.entry(Some(Node::Master(master))).or_default();
+            masters.insert(master, i64::MAX);
+        }
+        for (master, order) in masters.into_iter().rev() {
+            kids.entry(None)
+                .or_default()
+                .push((order, Node::Master(master)));
         }
         kids.into_iter()
             .map(|(parent, mut items)| {
@@ -143,8 +178,8 @@ impl WatchData {
     /// lists every run below it as a tree.
     pub fn rows(&self, at: Option<&Node>) -> Vec<ScreenRow> {
         match at {
-            None => self
-                .children(None)
+            None | Some(Node::Master(_)) => self
+                .children(at)
                 .into_iter()
                 .map(|node| ScreenRow { node, indent: 0 })
                 .collect(),
@@ -184,6 +219,7 @@ impl WatchData {
 
     pub fn kind(&self, node: &Node) -> Kind {
         let id = match node {
+            Node::Master(_) => return Kind::Master,
             Node::Job(_) => return Kind::Job,
             Node::Lead(_) => return Kind::Lead,
             Node::Run(id) => id,
@@ -192,6 +228,9 @@ impl WatchData {
             return Kind::Helper;
         };
         match run.purpose.as_str() {
+            "code-lead" if run.step.as_deref() == Some(crate::commands::run::PLAN) => {
+                return Kind::CodeLead;
+            }
             "code-orchestration" => return Kind::Orchestrator,
             "system-1" | "prompt-improve" | "git-commit" => return Kind::Decision,
             "code-clean-orchestration" => return Kind::CleanUp,

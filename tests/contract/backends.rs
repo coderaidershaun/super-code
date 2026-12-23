@@ -269,6 +269,28 @@ fn simultaneous_first_opens_share_one_project_id_per_store() {
 }
 
 #[test]
+fn a_late_release_cannot_clear_a_newer_master_stop() {
+    use super_code::store::{Store, place};
+    for url in [None, server().map(|s| s.new_database("master_stop"))] {
+        let fake = Fake::without_vendor();
+        let folder = fake.project_file(".super-code");
+        let store = Store::open(place::locate(&folder, url.as_deref(), None).unwrap()).unwrap();
+        let id = store
+            .create_master("Build the app", "default", ".")
+            .unwrap();
+        let snapshot = || store.master(id).unwrap().unwrap();
+        store.set_master_stop(&snapshot(), true).unwrap();
+        let first = snapshot();
+        store.set_master_stop(&first, false).unwrap();
+        store.set_master_stop(&snapshot(), true).unwrap();
+        assert!(store.set_master_stop(&first, false).is_err());
+        assert!(snapshot().stopped);
+        store.set_master_stop(&snapshot(), false).unwrap();
+        assert!(!snapshot().stopped);
+    }
+}
+
+#[test]
 fn concurrent_initialization_migrates_once_and_newer_stores_are_refused() {
     let Some(server) = server() else { return };
     let fake = Fake::without_vendor();
@@ -284,7 +306,10 @@ fn concurrent_initialization_migrates_once_and_newer_stores_are_refused() {
     }
     let mut client = server.client("made_at_once");
     let versions = "SELECT version FROM super_code_migration ORDER BY version";
-    assert_eq!(column::<i32>(&mut client, versions), [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        column::<i32>(&mut client, versions),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    );
     let projects = "SELECT count(*) FROM project";
     assert_eq!(column::<i64>(&mut client, projects), [1]);
     let missing = "SELECT table_name::text FROM information_schema.tables t WHERE table_schema = 'public' \

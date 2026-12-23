@@ -7,6 +7,69 @@ use crate::support::job::{VALIDATION, hook, merged, packets_of, ready, started};
 use crate::support::{assert_has, stdout};
 
 #[test]
+fn launch_recovers_if_the_parent_dies_after_git_creates_the_base_or_worktree() {
+    for operation in ["update-ref refs/super-code/1/base", "worktree add"] {
+        let fake = ready(VALIDATION);
+        crate::support::job::commit_base(&fake);
+        fake.write("draft", "in the snapshot");
+        // Interrupt the CLI after Git succeeded but before control returns
+        // to the launcher. All commands here use the disposable checkout.
+        fake.install_script(
+            "git",
+            &format!(
+                r#"#!/bin/sh
+export PATH=/usr/bin:/bin
+git "$@" || exit $?
+case "$*" in
+    *"{operation} "*) if mkdir "$FAKE_STATE/interrupted" 2>/dev/null; then kill -KILL "$PPID"; fi ;;
+esac
+"#
+            ),
+        );
+        fake.super_code(&["packets", "start", "1"])
+            .assert()
+            .failure();
+        assert!(fake.path("state/interrupted").is_dir());
+        let base = fake.git("rev-parse refs/super-code/1/base");
+        fake.write("draft", "later edits");
+        let packets = fake.start_job();
+        assert_eq!(fake.git("rev-parse refs/super-code/1/base"), base);
+        for (_, tree) in packets {
+            assert_eq!(
+                fs::read_to_string(tree.join("draft")).unwrap(),
+                "in the snapshot"
+            );
+        }
+        assert_eq!(fake.read("draft"), "later edits");
+    }
+}
+
+#[test]
+fn a_snapshot_stops_when_git_cannot_supply_the_original_index() {
+    let fake = ready(VALIDATION);
+    crate::support::job::commit_base(&fake);
+    fake.install_script(
+        "git",
+        r#"#!/bin/sh
+case "$*" in
+    *"--git-path index") printf '%s\n' "$FAKE_STATE"; exit 0 ;;
+esac
+exec /usr/bin/git "$@"
+"#,
+    );
+    let failed = fake
+        .super_code(&["packets", "start", "1"])
+        .assert()
+        .failure();
+    assert_has(
+        &String::from_utf8_lossy(&failed.get_output().stderr),
+        &["copy the Git index"],
+    );
+    assert_eq!(fake.git("for-each-ref refs/super-code/1"), "");
+    fake.assert_no_trees();
+}
+
+#[test]
 fn the_base_keeps_ignored_tracked_files_and_leaves_the_index_intact() {
     let fake = ready(VALIDATION);
     fake.git("init -q");

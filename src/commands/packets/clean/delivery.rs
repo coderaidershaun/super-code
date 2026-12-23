@@ -109,6 +109,7 @@ pub(in crate::commands::packets) fn finish(
         ));
     }
     let _lock = place.lock()?;
+    let _checkout = place.checkout_lock(store)?;
     let job = &place.job;
     let steps = store.clean_steps(job)?;
     let prepared = Prepared::read(place, store, &steps)?;

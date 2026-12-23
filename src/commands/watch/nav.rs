@@ -5,8 +5,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::data::WatchData;
 use super::demo;
+pub(super) use super::tree::Kind;
+pub use super::tree::Node;
 use super::tree::ScreenRow;
-pub use super::tree::{Kind, Node};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Key {
@@ -75,14 +76,14 @@ impl Key {
 /// The visible rows of the summary. Bound the offset after every draw because
 /// both a terminal resize and a live update can change how many lines fit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Scroll {
+pub(super) struct Scroll {
     pub offset: usize,
     pub room: usize,
     pub total: usize,
 }
 
 impl Scroll {
-    pub fn resized(self, total: usize, room: usize) -> Self {
+    pub(super) fn resized(self, total: usize, room: usize) -> Self {
         Self {
             offset: self.offset.min(total.saturating_sub(room)),
             room,
@@ -112,7 +113,7 @@ pub(super) struct Filter {
 }
 
 impl Filter {
-    pub fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         self.live || !self.query.is_empty()
     }
 
@@ -148,6 +149,13 @@ impl Filter {
             return true;
         }
         match node {
+            Node::Master(_) => data.children(Some(node)).iter().any(|child| {
+                let Node::Job(job) = child else { return false };
+                data.activity
+                    .members
+                    .get(job)
+                    .is_some_and(|member| contains(&member.label))
+            }),
             Node::Run(id) => data.run(*id).is_some_and(|run| {
                 contains(&format!("#{id}"))
                     || contains(&run.vendor)
@@ -186,25 +194,25 @@ pub(super) struct Nav {
 }
 
 impl Nav {
-    pub fn new(data: &WatchData) -> Self {
+    pub(super) fn new(data: &WatchData) -> Self {
         let mut nav = Self::default();
         nav.refresh(data);
         nav
     }
 
-    pub fn current(&self) -> Option<&Node> {
+    pub(super) fn current(&self) -> Option<&Node> {
         self.at.last()
     }
 
-    pub fn editing(&self) -> bool {
+    pub(super) fn editing(&self) -> bool {
         self.search_origin.is_some()
     }
 
-    pub fn selected_node(&self) -> Option<&Node> {
+    pub(super) fn selected_node(&self) -> Option<&Node> {
         self.selected.last()
     }
 
-    pub fn summary_node(&self) -> Option<&Node> {
+    pub(super) fn summary_node(&self) -> Option<&Node> {
         if self.preview {
             self.selected_node().or_else(|| self.current())
         } else {
@@ -237,7 +245,7 @@ impl Nav {
         self.selected = node.map_or_else(Vec::new, |node| data.trail(node));
     }
 
-    pub fn refresh(&mut self, data: &WatchData) {
+    pub(super) fn refresh(&mut self, data: &WatchData) {
         let at = self.at.iter().rev().find(|node| data.contains(node));
         if at != self.current() {
             self.scroll = Scroll::default();
@@ -287,7 +295,7 @@ impl Nav {
     }
 
     /// Returns true only when the user quits, including Ctrl-C while typing.
-    pub fn handle(&mut self, event: KeyEvent, data: &mut WatchData) -> bool {
+    pub(super) fn handle(&mut self, event: KeyEvent, data: &mut WatchData) -> bool {
         let key = Key::of(event, self.editing());
         if key == Key::Quit {
             return true;
@@ -387,14 +395,14 @@ impl Nav {
         self.scroll = Scroll::default();
     }
 
-    pub fn has_list(&self) -> bool {
+    pub(super) fn has_list(&self) -> bool {
         self.current().is_none()
             || self.filter.active()
             || self.editing()
             || self.selected_node().is_some()
     }
 
-    pub fn index(&self) -> usize {
+    pub(super) fn index(&self) -> usize {
         self.rows
             .iter()
             .position(|row| Some(&row.node) == self.selected_node())

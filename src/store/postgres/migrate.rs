@@ -1,6 +1,5 @@
-//! Provides the ordered list of changes to the store's tables, to support a
-//! database that many processes open at once so that each change is made once,
-//! whole, and recorded.
+//! Provides ordered database migrations, to support concurrent startup so that each change is
+//! applied and recorded once.
 
 use postgres::Client;
 
@@ -20,6 +19,25 @@ const MIGRATIONS: &[&str] = &[
     include_str!("messages.sql"),
     // Delivery cannot switch from a question to auto-apply mid-build.
     "ALTER TABLE job ADD COLUMN apply_mode text;",
+    "ALTER TABLE run ADD COLUMN interruption text, ADD COLUMN vendor_pid bigint; \
+     CREATE OR REPLACE VIEW runs AS SELECT project.repo, project.host, run.* \
+     FROM run JOIN project ON project.id = run.project;",
+    "ALTER TABLE run ADD COLUMN native_session_ids jsonb NOT NULL DEFAULT '[]'::jsonb; \
+     CREATE OR REPLACE VIEW runs AS SELECT project.repo, project.host, run.* \
+     FROM run JOIN project ON project.id = run.project;",
+    "ALTER TABLE job ADD COLUMN lead jsonb;",
+    include_str!("replies.sql"),
+    include_str!("master.sql"),
+    // A stop invalidates pending launches and targets workers by run ID.
+    "ALTER TABLE master ADD COLUMN generation bigint NOT NULL DEFAULT 0; \
+     ALTER TABLE run ADD COLUMN stop_requested boolean NOT NULL DEFAULT false; \
+     CREATE OR REPLACE VIEW runs AS SELECT project.repo, project.host, run.* \
+     FROM run JOIN project ON project.id = run.project;",
+    // A recorder can lose the acknowledgement after its registration commits.
+    "ALTER TABLE run ADD COLUMN registration_key text, ADD UNIQUE (project, registration_key);",
+    // An interrupted job claim must not retire the folder it just reserved.
+    "ALTER TABLE job ADD COLUMN creation_key text;",
+    "ALTER TABLE run ADD COLUMN boot_id text;",
 ];
 
 /// Any number that no other program takes the lock of: the store's changes

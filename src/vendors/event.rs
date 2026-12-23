@@ -4,7 +4,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::Effort;
+use super::{Effort, Interruption};
 
 /// One line of the stream `super-code run` prints and stores.
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -63,6 +63,8 @@ pub enum Event {
     Result {
         run: i64,
         status: Status,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        interruption: Option<Interruption>,
         exit_code: Option<i32>,
         session_id: Option<String>,
         model: Option<String>,
@@ -159,6 +161,10 @@ impl Usage {
 #[derive(Debug, Default, Clone)]
 pub struct Outcome {
     pub session_id: Option<String>,
+    /// Native child conversations are observable but cannot be resumed or
+    /// addressed as Super Code runs.
+    pub native_session_ids: Vec<String>,
+    pub interruption: Option<Interruption>,
     pub model: Option<String>,
     pub final_message: Option<String>,
     /// The vendor's own total for the run, from its report at the end.
@@ -172,11 +178,47 @@ pub struct Outcome {
     pub failed: bool,
 }
 
+impl Outcome {
+    pub(super) fn session(&mut self, id: Option<String>) {
+        if let Some(id) = id.filter(|id| !id.trim().is_empty())
+            && !self.native_session_ids.contains(&id)
+        {
+            self.session_id = Some(id);
+        }
+    }
+
+    pub(super) fn native_session(&mut self, session: &Value) {
+        if let Some(id) = session.as_str().filter(|id| !id.trim().is_empty())
+            && self.session_id.as_deref() != Some(id)
+            && !self.is_native(session)
+        {
+            self.native_session_ids.push(id.to_owned());
+        }
+    }
+
+    pub(super) fn is_native(&self, session: &Value) -> bool {
+        session
+            .as_str()
+            .is_some_and(|id| self.native_session_ids.iter().any(|known| known == id))
+    }
+}
+
 /// Reads one vendor's stream line by line.
 pub trait Normaliser {
     /// Translates one JSON line of the vendor into events, and notes in
     /// `outcome` what the line tells about the session, usage and result.
     fn read(&mut self, line: &Value, outcome: &mut Outcome) -> Vec<Event>;
+
+    /// Nested text belongs in the transcript but cannot supply the
+    /// recorded agent's report if its own stream ends abruptly.
+    fn is_child(&self, _line: &Value, _outcome: &Outcome) -> bool {
+        false
+    }
+
+    /// An unfinished streamed response is still useful to the next agent.
+    fn partial_message(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// The string at `key`, when there is one.

@@ -1,9 +1,9 @@
-//! Provides the start of the clean-up orchestrator and its fixed text — the job's change,
-//! the concerns, the limits and the policy — to support one agent that plans the clean-up
-//! so that which concerns apply, in what order and by whom is judged, not hard-coded.
+//! Provides cleanup instructions and agent launch, to support review of the merged job so that
+//! the agent can plan work within the configured limits.
 
 use super::runs::{run_agent, stop_below};
 use super::{Cleanup, Done, position};
+use crate::commands::run::{Checkpoint, require_idle};
 use crate::config::policy;
 use crate::error::Error;
 use crate::packets::git;
@@ -112,7 +112,9 @@ effort and skills.
 /// The halts of a run that cannot start, and of git.
 pub(super) fn orchestrate(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
     let failed = |error| super::super::merge::worktree_failed(cleanup.store, &error);
-    git::discard(&cleanup.tree).map_err(failed)?;
+    if Checkpoint::read(&cleanup.folder)?.is_none() {
+        git::discard(&cleanup.tree).map_err(failed)?;
+    }
     let seconds = cleanup.settings.minutes * 60;
     let ran = run_agent(
         cleanup,
@@ -120,8 +122,12 @@ pub(super) fn orchestrate(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
         CLEAN_ORCHESTRATION,
         &prompt(cleanup),
         seconds,
-    )?;
-    let (left, still) = stop_below(cleanup, ran.run)?;
+    );
+    if ran.is_err() {
+        super::runs::drain_previous(cleanup.place, cleanup.store)?;
+    }
+    let ran = ran?;
+    let (left, still) = stop_below(cleanup.place, cleanup.store, ran.run)?;
     if !left.is_empty() {
         let ids = |runs: &[i64]| {
             runs.iter()
@@ -144,15 +150,22 @@ pub(super) fn orchestrate(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
         let stopped = Done::new("stopped", &left, detail);
         cleanup.record("stopped", position::STOPPED, None, &stopped)?;
     }
-    // What it left unkept is not the clean-up's result.
+    require_idle(cleanup.store, &cleanup.place.job)?;
+    // Keep a recoverable copy of edits the orchestrator never handed in.
+    // Only changes accepted through the cleanup gate go into the result.
+    let mut detail = "it ended".to_owned();
+    let dirty = git::git(&cleanup.tree, &["status", "--porcelain"]).map_err(failed)?;
+    if !dirty.is_empty() {
+        let path = cleanup.save_patch(
+            &cleanup.tree,
+            "HEAD",
+            &format!("unsubmitted-{}.patch", ran.run),
+        )?;
+        detail.push_str(&format!(
+            ". Unsubmitted edits are saved at {}",
+            path.display()
+        ));
+    }
     git::discard(&cleanup.tree).map_err(failed)?;
-    let status = match ran.completed {
-        true => "ended",
-        false => "failed",
-    };
-    let detail = match ran.completed {
-        true => "it ended".to_owned(),
-        false => format!("its run ended {}", ran.status),
-    };
-    Ok(Done::new(status, &[ran.run], detail))
+    Ok(Done::new("ended", &ran.attempts, detail))
 }

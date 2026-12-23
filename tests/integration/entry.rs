@@ -170,6 +170,67 @@ fn fixed_notes_are_appended_once_unless_disabled_and_tiers_resolve_skills() {
 }
 
 #[test]
+fn a_leads_real_session_is_visible_without_inventing_a_run_number() {
+    use super_code::commands::watch::{Node, data::WatchData};
+    use super_code::store::{Store, place};
+    for (vendor, host_id, explicit, expected) in [
+        ("codex", "outer-thread", None, Some("outer-thread")),
+        ("agy", "conversation", None, Some("conversation")),
+        ("claude", "claude-id", None, Some("claude-id")),
+        (
+            "agy",
+            "conversation",
+            Some("explicit-id"),
+            Some("explicit-id"),
+        ),
+        ("claude", "claude-id", Some("override"), Some("override")),
+        ("claude", "", None, None),
+        ("codex", "two\nlines", None, None),
+    ] {
+        let fake = fitting(&[], "");
+        let mut start = fake.super_code(&["start", "--vendor", vendor]);
+        let variable = match vendor {
+            "claude" => "CLAUDE_CODE_SESSION_ID",
+            "agy" => "ANTIGRAVITY_CONVERSATION_ID",
+            _ => "CODEX_THREAD_ID",
+        };
+        start
+            .env("CODEX_THREAD_ID", "outer-thread")
+            .env(variable, host_id);
+        if let Some(id) = explicit {
+            start.args(["--session-id", id]);
+        }
+        start.arg("Do the work.").assert().success();
+        let history = events(&fake.stdout_of(&["sessions", "1", "--include-lead"]));
+        let lead = &history[0];
+        assert_eq!(lead["role"], "lead");
+        assert!(lead["run"].is_null());
+        assert_eq!(lead["vendor"], vendor);
+        assert_eq!(lead["session_id"].as_str(), expected);
+        assert_eq!(history[1..], events(&fake.stdout_of(&["sessions", "1"])));
+        let place = place::locate(
+            &fake.project_file(".super-code"),
+            None,
+            Some(&fake.path("store")),
+        )
+        .unwrap();
+        let data = WatchData::load(&Store::open(place).unwrap()).unwrap();
+        let facts = data.facts(&Node::Lead("1".to_owned()));
+        let shown = facts
+            .iter()
+            .find(|(label, _)| *label == "session")
+            .map(|(_, s)| s.as_str());
+        assert_eq!(shown, expected);
+        // Jobs from the previous schema have the file alone.
+        fake.query::<String>("UPDATE job SET lead = NULL WHERE id = '1' RETURNING id");
+        assert_eq!(
+            events(&fake.stdout_of(&["sessions", "1", "--include-lead"])),
+            history
+        );
+    }
+}
+
+#[test]
 fn start_resolves_the_lead_and_saves_only_the_requests_it_used() {
     let request = "Add a --json flag to show.";
     let fake = fitting(&[], "");
@@ -218,4 +279,101 @@ fn start_resolves_the_lead_and_saves_only_the_requests_it_used() {
     let out = nested.assert().success();
     assert!(stderr_of(out.get_output()).contains("improve=no for default"));
     fake.rejects(&["start", "do it"], "pass --vendor claude, codex or agy");
+}
+
+#[test]
+fn a_standalone_agent_record_reserves_its_job_number_without_a_folder() {
+    for database in [
+        None,
+        crate::support::database::server().map(|s| s.new_database("reserved_jobs")),
+    ] {
+        crate::support::database::record_new_fakes_in(database.as_deref());
+        let fake = fitting(&[], "");
+        crate::support::database::record_new_fakes_in(None);
+        fake.super_code(&["run", "--purpose", "ask-claude", "work"])
+            .env("SUPER_CODE_JOB", "1")
+            .assert()
+            .success();
+        fake.set(
+            "stdout-2",
+            &claude_stream(r#"{"improve":false,"reasons":[]}"#),
+        );
+        let start = fake.stdout_of(&["start", "--vendor", "claude", "New job."]);
+        assert!(start.contains(".super-code/jobs/2"), "{start}");
+        assert!(!fake.project_file(".super-code/jobs/1").exists());
+        assert_eq!(fake.record("1")["job"], "1");
+        assert_eq!(fake.record("2")["job"], "2");
+    }
+}
+
+#[test]
+fn a_missing_local_job_folder_never_reassigns_its_recorded_sessions() {
+    for database in [
+        None,
+        crate::support::database::server().map(|s| s.new_database("archived_jobs")),
+    ] {
+        crate::support::database::record_new_fakes_in(database.as_deref());
+        let fake = fitting(&[], "");
+        crate::support::database::record_new_fakes_in(None);
+        let start = |text| {
+            fake.stdout_of(&[
+                "start",
+                "--vendor",
+                "claude",
+                "--session-id",
+                "host-one",
+                text,
+            ])
+        };
+        start("First request.");
+        let all = || events(&fake.stdout_of(&["sessions", "1", "--include-lead"]));
+        let lead_and_agents = all();
+        assert_eq!(lead_and_agents[0]["session_id"], "host-one");
+        let first = fake.stdout_of(&["sessions", "1"]);
+        assert_eq!(events(&first).len(), 1);
+        fs::rename(
+            fake.project_file(".super-code/jobs/1"),
+            fake.path("archive"),
+        )
+        .unwrap();
+        fake.set(
+            "stdout-2",
+            &claude_stream(r#"{"improve":false,"reasons":[]}"#),
+        );
+        let second = start("Second request.");
+        assert!(second.contains(".super-code/jobs/2"), "{second}");
+        assert_eq!(fake.stdout_of(&["sessions", "1"]), first);
+        assert_eq!(all(), lead_and_agents);
+        assert_eq!(fake.record("2")["job"], "2");
+    }
+}
+
+#[test]
+fn installed_entry_recovers_only_the_exact_control_without_fitting_or_allocating_again() {
+    let fake = fitting(&[], "");
+    let start = &["start", "--from-skill", "--vendor", "claude"];
+    fake.super_code(start)
+        .write_stdin("Build the app\n")
+        .assert()
+        .success();
+    let snapshot = fake.stdout_of(&["resume", "1"]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&snapshot).unwrap()["stage"],
+        "brief"
+    );
+    fake.super_code(start)
+        .write_stdin("resume 1\n")
+        .assert()
+        .success()
+        .stdout(snapshot);
+    fake.rejects(&["start", "--from-skill", "resume 7"], "no such job");
+    assert_eq!(fake.calls(), 1);
+    assert!(!fake.project_file(".super-code/jobs/2").exists());
+    for (command, text) in [
+        (start.as_slice(), "resume 1 second after pause"),
+        (["start", "--vendor", "claude"].as_slice(), "resume 1"),
+    ] {
+        fake.super_code(command).arg(text).assert().success();
+    }
+    assert_eq!(fake.read(".super-code/jobs/3/prompt.md"), "resume 1\n");
 }

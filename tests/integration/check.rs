@@ -188,7 +188,15 @@ fn pattern_changes_keep_the_prior_choice_and_the_reviewed_policy() {
     );
     assert_eq!(fake.packets("stop"), "stopped job=1 packets=o1,o2\n");
     let waited = fake.stdout_of(&["packets", "wait", "1", "--timeout", "120"]);
-    assert_has(&waited, &["Request 1 stopped by the person."]);
+    assert_has(
+        &waited,
+        &[
+            "Request 1 stopped by the person.",
+            "super-code sessions 1",
+            &format!("run={run} "),
+            "session=",
+        ],
+    );
     fake.wait_for_runs_to_end();
 }
 

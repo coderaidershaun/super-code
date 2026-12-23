@@ -1,14 +1,15 @@
-//! Provides the last step of a job: its commits brought onto the branch the person had
-//! checked out when it started, to support a pipeline that always ends committed so that
-//! the person never has to apply a result, and never loses a line of their own work.
+//! Provides delivery onto the start branch, to support local jobs
+//! so that the result preserves the person's later work.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::super::launch::START_BRANCH_FILE;
 use super::super::merge::project_in;
-use super::super::start::START_BRANCH_FILE;
+use super::ends::{EXCLUDE_STATE, Replay};
 use super::runs::run_agent_in;
 use super::{Cleanup, Done};
+use crate::commands::run::require_idle;
 use crate::error::Error;
 use crate::packets::git::{self, GitError};
 use crate::packets::scratch_path;
@@ -97,9 +98,17 @@ fn remove_scratch(top: &Path, scratch: &Path) {
 /// # Errors
 /// The halts of a run that cannot start and of a check that cannot run.
 pub(super) fn apply(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
+    let _checkout = cleanup.place.checkout_lock(cleanup.store)?;
     let job = &cleanup.place.job;
     let local = format!("super-code/{job}/merged");
+    let pending = cleanup.folder.join(super::REPLAY).exists();
     let Some(branch) = start_branch(cleanup) else {
+        if pending {
+            return Err(super::super::job_error(
+                job,
+                "the paused replay needs its original branch",
+            ));
+        }
         return Ok(not_applied(
             cleanup,
             "you had no branch checked out when the job started",
@@ -110,30 +119,61 @@ pub(super) fn apply(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
     let (before, first) = match found.ok().or_else(|| adopt_base(cleanup, &branch)) {
         Some(before) if before == cleanup.base => (before, FIRST_COMMIT),
         Some(before) => (before, ""),
+        None if pending => {
+            return Err(super::super::job_error(
+                job,
+                "the paused replay needs its original branch",
+            ));
+        }
         None => {
             let reason = format!("your branch {name} no longer exists");
             return Ok(not_applied(cleanup, &reason));
         }
     };
-    let scratch = scratch_path("apply");
-    let replayed = replay(cleanup, &scratch, &before, &local);
-    remove_scratch(&cleanup.top, &scratch);
-    let (tip, picked, note) = match replayed? {
-        Ok(done) => done,
-        Err(NotApplied(reason)) => return Ok(not_applied(cleanup, &reason)),
+    let mut progress = Replay::open(cleanup, &branch, &before, &local)?;
+    let range = format!("{}..{local}", cleanup.base);
+    let listed = git::git(&cleanup.top, &["rev-list", "--reverse", &range])
+        .map_err(|error| super::super::job_error(job, &error.to_string()))?;
+    let picked: Vec<String> = listed.lines().map(str::to_owned).collect();
+    if progress.tip().is_none() {
+        if let Err(NotApplied(reason)) = replay(cleanup, &mut progress, &picked)? {
+            return Ok(not_applied(cleanup, &reason));
+        }
+        progress.ready(cleanup)?;
+    }
+    let tip = progress
+        .tip()
+        .ok_or_else(|| super::super::job_error(job, "missing replay tip"))?;
+    let note = match progress.notes.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", progress.notes.join("; ")),
     };
-    match bring(cleanup, &branch, &before, &tip) {
+    let result = if progress.delivered(cleanup, &before) {
+        Ok("Already applied before the interruption.".to_owned())
+    } else {
+        crate::commands::master::allow_job(cleanup.store, job)?;
+        bring(cleanup, &progress, &branch, &before, tip)
+    };
+    let before = progress.before.as_str();
+    match result {
         Ok(kept) => {
-            super::ends::note_replayed(cleanup, &picked, &before, &tip);
+            super::ends::note_replayed(cleanup, &picked, before, tip);
             let detail = format!(
                 "Applied: {} commit(s) on your branch {name}, {} to {}{note}. {first}{kept}",
                 picked.len(),
-                short(&before),
-                short(&tip)
+                short(before),
+                short(tip)
             );
             Ok(Done::new("applied", &[], detail))
         }
-        Err(NotApplied(reason)) => Ok(not_applied(cleanup, &reason)),
+        Err(NotApplied(reason)) => {
+            let reason = if progress.notes.is_empty() {
+                reason
+            } else {
+                progress.preserve(cleanup, &format!("replay-{tip}.patch"), &reason)?
+            };
+            Ok(not_applied(cleanup, &reason))
+        }
     }
 }
 
@@ -150,33 +190,24 @@ fn not_applied(cleanup: &Cleanup<'_>, reason: &str) -> Done {
     )
 }
 
-/// The new tip, the commits of the job that were replayed, and a note.
-type Replay = (String, Vec<String>, String);
-
-/// Replays every commit of the job after its base on `before`, in a scratch
-/// worktree; a conflict, or a gating check that fails once the person's
-/// branch has moved, goes to one resolving agent. Returns the new tip, the
-/// commits that were replayed and a note.
+/// Resume the first uncommitted change. A stopped resolver owns both the
+/// checkout and its index until the checked commit has been identified.
 fn replay(
     cleanup: &Cleanup<'_>,
-    scratch: &Path,
-    before: &str,
-    local: &str,
-) -> Result<Result<Replay, NotApplied>, Error> {
+    progress: &mut Replay,
+    commits: &[String],
+) -> Result<Result<(), NotApplied>, Error> {
     let top = &cleanup.top;
-    let range = format!("{}..{local}", cleanup.base);
-    let listed = match git::git(top, &["rev-list", "--reverse", &range]) {
-        Ok(listed) => listed,
-        Err(error) => return Ok(Err(error.into())),
-    };
-    let commits: Vec<&str> = listed.lines().filter(|line| !line.is_empty()).collect();
-    let scratch_text = scratch.display().to_string();
-    if let Err(error) = git::git(
-        top,
-        &["worktree", "add", "-q", "--detach", &scratch_text, before],
-    ) {
-        return Ok(Err(error.into()));
-    }
+    let scratch = progress.root.clone();
+    let scratch = scratch.as_path();
+    let before = progress.before.as_str();
+    let job = &cleanup.place.job;
+    let failed = |error: GitError| super::super::job_error(job, &error.to_string());
+    let range = format!("{before}..HEAD");
+    let count: usize = git::git(scratch, &["rev-list", "--first-parent", "--count", &range])
+        .map_err(failed)?
+        .parse()
+        .map_err(|_| super::super::job_error(job, "invalid replay count"))?;
     // The job was validated on its base; the branch has moved when it no
     // longer starts where the base does. A branch that had no commit starts
     // at the base itself.
@@ -185,77 +216,93 @@ fn replay(
         &["rev-parse", "-q", "--verify", &format!("{}^", cleanup.base)],
     );
     let moved = before != cleanup.base && started_at.map_or(true, |start| start != before);
-    let mut notes = Vec::new();
-    let mut resolved = false;
-    for commit in &commits {
-        let picked = git::git(
+    let pending_commit = || {
+        git::git(
             scratch,
-            &[
-                "cherry-pick",
-                "--allow-empty",
-                "--keep-redundant-commits",
-                commit,
-            ],
-        );
-        if picked.is_ok() {
-            continue;
+            &["rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"],
+        )
+        .ok()
+    };
+    let picking = pending_commit();
+    if count > commits.len() + usize::from(!progress.notes.is_empty())
+        || ((progress.resolving() || picking.is_some()) && picking.as_ref() != commits.get(count))
+    {
+        return Err(super::super::job_error(
+            job,
+            "the paused replay no longer matches the pending commit. The checkout is kept",
+        ));
+    }
+    for (index, commit) in commits.iter().enumerate().skip(count) {
+        if !(index == count && picking.is_some()) {
+            let picked = git::git(
+                scratch,
+                &[
+                    "cherry-pick",
+                    "--allow-empty",
+                    "--keep-redundant-commits",
+                    commit,
+                ],
+            );
+            match picked {
+                Ok(_) => continue,
+                Err(error) if pending_commit().as_ref() != Some(commit) => {
+                    return Err(failed(error));
+                }
+                Err(_) => {}
+            }
         }
         let files =
-            git::git(scratch, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
-        let files: Vec<String> = files.lines().map(str::to_owned).collect();
+            git::git(scratch, &["diff", "--name-only", "-z", "--diff-filter=U"]).map_err(failed)?;
+        let files: Vec<String> = files.split_terminator('\0').map(str::to_owned).collect();
         let problem = format!(
             "bringing the job's commit {} onto your branch stopped on conflicts in {}",
             short(commit),
             files.join(", ")
         );
-        if let Err(why) = resolve(cleanup, scratch, &problem, &files)? {
-            let _ = git::git(scratch, &["cherry-pick", "--abort"]);
+        progress.begin(
+            cleanup,
+            format!("an agent resolved conflicts in {}", files.join(", ")),
+        )?;
+        if let Err(why) = resolve(cleanup, progress, &problem, &files)? {
             return Ok(Err(why));
         }
-        if let Err(error) = git::git(
+        progress.stage(cleanup)?;
+        git::git(
             scratch,
             &["-c", "core.editor=true", "cherry-pick", "--continue"],
-        ) {
-            return Ok(Err(error.into()));
-        }
-        resolved = true;
-        notes.push(format!(
-            "an agent resolved conflicts in {}",
-            files.join(", ")
-        ));
+        )
+        .map_err(failed)?;
+        progress.committed(cleanup)?;
     }
-    if moved && !resolved {
+    // A resolution proves only its own commit. Later picks can break the
+    // combined result. An extra commit is the checked final repair itself.
+    if moved && count <= commits.len() {
         let project = project_in(scratch, cleanup.place, top);
-        let failures = cleanup.gate.failures(cleanup.store, &project)?;
-        if !failures.is_empty() {
+        let failures = if progress.resolving() {
+            Vec::new()
+        } else {
+            cleanup.gate.failures(cleanup.store, &project)?
+        };
+        if progress.resolving() || !failures.is_empty() {
             let problem = format!(
                 "the job's commits apply to your branch, which gained commits since the job \
                  started, but these checks fail there:\n{}",
                 failures.join("\n")
             );
-            if let Err(why) = resolve(cleanup, scratch, &problem, &[])? {
+            progress.begin(
+                cleanup,
+                "an agent fitted the result to your branch's new commits".to_owned(),
+            )?;
+            if let Err(why) = resolve(cleanup, progress, &problem, &[])? {
                 return Ok(Err(why));
             }
-            let message = format!(
-                "super-code job {}: fit the result to your branch",
-                cleanup.place.job
-            );
-            if let Err(error) = git::git(scratch, &["commit", "-q", "-m", &message]) {
-                return Ok(Err(error.into()));
-            }
-            notes.push("an agent fitted the result to your branch's new commits".to_owned());
+            let message = format!("super-code job {job}: fit the result to your branch");
+            progress.stage(cleanup)?;
+            git::git(scratch, &["commit", "-q", "-m", &message]).map_err(failed)?;
+            progress.committed(cleanup)?;
         }
     }
-    let tip = match git::git(scratch, &["rev-parse", "HEAD"]) {
-        Ok(tip) => tip,
-        Err(error) => return Ok(Err(error.into())),
-    };
-    let note = match notes.is_empty() {
-        true => String::new(),
-        false => format!(" ({})", notes.join("; ")),
-    };
-    let commits = commits.into_iter().map(str::to_owned).collect();
-    Ok(Ok((tip, commits, note)))
+    Ok(Ok(()))
 }
 
 /// One agent run resolves `problem` in the scratch worktree; its work is
@@ -263,10 +310,11 @@ fn replay(
 /// check passes.
 fn resolve(
     cleanup: &Cleanup<'_>,
-    scratch: &Path,
+    progress: &Replay,
     problem: &str,
     conflicted: &[String],
 ) -> Result<Result<(), NotApplied>, Error> {
+    let scratch = &progress.root;
     let conflict = !conflicted.is_empty();
     let commands: String = cleanup
         .gate
@@ -301,28 +349,27 @@ fn resolve(
         &prompt,
         cleanup.settings.minutes * 60,
     )?;
-    if !ran.completed {
-        return Ok(Err(NotApplied(format!(
-            "{problem}, and the agent that resolves it ended {}",
-            ran.status
-        ))));
-    }
+    require_idle(cleanup.store, &cleanup.place.job)?;
+    let reject = |reason: String| {
+        let name = format!("rejected-{}.patch", ran.run);
+        progress
+            .preserve(cleanup, &name, &reason)
+            .map(|why| Err(NotApplied(why)))
+    };
     let markers = git::git(
         scratch,
         &["grep", "-n", "-I", "-e", "^<<<<<<< ", "-e", "^>>>>>>> "],
     );
     if markers.is_ok_and(|found| !found.is_empty()) {
-        return Ok(Err(NotApplied(format!(
-            "{problem}, and the agent left conflict markers"
-        ))));
+        return reject(format!("{problem}, and the agent left conflict markers"));
     }
     let project = project_in(scratch, cleanup.place, &cleanup.top);
     let failures = cleanup.gate.failures(cleanup.store, &project)?;
     if let Some(first) = failures.first() {
         let first = first.lines().next().unwrap_or_default();
-        return Ok(Err(NotApplied(format!(
+        return reject(format!(
             "{problem}, and after the agent's resolution a check still fails: {first}"
-        ))));
+        ));
     }
     // Only what git tracks: files a run leaves, such as the configs that
     // `super-code run` writes, are not the person's.
@@ -332,14 +379,14 @@ fn resolve(
         true => Ok(String::new()),
         false => git::git(scratch, &add),
     };
-    if let Err(error) = staged.and_then(|_| git::git(scratch, &["add", "-u"])) {
-        return Ok(Err(error.into()));
-    }
+    staged
+        .and_then(|_| git::git(scratch, &["add", "-u"]))
+        .map_err(|error| super::super::job_error(&cleanup.place.job, &error.to_string()))?;
     Ok(Ok(()))
 }
 
-/// Whether the newest stash applies cleanly on `tip`, tried in a scratch worktree.
-fn stash_fits(cleanup: &Cleanup<'_>, tip: &str) -> bool {
+/// Try the exact saved edits and index on the result in a scratch worktree.
+fn stash_fits(cleanup: &Cleanup<'_>, tip: &str, id: &str) -> bool {
     let top = &cleanup.top;
     let trial = scratch_path("apply-trial");
     let trial_text = trial.display().to_string();
@@ -347,7 +394,7 @@ fn stash_fits(cleanup: &Cleanup<'_>, tip: &str) -> bool {
         top,
         &["worktree", "add", "-q", "--detach", &trial_text, tip],
     )
-    .and_then(|_| git::git(&trial, &["stash", "apply", "-q"]))
+    .and_then(|_| git::git(&trial, &["stash", "apply", "-q", "--index", id]))
     .is_ok();
     remove_scratch(top, &trial);
     fits
@@ -359,6 +406,7 @@ fn stash_fits(cleanup: &Cleanup<'_>, tip: &str) -> bool {
 /// a stash and put back on top, or everything is put back as it was.
 fn bring(
     cleanup: &Cleanup<'_>,
+    progress: &Replay,
     branch: &str,
     before: &str,
     tip: &str,
@@ -391,19 +439,28 @@ fn bring(
         };
         return Ok(kept.to_owned());
     }
-    let message = format!(
-        "super-code job {}: your uncommitted work",
-        cleanup.place.job
-    );
+    let message = progress.stash_name(cleanup);
     git::git(
         &tree,
-        &["stash", "push", "-q", "--include-untracked", "-m", &message],
+        &[
+            "stash",
+            "push",
+            "-q",
+            "--include-untracked",
+            "-m",
+            &message,
+            "--",
+            EXCLUDE_STATE,
+        ],
     )?;
+    let id = progress
+        .stash_id(cleanup)?
+        .ok_or_else(|| NotApplied(format!("cannot locate the stash {message}")))?;
     // Try the person's work on the result in a scratch worktree first, so
     // their own tree never holds a half-applied stash.
-    if !stash_fits(cleanup, tip) {
+    if !stash_fits(cleanup, tip, &id) {
         // The tree is as the stash left it, so its work comes back whole.
-        let kept = match git::git(&tree, &["stash", "pop", "-q"]) {
+        let kept = match Replay::put_back(&tree, &id) {
             Ok(_) => "your branch and your changes are as they were".to_owned(),
             Err(_) => format!(
                 "your branch is as it was, and your changes are kept in the stash `{message}` \
@@ -417,13 +474,16 @@ fn bring(
         )));
     }
     if let Err(error) = git::git(&tree, &["merge", "-q", "--ff-only", tip]) {
-        let _ = git::git(&tree, &["stash", "pop", "-q"]);
+        let reason = error.reason;
+        let kept = match Replay::put_back(&tree, &id) {
+            Ok(()) => "your changes were restored".to_owned(),
+            Err(_) => format!("your changes are in stash {id}"),
+        };
         return Err(NotApplied(format!(
-            "git would not fast-forward your branch: {}",
-            error.reason
+            "git would not fast-forward your branch: {reason}. {kept}"
         )));
     }
-    match git::git(&tree, &["stash", "pop", "-q"]) {
+    match Replay::put_back(&tree, &id) {
         Ok(_) => Ok(format!(
             "Your uncommitted changes, also to {}, stay uncommitted on top.",
             overlap.join(", ")

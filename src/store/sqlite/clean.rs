@@ -1,6 +1,5 @@
-//! Provides the record of each step of a job's clean-up in the run store, to support
-//! a clean-up that can be run again after an interruption so that a step already done
-//! is neither paid for nor reported twice.
+//! Provides cleanup step records, to support recovery so that a retry can reuse work that
+//! already finished.
 
 use rusqlite::params;
 
@@ -14,7 +13,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn set_clean_step(&self, step: &NewCleanStep<'_>) -> Result<(), Error> {
+    pub(in crate::store) fn set_clean_step(&self, step: &NewCleanStep<'_>) -> Result<(), Error> {
         let runs = serde_json::Value::from(step.runs.to_vec()).to_string();
         let sql = format!(
             "INSERT OR REPLACE INTO clean_step \
@@ -44,7 +43,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn clean_steps(&self, job: &str) -> Result<Vec<CleanStep>, Error> {
+    pub(in crate::store) fn clean_steps(&self, job: &str) -> Result<Vec<CleanStep>, Error> {
         let sql = "SELECT * FROM clean_step WHERE job = ?1 ORDER BY position";
         self.rows(sql, params![job], |row| rows::clean_step(row))
     }

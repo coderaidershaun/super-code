@@ -63,7 +63,7 @@ fn first_list_writes_and_announces_the_default_but_preserves_edits() {
     let listed = String::from_utf8_lossy(&first.get_output().stdout);
     let names = listed.lines().map(|line| line.split(' ').nth(1).unwrap());
     let expected = "purpose=code-clean-orchestration purpose=code-lead purpose=code-orchestration \
-        purpose=git-commit purpose=prompt-improve purpose=system-1 purpose=tier-frontier \
+        purpose=git-commit purpose=prompt-improve purpose=system-1 purpose=tier-challenger purpose=tier-frontier \
         purpose=tier-small purpose=tier-standard purpose=tier-strong";
     assert_eq!(names.collect::<Vec<_>>().join(" "), expected);
     let strong =

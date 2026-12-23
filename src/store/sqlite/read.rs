@@ -5,14 +5,15 @@ use rusqlite::{OptionalExtension, Row, params};
 
 use super::Sqlite;
 use crate::error::Error;
-use crate::store::records::{RawLine, RunRecord, is_alive};
-use crate::store::rows;
+use crate::store::records::{Processes, RawLine, RunRecord};
+use crate::store::{rows, watch};
 
 /// A run's length when it is over, its age while it runs.
 macro_rules! elapsed_ms {
     () => {
-        "COALESCE(duration_ms, CAST((julianday('now') - julianday(started_at)) * 86400000 \
-         AS INTEGER)) AS elapsed_ms"
+        "COALESCE(duration_ms, max(0, CAST((julianday(COALESCE(ended_at, \
+         CASE WHEN status = 'running' THEN 'now' ELSE started_at END)) \
+         - julianday(started_at)) * 86400000 AS INTEGER))) AS elapsed_ms"
     };
 }
 const RUN_COLUMNS: &str = concat!("*, ", elapsed_ms!());
@@ -20,6 +21,24 @@ const RUN_COLUMNS: &str = concat!("*, ", elapsed_ms!());
 const BRIEF_MESSAGE: usize = 400;
 
 impl Sqlite {
+    pub(in crate::store) fn master_holds(&self) -> Result<Vec<(i64, bool)>, Error> {
+        self.rows("SELECT id, stopped FROM master", &[], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+    }
+
+    pub(in crate::store) fn job_usage(
+        &self,
+        newest: i64,
+    ) -> Result<Vec<(String, watch::JobUsage)>, Error> {
+        let columns = watch::USAGE;
+        let query = format!(
+            "SELECT {columns}, MIN(started_at) AS started_at FROM run \
+             WHERE job IS NOT NULL AND id <= ?1 GROUP BY job"
+        );
+        self.rows(&query, params![newest], |row| watch::usage(row))
+    }
+
     pub(super) fn rows<T>(
         &self,
         sql: &str,
@@ -33,38 +52,46 @@ impl Sqlite {
         rows.map_err(|source| self.failure(source))
     }
 
-    /// Marks as killed each run that is still 'running' though its recorder
-    /// process is gone: it was killed too hard to close its own row.
+    /// Close a run after both processes have exited. Guard against a vendor
+    /// registered between the read and the liveness check.
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn close_abandoned_runs(&self) -> Result<(), Error> {
-        let abandoned = self.abandoned_runs();
-        let closed = abandoned.and_then(|runs| {
-            runs.iter().try_for_each(|run| {
-                let update =
-                    "UPDATE run SET status = 'killed' WHERE id = ?1 AND status = 'running'";
-                self.connection.execute(update, params![run]).map(|_| ())
-            })
-        });
-        closed.map_err(|source| self.failure(source))
-    }
-
-    fn abandoned_runs(&self) -> rusqlite::Result<Vec<i64>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT id, recorder_pid FROM run WHERE status = 'running'")?;
-        let running = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        let running: Vec<(i64, i64)> = running.collect::<rusqlite::Result<_>>()?;
-        let abandoned = running.into_iter().filter(|(_, pid)| !is_alive(*pid));
-        Ok(abandoned.map(|(run, _)| run).collect())
+    pub(in crate::store) fn close_abandoned_runs(&self) -> Result<(), Error> {
+        let running = self.rows(
+            "SELECT id, recorder_pid, vendor_pid, boot_id FROM run WHERE status = 'running'",
+            &[],
+            |row| {
+                Ok(Processes {
+                    run: row.get(0)?,
+                    recorder: row.get(1)?,
+                    vendor: row.get(2)?,
+                    boot: row.get(3)?,
+                })
+            },
+        )?;
+        for row in running.into_iter().filter(Processes::abandoned) {
+            self.connection.execute(
+                "UPDATE run SET status = 'killed', \
+                 duration_ms = max(0, CAST((julianday('now') - julianday(started_at)) * 86400000 AS INTEGER)), \
+                 interruption = CASE WHEN EXISTS (SELECT 1 FROM master_job a JOIN master m ON m.id = a.master \
+                     WHERE a.job = run.job AND m.stopped) THEN 'stopped' ELSE interruption END \
+                 WHERE id = ?1 AND vendor_pid IS ?2 AND status = 'running'",
+                params![row.run, row.vendor],
+            ).map_err(|source| self.failure(source))?;
+        }
+        Ok(())
     }
 
     /// The newest runs first, at most `limit`, only those of `status` when given.
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn runs(&self, status: Option<&str>, limit: u32) -> Result<Vec<RunRecord>, Error> {
+    pub(in crate::store) fn runs(
+        &self,
+        status: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<RunRecord>, Error> {
         let query = format!(
             "SELECT {RUN_COLUMNS} FROM run WHERE (?1 IS NULL OR status = ?1) \
              ORDER BY id DESC LIMIT ?2"
@@ -72,26 +99,29 @@ impl Sqlite {
         self.rows(&query, params![status, limit], |row| rows::run(row))
     }
 
-    /// The newest runs first, at most `limit`, each without its prompt and
-    /// with only the start of its final message: what a view that reads the
-    /// store every few seconds needs, and no more.
-    ///
-    /// # Errors
-    /// [`Error::Store`] if SQLite fails.
-    pub fn newest_runs_in_brief(&self, limit: u32) -> Result<Vec<RunRecord>, Error> {
+    /// Add live runs and their ancestors for the monitor. A union keeps
+    /// one row when several workers share a parent.
+    pub(in crate::store) fn runs_in_brief(
+        &self,
+        limit: u32,
+        include_live: bool,
+    ) -> Result<Vec<RunRecord>, Error> {
         let query = format!(
-            "SELECT id, purpose, label, status, vendor, model, effort, config, config_file, \
-             overridden, skills, skills_version, inexact, model_reported, session_id, \
+            "WITH RECURSIVE recent AS (SELECT id FROM run ORDER BY id DESC LIMIT ?1), \
+             live(id) AS (SELECT id FROM run WHERE ?2 AND status = 'running' \
+             UNION SELECT run.parent FROM run JOIN live ON run.id = live.id WHERE run.parent IS NOT NULL) \
+             SELECT id, purpose, label, status, vendor, model, effort, config, config_file, \
+             overridden, skills, skills_version, inexact, model_reported, session_id, native_session_ids, \
              resumed_from, exit_code, started_at, ended_at, duration_ms, tokens_input, \
              tokens_output, tokens_cache_read, tokens_cache_write, tokens_reasoning, \
              tokens_from, cost_usd, cwd, command, '' AS prompt, \
              substr(final_message, 1, {BRIEF_MESSAGE}) AS final_message, parent, \
-             recorder_pid, job, packet, skills_read, step, skills_from, role, why, {} \
-             FROM run \
-             ORDER BY id DESC LIMIT ?1",
+             recorder_pid, job, packet, skills_read, step, skills_from, role, why, interruption, {} \
+             FROM run WHERE id IN (SELECT id FROM recent UNION SELECT id FROM live) \
+             ORDER BY id DESC",
             elapsed_ms!()
         );
-        self.rows(&query, params![limit], |row| rows::run(row))
+        self.rows(&query, params![limit, include_live], |row| rows::run(row))
     }
 
     /// Every run recorded for the packet whose folder is `packet`, oldest
@@ -99,7 +129,11 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn runs_of_packet(&self, job: &str, packet: &str) -> Result<Vec<RunRecord>, Error> {
+    pub(in crate::store) fn runs_of_packet(
+        &self,
+        job: &str,
+        packet: &str,
+    ) -> Result<Vec<RunRecord>, Error> {
         let query =
             format!("SELECT {RUN_COLUMNS} FROM run WHERE job = ?1 AND packet = ?2 ORDER BY id");
         self.rows(&query, params![job, packet], |row| rows::run(row))
@@ -110,7 +144,7 @@ impl Sqlite {
     /// # Errors
     /// [`Error::RunNotFound`] or [`Error::NoRuns`] when there is none,
     /// [`Error::Store`] if SQLite fails.
-    pub fn run(&self, id: Option<i64>) -> Result<Option<RunRecord>, Error> {
+    pub(in crate::store) fn run(&self, id: Option<i64>) -> Result<Option<RunRecord>, Error> {
         let query = format!(
             "SELECT {RUN_COLUMNS} FROM run WHERE (?1 IS NULL OR id = ?1) \
              ORDER BY id DESC LIMIT 1"
@@ -125,7 +159,11 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn events_after(&self, run: i64, after: i64) -> Result<Vec<(i64, String)>, Error> {
+    pub(in crate::store) fn events_after(
+        &self,
+        run: i64,
+        after: i64,
+    ) -> Result<Vec<(i64, String)>, Error> {
         let query = "SELECT seq, body FROM event WHERE run_id = ?1 AND seq > ?2 ORDER BY seq";
         self.rows(query, params![run, after], |row| {
             Ok((row.get(0)?, row.get(1)?))
@@ -136,7 +174,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn raw_lines(&self, run: i64) -> Result<Vec<RawLine>, Error> {
+    pub(in crate::store) fn raw_lines(&self, run: i64) -> Result<Vec<RawLine>, Error> {
         let query = "SELECT seq, at, stream, line FROM raw_line WHERE run_id = ?1 ORDER BY seq";
         self.rows(query, params![run], |row| rows::raw_line(row))
     }

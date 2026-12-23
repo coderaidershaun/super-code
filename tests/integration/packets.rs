@@ -20,6 +20,7 @@ must:
   - { id: M2, check: "`a` exists.", run: cat a, observe: "`a`" }
   - { id: M3, check: "`a` exists.", run: cat validation.yaml }
   - { id: M4, check: "`b` exists." }
+  - { id: M5, check: "Only b changed.", run: 'git status --porcelain | grep -q b' }
 "#;
 
 fn too_many() -> String {
@@ -73,6 +74,54 @@ fn new_requires_orchestrators_and_writes_the_skeleton_once() {
 }
 
 #[test]
+fn an_interrupted_packet_list_is_completed_without_overwriting_authored_work() {
+    let fake = written(VALIDATION);
+    let files = [
+        fake.read_job("o1/job.md"),
+        fake.read_job("o2/validation.yaml"),
+    ];
+    fake.query::<String>("DELETE FROM packet WHERE id = 'o2'");
+    fake.rejects(READY, "packets new 1");
+    fake.write_job("orchestrators.txt", "label=Replacement\nlabel=Notes\n");
+    fake.rejects(&["packets", "new", "1"], "changed");
+    fake.write_job("orchestrators.txt", "label=\"Hello file\"\nlabel=Notes\n");
+    fake.packets("new");
+    assert_eq!(
+        files,
+        [
+            fake.read_job("o1/job.md"),
+            fake.read_job("o2/validation.yaml")
+        ]
+    );
+    assert!(fake.packets("ready").contains("2 orchestrator(s)"));
+}
+
+#[test]
+fn ready_distinguishes_a_dirty_file_assertion_from_diagnostics() {
+    let dependent = VALIDATION.replace(
+        "grep -q hello out.txt",
+        r#"test "$(git status --porcelain | sort)" = "?? out.txt""#,
+    );
+    let fake = written(&dependent);
+    let bad = fake.super_code(READY).assert().code(1);
+    assert!(
+        String::from_utf8_lossy(&bad.get_output().stdout)
+            .contains("git status changes after commit")
+    );
+    let diagnostic = VALIDATION.replace(
+        "grep -q hello out.txt",
+        "git status --short && grep -q hello out.txt",
+    );
+    let quoted = VALIDATION.replace(
+        "grep -q hello out.txt",
+        "grep -q 'git status --porcelain' README.md",
+    );
+    fake.write_packet("o1", &diagnostic);
+    fake.write_packet("o2", &quoted);
+    assert!(fake.packets("ready").contains("2 orchestrator(s)"));
+}
+
+#[test]
 fn ready_reports_all_faults_across_packets() {
     let fake = written(BROKEN);
     fake.write_packet("o2", &too_many());
@@ -96,6 +145,7 @@ fn ready_reports_all_faults_across_packets() {
             "M2: a check has exactly one of `run` and `observe`",
             "M3: run must check the work, not the validation file",
             "M4: a check has exactly one of `run` and `observe`",
+            "M5: git status changes after commit",
             "o2/validation.yaml: good must be 1 to 3 sentences of at most 80 words; it has 81 words",
             "there must be 1 to 12 musts; there are 13",
             "there may be at most 8 negotiables; there are 10",

@@ -1,6 +1,5 @@
-//! Provides the record of each step of a job's clean-up in the run store, to support
-//! a clean-up that can be run again after an interruption so that a step already done
-//! is neither paid for nor reported twice.
+//! Provides cleanup step records, to support recovery so that a retry can reuse work that
+//! already finished.
 
 use serde_json::Value;
 
@@ -14,7 +13,7 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn set_clean_step(&self, step: &NewCleanStep<'_>) -> Result<(), Error> {
+    pub(in crate::store) fn set_clean_step(&self, step: &NewCleanStep<'_>) -> Result<(), Error> {
         let runs = Value::from(step.runs.to_vec());
         let sql = "INSERT INTO clean_step \
                    (project, job, step, position, status, purpose, runs, detail, added, removed) \
@@ -42,7 +41,7 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn clean_steps(&self, job: &str) -> Result<Vec<CleanStep>, Error> {
+    pub(in crate::store) fn clean_steps(&self, job: &str) -> Result<Vec<CleanStep>, Error> {
         let sql = "SELECT step, position, status, purpose, runs, detail, added, removed \
                    FROM clean_step WHERE project = $1 AND job = $2 ORDER BY position";
         self.rows(sql, &[self.project(), &job], rows::clean_step)

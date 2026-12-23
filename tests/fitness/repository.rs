@@ -2,6 +2,7 @@
 //! private data, unguarded Git calls and uncounted tests fail the build.
 
 use crate::support::GIT_REPOSITORY_VARIABLES;
+use std::collections::BTreeMap;
 use std::{fs, path::Path};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -48,6 +49,35 @@ fn rust_files_describe_their_purpose_and_stay_within_500_lines() {
         }
     }
     assert!(broken.is_empty(), "{}", broken.join("\n"));
+}
+
+#[test]
+fn source_modules_have_one_root_and_two_to_twelve_children_within_three_levels() {
+    let src = Path::new(ROOT).join("src");
+    let mut children = BTreeMap::new();
+    for file in files().filter(|p| p.starts_with(&src) && p.extension().is_some_and(|e| e == "rs"))
+    {
+        let dir = file.parent().unwrap();
+        if dir == src {
+            continue;
+        }
+        let count = children.entry(dir.to_owned()).or_insert(0);
+        *count += usize::from(file.file_name().unwrap() != "mod.rs");
+    }
+    // Asset-only directories do not define Rust modules.
+    for folder in children.keys().cloned().collect::<Vec<_>>() {
+        let parent = folder.parent().unwrap();
+        if parent != src {
+            *children.entry(parent.to_owned()).or_default() += 1;
+        }
+    }
+    for (dir, count) in children {
+        let name = dir.strip_prefix(&src).unwrap();
+        assert!(dir.join("mod.rs").is_file(), "{name:?} needs mod.rs");
+        assert!(!dir.with_extension("rs").exists(), "{name:?} has two roots");
+        assert!(name.components().count() <= 3, "{name:?} is too deep");
+        assert!((2..=12).contains(&count), "{name:?} has {count} children");
+    }
 }
 
 #[test]

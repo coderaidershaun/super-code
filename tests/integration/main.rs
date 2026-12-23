@@ -1,11 +1,9 @@
-//! Provides the integration tests: whole scenarios run through the `super-code`
-//! binary against fake vendors and real git — a run's life, the way into a job, a
-//! job from packets to its merged result, the clean pipeline and the codebase map —
-//! to support changes anywhere in super-code so that a flow a person or agent relies
-//! on fails here, at the step that broke.
+//! Provides CLI scenarios using Git and fake vendors, to support workflow changes so that tests
+//! catch failures at the step a person would run.
 
 mod apply;
 mod base;
+mod blocks;
 mod check;
 mod clean;
 mod codebase;
@@ -14,13 +12,18 @@ mod delegation;
 mod delivery;
 mod entry;
 mod languages;
+mod mail;
+mod master;
 mod messages;
 mod openings;
 mod packets;
 mod policy;
+mod recovery;
+mod revisions;
 mod runs;
 mod setup;
 mod smells;
+mod stop;
 #[allow(dead_code)]
 #[path = "../support/mod.rs"]
 mod support;

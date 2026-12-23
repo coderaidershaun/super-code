@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use super_code::commands::{
-    check, codebase, config, decision, halt, init, messages, orchestrators, packets, run, show,
-    start, tree, vendors, watch,
+    check, codebase, config, decision, halt, init, master, messages, orchestrators, packets, run,
+    show, start, tree, vendors, watch,
 };
 use super_code::error::{Error, HALT_EXIT};
 
@@ -35,12 +35,15 @@ enum Command {
     Show(show::ShowOptions),
     Sessions(messages::SessionsOptions),
     Message(messages::MessageOptions),
+    Reply(messages::ReplyOptions),
     Inbox(messages::InboxOptions),
     Vendors(vendors::VendorsOptions),
     Watch(watch::WatchOptions),
     Config(config::ConfigOptions),
     Decision(decision::DecisionOptions),
     Start(start::StartOptions),
+    Master(master::MasterOptions),
+    Resume(master::ResumeOptions),
     Orchestrators(orchestrators::OrchestratorsOptions),
     Init(init::InitOptions),
     Halt(halt::HaltOptions),
@@ -51,6 +54,9 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    if let Some(status) = run::vendor_entry() {
+        return status;
+    }
     let cli = Cli::parse();
     let here = PathBuf::from(".");
     // Every command but the outline of the folder works from the project.
@@ -68,12 +74,15 @@ fn main() -> ExitCode {
         Command::Show(options) => finish(show::run(&cwd, &options)),
         Command::Sessions(options) => finish(messages::sessions(&cwd, &options)),
         Command::Message(options) => finish(messages::send(&cwd, &options)),
+        Command::Reply(options) => finish(messages::reply(&cwd, &options)),
         Command::Inbox(options) => finish(messages::inbox(&cwd, &options)),
         Command::Vendors(options) => finish(vendors::run(&cwd, &options)),
         Command::Watch(options) => finish(watch::run(&cwd, &options)),
         Command::Config(options) => finish(config::run(&cwd, &options)),
         Command::Decision(options) => finish(decision::run(&cwd, options)),
         Command::Start(options) => finish(start::run(&cwd, options)),
+        Command::Master(options) => finish(master::run(&cwd, &options)),
+        Command::Resume(options) => finish(master::resume(&cwd, &options)),
         Command::Orchestrators(options) => finish(orchestrators::run(&cwd, &options)),
         Command::Init(options) => finish(init::run(&cwd, &options)),
         Command::Halt(options) => finish(halt::run(&cwd, &options)),

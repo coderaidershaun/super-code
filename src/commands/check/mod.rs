@@ -1,6 +1,5 @@
-//! Provides `super-code check`, the orchestrator's commands that run and record the
-//! checks of its validation, to support validation that the CLI enforces so that a
-//! job is done only when every must has passed.
+//! Provides packet validation commands, to support orchestrator review so that a packet can
+//! finish only when every must passes.
 
 mod rounds;
 mod run;
@@ -14,9 +13,9 @@ use super::store_options::StoreOptions;
 use crate::config::policy;
 use crate::error::Error;
 use crate::halt;
+use crate::packets::project_of_packet;
 use crate::packets::validation::{Level, Validation, has_anchor, paths_in};
-use crate::packets::{VALIDATION_FILE, file_hash, project_of_packet, read_validation};
-use crate::store::{CheckRecord, JobRecord, NewCheck, PacketField, PacketRecord, Store};
+use crate::store::{CheckRecord, JobRecord, NewCheck, PacketRecord, Store};
 
 /// Run and record the checks of a packet's validation; the job is done only when every must passes.
 #[derive(clap::Args)]
@@ -121,33 +120,7 @@ impl PacketPlace {
         let Some(packet) = store.packet_by_dir(&dir.display().to_string())? else {
             return Err(Error::PacketUnknown { dir: given });
         };
-        let validation_path = dir.join(VALIDATION_FILE);
-        if !validation_path.is_file() {
-            let message = format!("{} is gone", validation_path.display());
-            return Err(halt::raise(&store, "packet-missing", &message));
-        }
-        let Some(confirmed) = packet.validation_hash.clone() else {
-            return Err(Error::CheckRefused {
-                reason: format!(
-                    "packet {} of job {} is not ready; the lead runs `super-code packets ready` first",
-                    packet.id, packet.job
-                ),
-            });
-        };
-        if file_hash(&validation_path) != confirmed {
-            let message = format!(
-                "{} changed after `packets ready` showed it; the rules changed under the work",
-                validation_path.display()
-            );
-            return Err(halt::raise(&store, "validation-changed", &message));
-        }
-        let validation = read_validation(&validation_path).map_err(|error| {
-            halt::raise(
-                &store,
-                "packet-missing",
-                &format!("{}: {error}", validation_path.display()),
-            )
-        })?;
+        let validation = super::packets::confirmed_validation(&store, &packet)?;
         let Some(job) = store.job(&packet.job)? else {
             return Err(Error::PacketUnknown { dir: given });
         };
@@ -168,6 +141,7 @@ impl PacketPlace {
 
     /// Refuses a change to a packet whose work is over.
     fn refuse_unless_working(&self) -> Result<(), Error> {
+        super::master::allow_job(&self.store, &self.packet.job)?;
         if WORKING.contains(&self.packet.status.as_str()) {
             return Ok(());
         }
@@ -203,7 +177,11 @@ impl PacketPlace {
             if id == orchestrator {
                 return Ok(true);
             }
-            current = self.store.run(Some(id))?.resumed_from;
+            current = self
+                .store
+                .run(Some(id))?
+                .resumed_from
+                .filter(|previous| *previous < id);
         }
         Ok(false)
     }
@@ -216,7 +194,21 @@ impl PacketPlace {
         source: &str,
         phase: &str,
     ) -> Result<i64, Error> {
-        self.store.add_check(&NewCheck {
+        self.store
+            .add_check(&self.new_check(check_id, result, evidence, source, phase)?)
+    }
+
+    /// A block needs the same judgement as any other result, but must
+    /// commit it in the transaction that stops the packet.
+    fn new_check<'a>(
+        &'a self,
+        check_id: &'a str,
+        result: &'a str,
+        evidence: &'a str,
+        source: &'a str,
+        phase: &'a str,
+    ) -> Result<NewCheck<'a>, Error> {
+        Ok(NewCheck {
             job: &self.packet.job,
             packet: &self.packet.id,
             check_id,
@@ -248,12 +240,10 @@ impl PacketPlace {
     }
 
     pub(super) fn set_status(&self, status: &str) -> Result<(), Error> {
-        self.store.set_packet(
-            &self.packet.job,
-            &self.packet.id,
-            PacketField::Status,
-            &status,
-        )
+        if self.store.transition_packet(&self.packet, status)? {
+            return Ok(());
+        }
+        Err(self.packet.changed())
     }
 
     /// The variables a command check runs with.

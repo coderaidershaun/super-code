@@ -9,12 +9,22 @@ use crate::store::records::stored_count;
 use crate::vendors::event::Usage;
 
 impl Sqlite {
+    pub(in crate::store) fn note_vendor(&self, run: i64, pid: i64) -> Result<bool, Error> {
+        self.connection
+            .execute(
+                "UPDATE run SET vendor_pid = ?2 WHERE id = ?1 AND status = 'running'",
+                params![run, pid],
+            )
+            .map(|rows| rows == 1)
+            .map_err(|source| self.failure(source))
+    }
+
     /// Notes the tokens summed so far from the vendor's report of each model
     /// call. A run that has ended keeps the counts it ended with.
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn note_turns(&self, run: i64, usage: &Usage) -> Result<(), Error> {
+    pub(in crate::store) fn note_turns(&self, run: i64, usage: &Usage) -> Result<(), Error> {
         let noted = self.connection.execute(
             "UPDATE run SET tokens_input = ?2, tokens_output = ?3, tokens_cache_read = ?4, \
              tokens_cache_write = ?5, tokens_reasoning = ?6, tokens_from = 'turns' \
@@ -36,7 +46,11 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn note_skills_read(&self, run: i64, files: &[String]) -> Result<(), Error> {
+    pub(in crate::store) fn note_skills_read(
+        &self,
+        run: i64,
+        files: &[String],
+    ) -> Result<(), Error> {
         let files = serde_json::Value::from(files).to_string();
         let noted = self.connection.execute(
             "UPDATE run SET skills_read = ?2 WHERE id = ?1",
@@ -50,7 +64,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn kill_lost_run(&self, run: i64, seconds: f64) -> Result<(), Error> {
+    pub(in crate::store) fn kill_lost_run(&self, run: i64, seconds: f64) -> Result<(), Error> {
         let killed = self.connection.execute(
             "UPDATE run SET status = 'killed', \
              ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?2, 'unixepoch') \

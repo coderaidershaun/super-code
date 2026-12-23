@@ -1,11 +1,11 @@
-//! Provides `super-code packets ready` and `confirm`: the check of every packet, the
-//! fitting of its prompt, and the record of what may start, to support starting only
-//! what the screen showed so that a file changed since needs a new screen.
+//! Provides packet preparation and confirmation, to support review so that changed files
+//! require a new confirmation before launch.
 
 use std::fs;
 use std::path::Path;
 
 use super::super::fit::{self, Calls};
+use super::super::master::revisions;
 use super::super::orchestration::checked_table;
 use super::super::stdout::print_to_stdout;
 use super::choice;
@@ -61,7 +61,14 @@ fn faults_of(packet: &PacketRecord) -> Vec<String> {
 /// or confirmation would change them under the work, and put every packet
 /// back to `confirmed` whatever its orchestrator had reached.
 fn refuse_if_started(place: &JobPlace, store: &Store) -> Result<(), Error> {
-    let started = store.job(&place.job)?.is_some_and(|job| job.base.is_some());
+    let job = store.job(&place.job)?;
+    if job.as_ref().is_some_and(|job| job.status == "stopped") {
+        return Err(job_error(
+            &place.job,
+            "the job was stopped. Its work is kept",
+        ));
+    }
+    let started = job.is_some_and(|job| job.base.is_some());
     if !started {
         return Ok(());
     }
@@ -96,8 +103,10 @@ fn refuse_without_skills(place: &JobPlace, named: &[String]) -> Result<(), Error
 pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
     halt::refuse_if_open(store)?;
     refuse_if_started(place, store)?;
+    let revised = revisions::before_review(store, &place.job, &place.dir, false)?;
     let asked = checked_table(&place.project, store)?.confirm == Confirm::Person;
     let packets = packets_of(place, store)?;
+    super::new::require_complete(place, &packets)?;
     let faults: Vec<String> = packets.iter().flat_map(faults_of).collect();
     if !faults.is_empty() {
         print_to_stdout(&(faults.join("\n") + "\n"))?;
@@ -118,6 +127,7 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
             store,
             config,
             job: Some(&place.job),
+            generation: None,
             step: super::super::decision::step::FIT_JOB,
             subject: &subject,
         };
@@ -137,7 +147,11 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
             end.extend(choice::start_lines(&place.job, &hash[..SHORT_HASH]));
         }
     }
-    print_to_stdout(&screen(place, &packets, false, end))
+    print_to_stdout(&screen(place, &packets, false, end))?;
+    if revised {
+        revisions::reviewed(&place.dir)?;
+    }
+    Ok(())
 }
 
 /// What the job records as said when the table asks no one to approve.
@@ -151,12 +165,12 @@ fn record_ready(
     hash: &str,
     said: &str,
 ) -> Result<(), Error> {
-    store.confirm_job(&place.job, hash, said)?;
+    // The job is launchable only after every packet has its validation hash.
     for packet in packets {
         let validation = file_hash(&Path::new(&packet.dir).join(VALIDATION_FILE));
         store.confirm_packet(&packet.job, &packet.id, &validation)?;
     }
-    Ok(())
+    store.confirm_job(&place.job, hash, said)
 }
 
 /// Fits a packet's job.md into fitted.md, unless it was fitted as it is now.
@@ -183,11 +197,33 @@ fn fit_packet(
     {
         return Ok(());
     }
-    let mut fitted = fit::improve(calls, &setup.receiver, job.trim_end());
-    if fitted.record["how"] == "failed" {
-        let message = format!("{}: {}", packet.id, fitted.note);
-        return Err(halt::raise(store, "prompt-fit-failed", &message));
-    }
+    let mut fitted = match fit::try_improve(calls, &setup.receiver, job.trim_end()) {
+        Ok(fitted) => fitted,
+        Err(error) => {
+            if store.master_stopped(&packet.job)?
+                || store
+                    .job(&packet.job)?
+                    .is_some_and(|job| job.status == "stopped")
+            {
+                return Err(job_error(
+                    &packet.job,
+                    "stopped during preparation. The job files are kept",
+                ));
+            }
+            if let Error::NoDecision { run, .. } = &error
+                && let Some(reason) = store.run(Some(*run))?.interruption
+            {
+                return Err(Error::Paused {
+                    job: packet.job.clone(),
+                    run: *run,
+                    reason: reason.as_str(),
+                    command: "packets ready",
+                });
+            }
+            let message = format!("{}: {:#}", packet.id, anyhow::Error::new(error));
+            return Err(halt::raise(store, "prompt-fit-failed", &message));
+        }
+    };
     let text = format!("{}\n", fitted.prompt.trim_end());
     fitted.record["fit_context"] = setup.fit_context.clone();
     fitted.record["fitted_hash"] = sha256(text.as_bytes()).into();
@@ -206,7 +242,9 @@ pub(super) fn confirm(
 ) -> Result<(), Error> {
     let _lock = place.lock()?;
     refuse_if_started(place, store)?;
+    revisions::before_review(store, &place.job, &place.dir, true)?;
     let packets = packets_of(place, store)?;
+    super::new::require_complete(place, &packets)?;
     let now = job_hash(place, &packets);
     let given = hash.trim().to_lowercase();
     if given.len() < SHORT_HASH || !now.starts_with(&given) {

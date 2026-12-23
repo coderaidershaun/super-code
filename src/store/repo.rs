@@ -81,3 +81,22 @@ pub(super) fn host() -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "-".to_owned())
 }
+
+/// Process numbers are local to a boot. Keep only a fingerprint, scoped
+/// to this host. Unavailable identifiers fall back to process checks.
+pub(super) fn boot() -> Option<&'static str> {
+    static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BOOT.get_or_init(|| {
+        let id = crate::process::boot_id()?;
+        let name = host();
+        if id.trim().is_empty() || name == "-" {
+            return None;
+        }
+        Some(format!(
+            "{}:{}",
+            name,
+            crate::packets::sha256(id.trim().as_bytes())
+        ))
+    })
+    .as_deref()
+}

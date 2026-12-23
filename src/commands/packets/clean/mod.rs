@@ -29,6 +29,7 @@ use crate::packets::git::{self, GitError};
 use crate::packets::scope::{self, JobChange};
 use crate::store::{JobField, NewCleanStep, Store};
 pub(super) use delivery::{Delivery, finish, remove_result};
+pub(super) use ends::REPLAY;
 use gate::Gate;
 pub(in crate::commands) use orchestrate::CLEAN_ORCHESTRATION;
 pub(super) use report::{minutes, spend};
@@ -61,7 +62,7 @@ pub struct CleanOptions {
     #[arg(required = true)]
     job: Option<String>,
 
-    /// The config to read the purposes from [default: default]
+    /// The config to read the purposes from [default: job or local selection]
     #[arg(long, value_name = "NAME")]
     config: Option<String>,
 
@@ -183,25 +184,42 @@ pub(super) mod position {
 }
 
 /// # Errors
-/// The errors of [`clean`], of the orchestrator's commands, and of stdout.
+/// The errors of `clean`, of the orchestrator's commands, and of stdout.
 pub fn run(cwd: &Path, options: &CleanOptions) -> Result<(), Error> {
     let store = options.store.open(cwd)?;
-    let config = &crate::commands::profile::inherited(options.config.as_deref());
+    let config = &crate::commands::profile::inherited(cwd, options.config.as_deref())?;
     let Some(action) = &options.action else {
         let place = JobPlace::of(cwd, options.job.as_deref().unwrap_or_default())?;
+        crate::commands::master::allow_job(&store, &place.job)?;
+        if crate::halt::calling_run().is_some()
+            && store.master_for_job(&place.job)?.is_some()
+            && !crate::commands::master::caller_leads(&store, &place.job)?
+        {
+            return Err(job_error(
+                &place.job,
+                "only the interactive master or this job's code-lead can resume this cleanup",
+            ));
+        }
         let _lock = place.lock()?;
-        let config = crate::commands::profile::selected(&place.dir, options.config.as_deref())?;
+        let config = crate::commands::profile::selected(
+            &store,
+            &place.project,
+            &place.dir,
+            options.config.as_deref(),
+        )?;
         let cleaned = clean(&place, &store, &config)?;
         return print_to_stdout(&(cleaned.undone + &cleaned.report));
     };
     let (Action::Plan { job, .. } | Action::Keep { job, .. } | Action::Outcome { job, .. }) =
         action;
+    crate::commands::master::allow_job(&store, job)?;
     // The orchestrator works in the job's worktree: the store knows the
     // job's folder, .super-code/jobs/<N> in the project.
     let dir = store.job(job)?.map(|record| PathBuf::from(record.dir));
     let project = dir.as_deref().and_then(|dir| dir.ancestors().nth(3));
     let place = JobPlace::of(project.unwrap_or(cwd), job)?;
     let cleanup = Cleanup::open(&place, &store, config)?;
+    let _lock = crate::commands::run::Checkpoint::lock(&cleanup.folder)?;
     keep::refuse_unless_orchestrator(&cleanup)?;
     let text = match action {
         Action::Plan { plan, concerns, .. } => keep::plan(&cleanup, plan, concerns.as_deref())?,
@@ -222,6 +240,29 @@ pub fn run(cwd: &Path, options: &CleanOptions) -> Result<(), Error> {
 }
 
 impl<'a> Cleanup<'a> {
+    /// Preserve edits outside the scratch checkout before a rejected or
+    /// unsubmitted result is removed. Failure leaves that checkout intact.
+    fn save_patch(&self, tree: &Path, base: &str, name: &str) -> Result<PathBuf, Error> {
+        let failed = |error| super::merge::worktree_failed(self.store, &error);
+        let snapshot = git::work_tree(tree).map_err(failed)?;
+        let patch = git::git_raw(
+            tree,
+            &[
+                "diff",
+                "--binary",
+                "--no-ext-diff",
+                "--no-textconv",
+                base,
+                &snapshot,
+                "--",
+            ],
+        )
+        .map_err(failed)?;
+        let path = self.folder.join(name);
+        crate::commands::run::save_bytes(&path, &patch)?;
+        Ok(path)
+    }
+
     /// The clean-up of a job with a validated commit and its merged worktree.
     ///
     /// # Errors
@@ -317,21 +358,14 @@ impl<'a> Cleanup<'a> {
 /// and the errors of the store.
 pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cleaned, Error> {
     halt::refuse_if_open(store)?;
+    crate::commands::master::allow_job(store, &place.job)?;
+    runs::drain_previous(place, store)?;
+    crate::commands::run::require_idle(store, &place.job)?;
     if let Some(cleaned) = prepare::resume(place, store)? {
         return Ok(cleaned);
     }
-    let report_file = place.dir.join(REPORT_FILE);
-    if removed(store, &place.job)?
-        && let Ok(report) = fs::read_to_string(&report_file)
-    {
-        // The job's branch and worktree are gone, so its last report is shown as it was.
-        let (undone, replayed) = (String::new(), ends::Replayed::none());
-        return Ok(Cleaned {
-            undone,
-            report,
-            replayed,
-            prepared: false,
-        });
+    if let Some(cleaned) = report::resume(place, store)? {
+        return Ok(cleaned);
     }
     let cleanup = Cleanup::open(place, store, config)?;
     let recorded = store.clean_steps(&place.job)?;
@@ -346,6 +380,12 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
         let ran = orchestrate::orchestrate(&cleanup)?;
         cleanup.record("orchestrate", position::ORCHESTRATE, None, &ran)?;
     }
+    crate::commands::master::allow_job(store, &place.job)?;
+    if crate::commands::run::Checkpoint::read(&cleanup.folder)?
+        .is_some_and(|pending| pending.name == "orchestrator")
+    {
+        crate::commands::run::Checkpoint::complete(&cleanup.folder)?;
+    }
     prepare::account_for_commits(&cleanup)?;
     if apply == Apply::Ask {
         return prepare::prepare(&cleanup);
@@ -358,30 +398,8 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
             &apply_step(&cleanup, apply)?,
         )?;
     }
-    // What the result shows as not done is read from the job's branch, so before it goes.
-    let in_the_result = undone::in_the_result(&cleanup);
-    cleanup.record("remove", position::REMOVE, None, &ends::remove(&cleanup)?)?;
-    store.set_job(&place.job, JobField::Status, &"finished")?;
-    let undone = undone::section(&cleanup, in_the_result)?;
-    let mut report = report::report(&cleanup)?;
-    let replayed = match removed(store, &place.job)? {
-        true => ends::Replayed::of(&cleanup),
-        false => ends::Replayed::none(),
-    };
-    if replayed.is_removed() {
-        report = replayed.named(&report);
-    }
-    let saved = format!("{undone}{report}");
-    fs::write(&report_file, saved).map_err(|source| Error::Io {
-        path: report_file,
-        source,
-    })?;
-    Ok(Cleaned {
-        undone,
-        report,
-        replayed,
-        prepared: false,
-    })
+    ends::Replay::finish(&cleanup)?;
+    report::finish(&cleanup)
 }
 
 /// What a command is told once the job's worktrees are gone.

@@ -1,10 +1,11 @@
 //! Provides a credit-free walkthrough of the watch screens, to support a demo
 //! of a mixed-vendor job so that no checkout, store or account is needed.
 
-use super::data::{Decided, Details, JobData, Lead, PacketData, WatchData};
+use super::data::{Decided, Details, JobData, PacketData, WatchData};
 use super::nav::Key;
 use super::workflow::STEPS;
 use crate::commands::decision::step;
+use crate::commands::profile::Lead;
 use crate::store::RunRecord;
 
 pub(super) const BUILD: usize = 3;
@@ -121,11 +122,13 @@ pub(super) fn sample(done: usize) -> WatchData {
             planned: done >= 2,
             delivered: (done == STEPS.len()).then(|| "merged".into()),
             lead: Some(Lead {
+                session_id: None,
                 vendor: "codex".into(),
                 model: Some("gpt-6.2-sol".into()),
                 effort: Some("high".into()),
                 skills: vec!["agent-prompt-validation".into()],
             }),
+            ..Details::default()
         },
     );
     data
@@ -178,6 +181,7 @@ fn example(id: i64, purpose: &str, label: &str, live: bool) -> RunRecord {
         config: "codex-agy".into(),
         config_file: "config-codex-agy.yaml".into(),
         status: if live { "running" } else { "completed" }.into(),
+        interruption: None,
         skills,
         skills_version: None,
         skills_from: Some(if id == 6 { "caller" } else { "config" }.into()),
@@ -192,6 +196,7 @@ fn example(id: i64, purpose: &str, label: &str, live: bool) -> RunRecord {
         overridden: None,
         model_reported: None,
         session_id: Some(format!("example-session-{id}")),
+        native_session_ids: Vec::new(),
         resumed_from: None,
         started_at: format!("10:0{}", id.min(8)),
         ended_at: None,

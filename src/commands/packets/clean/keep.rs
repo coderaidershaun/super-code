@@ -1,14 +1,13 @@
-//! Provides the clean-up orchestrator's commands — its plan, the gate that keeps or
-//! discards a change, and each concern's outcome — to support an agent that plans the
-//! clean-up so that only a program decides what is committed, and every concern ends
-//! with a recorded word.
+//! Provides the cleanup plan and acceptance checks, to support agent-led reviews so that the
+//! CLI decides which changes to commit.
 
 use std::path::Path;
 
 use super::super::merge::{project_in, worktree_failed};
 use super::super::validated::subject_line;
-use super::{CLEAN_ORCHESTRATION, Cleanup, Done, Outcome, position, testing};
+use super::{Cleanup, Done, Outcome, position, testing};
 use crate::commands::codebase::{MAX_OPENING_LINES, opening_fault};
+use crate::commands::run::Checkpoint;
 use crate::error::Error;
 use crate::halt;
 use crate::packets::git::{self, Committed};
@@ -25,18 +24,9 @@ fn refused(reason: String) -> Error {
 /// [`Error::CheckRefused`] and the errors of the store.
 pub(super) fn refuse_unless_orchestrator(cleanup: &Cleanup<'_>) -> Result<(), Error> {
     let job = &cleanup.place.job;
-    let caller = match halt::calling_run() {
-        Some(run) => Some(cleanup.store.run(Some(run))?),
-        None => None,
-    };
-    let is_orchestrator = caller.is_some_and(|run| {
-        run.purpose == CLEAN_ORCHESTRATION && run.job.as_deref() == Some(job.as_str())
-    });
-    if !is_orchestrator {
-        return Err(refused(format!(
-            "only the clean-up orchestrator of job {job} records its clean-up"
-        )));
-    }
+    cleanup.store.close_abandoned_runs()?;
+    let sessions = cleanup.store.sessions(job)?;
+    Checkpoint::cleanup(&cleanup.folder, job, &sessions, halt::calling_run())?;
     let status = cleanup.store.job(job)?.map(|job| job.status);
     if status.as_deref() != Some("cleaning") {
         return Err(refused(format!("job {job} is not being cleaned up")));
@@ -133,15 +123,16 @@ fn runs_since_last_keep(
     cleanup: &Cleanup<'_>,
     kept: &[crate::store::CleanStep],
 ) -> Result<Vec<i64>, Error> {
-    let Some(orchestrator) = halt::calling_run() else {
-        return Ok(Vec::new());
-    };
+    let job = &cleanup.place.job;
+    let sessions = cleanup.store.sessions(job)?;
+    let pending = Checkpoint::cleanup(&cleanup.folder, job, &sessions, halt::calling_run())?;
     let earlier: Vec<i64> = kept
         .iter()
         .filter(|step| step.step.starts_with("keep-"))
         .flat_map(|step| step.runs.iter().copied())
         .collect();
-    let mut runs: Vec<i64> = super::report::below(cleanup.store, orchestrator)?
+    let mut runs: Vec<i64> = pending
+        .workers(&sessions)
         .iter()
         .filter(|run| run.status != "running" && !earlier.contains(&run.run))
         .map(|run| run.run)
@@ -228,6 +219,21 @@ pub(super) fn keep(
     outside: &[String],
 ) -> Result<String, Error> {
     concern_known(cleanup, concern)?;
+    if let Some(running) = cleanup
+        .store
+        .sessions(&cleanup.place.job)?
+        .iter()
+        .find(|run| {
+            run.status == "running"
+                && Some(run.run) != halt::calling_run()
+                && !crate::commands::run::is_lead(run)
+        })
+    {
+        return Err(refused(format!(
+            "run {} is still writing. Wait for it before keeping the change",
+            running.run
+        )));
+    }
     let tree = &cleanup.tree;
     let failed = |error| worktree_failed(cleanup.store, &error);
     let allowed = |path: &str| may_add(cleanup, outside, path);

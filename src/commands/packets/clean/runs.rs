@@ -1,7 +1,5 @@
-//! Provides the runs super-code starts itself at a job's end, each a `super-code run` it
-//! waits for, to support the clean-up's orchestrator, the apply's resolver and the fix of a
-//! must that fails on the merged tree on any vendor so that every such run is recorded,
-//! timed and costed like any other run.
+//! Provides managed agent runs, to support recovery so that cleanup
+//! and repairs can reuse completed work after a parent process exits.
 
 use std::fs::{self, File};
 use std::path::Path;
@@ -11,17 +9,52 @@ use std::time::{Duration, Instant};
 
 use super::super::JobPlace;
 use super::super::merge::project_in;
-use super::super::start::{recorded_run, this_binary};
 use super::Cleanup;
+use crate::commands::run::this_binary;
+use crate::commands::run::{Checkpoint, family, interrupted, require_idle};
 use crate::error::Error;
 use crate::halt;
-use crate::store::Store;
+use crate::store::{Session, Store};
 
-/// How a run ended.
+/// The completed turn and every attempt that contributed to it. A failure
+/// returns an error instead, leaving the checkpoint and files in place.
 pub(in crate::commands::packets) struct Ran {
     pub(in crate::commands::packets) run: i64,
-    pub(in crate::commands::packets) completed: bool,
-    pub(in crate::commands::packets) status: String,
+    pub(in crate::commands::packets) attempts: Vec<i64>,
+}
+
+fn outcome(pending: &Checkpoint, sessions: &[Session]) -> Result<Option<Ran>, Error> {
+    let turns = pending.turns(sessions);
+    let Some(last) = turns.last() else {
+        return Ok(None);
+    };
+    let members = family(sessions, last.run);
+    let interrupted = interrupted(&members);
+    if last.status != "completed" || interrupted.is_some() {
+        let run = interrupted.unwrap_or(last);
+        let command = if last.step.as_deref() == Some(crate::commands::run::MEND) {
+            "packets verify"
+        } else {
+            "clean"
+        };
+        return Err(Error::Paused {
+            job: pending.job.clone(),
+            run: run.run,
+            reason: run.interruption.map_or(
+                if run.status == "killed" {
+                    "killed"
+                } else {
+                    "failed"
+                },
+                |reason| reason.as_str(),
+            ),
+            command,
+        });
+    }
+    Ok(Some(Ran {
+        run: last.run,
+        attempts: turns.iter().map(|turn| turn.run).collect(),
+    }))
 }
 
 /// What a run that super-code starts itself works with.
@@ -112,25 +145,86 @@ pub(in crate::commands::packets) fn run_in(
         let path = path.to_path_buf();
         move |source| Error::Io { path, source }
     };
+    let job = &cleanup.place.job;
+    let project = project_in(tree, cleanup.place, cleanup.top);
+    let project = fs::canonicalize(&project).map_err(io(&project))?;
+    let sessions = cleanup.store.sessions(job)?;
+    let pending = match Checkpoint::read(cleanup.folder)? {
+        Some(saved) => {
+            if saved.job != *job
+                || saved.project != project
+                || saved.name != name
+                || saved.purpose != purpose
+                || saved.label != label
+                || saved.config != cleanup.config
+            {
+                return Err(super::super::job_error(
+                    job,
+                    "the pending step needs its original checkout, profile and assignment",
+                ));
+            }
+            // If the caller died after its agent finished, collect the
+            // existing result rather than running that agent twice.
+            match outcome(&saved, &sessions) {
+                Ok(Some(completed)) => return Ok(completed),
+                Ok(None) | Err(Error::Paused { .. }) => saved,
+                Err(error) => return Err(error),
+            }
+        }
+        None => {
+            let pending = Checkpoint {
+                job: job.clone(),
+                name: name.to_owned(),
+                label: label.to_owned(),
+                purpose: purpose.to_owned(),
+                config: cleanup.config.to_owned(),
+                project: project.clone(),
+                prompt: prompt.to_owned(),
+                after: sessions.last().map_or(0, |last| last.run),
+                launch: None,
+            };
+            pending.save(cleanup.folder)?;
+            pending
+        }
+    };
+    let (binary, path) = this_binary()?;
+    let mut command = Command::new(binary);
+    crate::commands::run::guard_launch(&mut command, cleanup.store, job)?;
+    command
+        .arg("run")
+        .arg("--checkpoint-after")
+        .arg(pending.after.to_string());
+    let mut prompt = pending.prompt.clone();
+    if let Some(previous) = pending.turns(&sessions).last() {
+        require_idle(cleanup.store, job)?;
+        command.arg("--resume").arg(previous.run.to_string());
+        // A provider can reject a saved conversation. After a failed
+        // continuation, the next explicit retry can use a new session.
+        let failed_resume = previous.resumed_from.is_some()
+            && previous.status == "failed"
+            && previous.interruption.is_none();
+        if previous.session_id.is_none() || failed_resume {
+            command.arg("--fresh");
+        }
+        prompt.push_str(&format!(
+            "\n\nContinue the interrupted step from run {}. Use `super-code sessions {job}` to find all prior agents, \
+             `super-code show <RUN>` to review their results, `super-code inbox --peek <RUN>` for pending notes and `git status` for edits. \
+             Preserve existing edits and finish only outstanding work.\n", previous.run
+        ));
+    } else {
+        command.args(["--purpose", purpose, "--config", cleanup.config]);
+        if let Some(step) = step {
+            command.args(["--step", step]);
+        }
+    }
     let prompt_path = file("md");
     fs::write(&prompt_path, prompt).map_err(io(&prompt_path))?;
     let log = File::create(file("jsonl")).map_err(io(&file("jsonl")))?;
     let errors = File::create(file("stderr")).map_err(io(&file("stderr")))?;
-    let (binary, path) = this_binary()?;
-    // The project's folder holds its configs, and is where the orchestrators
-    // worked: it is the worktree unless the project is inside a larger repository.
-    let project = project_in(tree, cleanup.place, cleanup.top);
-    let mut command = Command::new(&binary);
-    command.arg("run");
-    command
-        .args(["--purpose", purpose, "--config", cleanup.config])
+    let status = command
         .args(["--label", label])
         .arg("--cwd")
-        .arg(&project);
-    if let Some(step) = step {
-        command.args(["--step", step]);
-    }
-    let status = command
+        .arg(&project)
         .args(["--timeout", &seconds.to_string()])
         .arg("--prompt-file")
         .arg(&prompt_path)
@@ -150,7 +244,13 @@ pub(in crate::commands::packets) fn run_in(
             source,
         })?;
     halt::refuse_if_open(cleanup.store)?;
-    let Some(run) = recorded_run(&file("jsonl")) else {
+    cleanup.store.close_abandoned_runs()?;
+    let after = cleanup.store.sessions(job)?;
+    let launched = pending.turns(&after).last().map(|run| run.run);
+    if launched.is_none() || launched == pending.turns(&sessions).last().map(|run| run.run) {
+        if let Some(stop) = cleanup.store.run_stop(job, None, 0, None)? {
+            return Err(super::super::job_error(job, stop.reason()));
+        }
         let said = fs::read_to_string(file("stderr")).unwrap_or_default();
         let message = format!(
             "the run {name} of job {} did not start ({status}): {}",
@@ -158,67 +258,87 @@ pub(in crate::commands::packets) fn run_in(
             said.trim().replace('\n', " ")
         );
         return Err(halt::raise(cleanup.store, "clean-run-failed", &message));
-    };
-    let record = cleanup.store.run(Some(run))?;
-    Ok(Ran {
-        run,
-        completed: record.status == "completed",
-        status: record.status,
-    })
+    }
+    outcome(&pending, &after)?
+        .ok_or_else(|| super::super::job_error(job, "the recorded turn is missing"))
 }
 
 /// How long a run that was told to stop is waited for: it ends its vendor
 /// and the tools the vendor started first.
 const STOP_WAIT: Duration = Duration::from_secs(30);
 
-/// True when process `pid` runs this program. A recorder that was killed
-/// leaves its record open, and its number may by now be another program's.
-fn is_recorder(pid: i64) -> bool {
-    let own = std::env::current_exe().ok();
-    let Some(own) = own.as_deref().and_then(Path::file_name) else {
-        return false;
+/// The parent CLI may have died before draining a failed cleanup. Only
+/// workers under the last recorded, ended owner belong to that cleanup.
+pub(super) fn drain_previous(place: &JobPlace, store: &Store) -> Result<(), Error> {
+    let folder = place.dir.join("clean");
+    let Some(saved) = Checkpoint::read(&folder)? else {
+        return Ok(());
     };
-    Command::new("ps")
-        .args(["-o", "comm=", "-p", &pid.to_string()])
-        .output()
-        .is_ok_and(|ps| {
-            let command = String::from_utf8_lossy(&ps.stdout);
-            Path::new(command.trim()).file_name() == Some(own)
-        })
+    if saved.purpose != super::orchestrate::CLEAN_ORCHESTRATION || saved.job != place.job {
+        return Ok(());
+    }
+    store.close_abandoned_runs()?;
+    let sessions = store.sessions(&place.job)?;
+    if let Some(owner) = saved.turns(&sessions).last()
+        && owner.status != "running"
+    {
+        let (_, live) = stop_below(place, store, owner.run)?;
+        if !live.is_empty() {
+            return Err(super::super::job_error(
+                &place.job,
+                &format!(
+                    "cleanup is still stopping runs {live:?}. Inspect `super-code sessions {}`",
+                    place.job
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
-/// Stops every run still at work below `run`, the agents it started and
-/// theirs, and returns them, and with them those that did not stop in time.
-/// The run above them has ended, so nobody reads what they would still
-/// write. Each is told as a person's interrupt tells it, so it ends its
-/// vendor and keeps its record.
-///
-/// # Errors
-/// The errors of the store.
-pub(super) fn stop_below(cleanup: &Cleanup<'_>, run: i64) -> Result<(Vec<i64>, Vec<i64>), Error> {
-    let store = cleanup.store;
-    let live = || -> Result<Vec<(i64, i64)>, Error> {
-        store.close_abandoned_runs()?;
-        Ok(super::report::below(store, run)?
-            .iter()
-            .filter(|below| below.status == "running" && is_recorder(below.recorder_pid))
-            .map(|below| (below.run, below.recorder_pid))
-            .collect())
-    };
-    let ids = |runs: Vec<(i64, i64)>| runs.into_iter().map(|(run, _)| run).collect();
-    let found = live()?;
-    for (_, pid) in &found {
-        let _ = Command::new("kill")
-            .args(["-s", "TERM", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
+/// Stop every worker of this cleanup through its own recorder. A missing
+/// recorder cannot acknowledge a stop, so the checkout stays reserved until
+/// its vendor group has also gone.
+pub(super) fn stop_below(
+    place: &JobPlace,
+    store: &Store,
+    run: i64,
+) -> Result<(Vec<i64>, Vec<i64>), Error> {
+    let job = &place.job;
+    let folder = place.dir.join("clean");
     let deadline = Instant::now() + STOP_WAIT;
-    let mut still = found.clone();
-    while !still.is_empty() && Instant::now() < deadline {
+    // Finish any in-flight writer registration before taking the first
+    // snapshot. After this point the exited owner cannot admit more work.
+    let _lock = loop {
+        if let Some(lock) = crate::store::place::try_lock_folder(&folder)? {
+            break lock;
+        }
+        if Instant::now() >= deadline {
+            return Err(super::super::job_error(
+                job,
+                "the clean-up folder is still busy",
+            ));
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    let mut requested = Vec::new();
+    loop {
+        store.close_abandoned_runs()?;
+        let sessions = store.sessions(job)?;
+        let live: Vec<_> = family(&sessions, run)
+            .into_iter()
+            .filter(|worker| worker.run != run && worker.status == "running")
+            .map(|worker| worker.run)
+            .collect();
+        for &worker in &live {
+            if !requested.contains(&worker) {
+                store.stop_worker(job, worker)?;
+                requested.push(worker);
+            }
+        }
+        if live.is_empty() || Instant::now() >= deadline {
+            return Ok((requested, live));
+        }
         thread::sleep(Duration::from_millis(200));
-        still = live()?;
     }
-    Ok((ids(found), ids(still)))
 }

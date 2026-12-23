@@ -3,6 +3,7 @@
 
 pub mod orchestration;
 pub mod policy;
+mod presets;
 pub mod prompt;
 pub mod root;
 pub mod switches;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::vendors::{Effort, Refusal, Request, VendorName};
+pub(crate) use presets::Preset;
 
 /// The folder of a project that holds its configs, its job folders and its database settings.
 pub const FOLDER: &str = ".super-code";
@@ -33,7 +35,6 @@ pub fn tier_purpose(tier: &str) -> String {
 }
 const DEFAULT_TEXT: &str = include_str!("default.yaml");
 pub const MIXED_PROFILE: &str = "codex-agy";
-const MIXED_TEXT: &str = include_str!("codex-agy.yaml");
 
 /// Whether `text` is the default config exactly as `super-code` writes it.
 #[must_use]
@@ -95,6 +96,9 @@ pub enum ConfigError {
         #[source]
         source: std::io::Error,
     },
+
+    #[error("{} already holds different routes. Rename it or choose another profile to preserve your edits", path.display())]
+    ProfileConflict { path: PathBuf },
 
     #[error("{} is not a valid config", path.display())]
     Parse {
@@ -186,14 +190,7 @@ impl Configs {
     /// # Errors
     /// Returns the path of any file that could not be written.
     pub fn write_mixed(&self) -> Result<(&'static str, bool), ConfigError> {
-        let path = self.path(DEFAULT_NAME);
-        let name =
-            if !path.exists() || fs::read_to_string(path).is_ok_and(|text| text == MIXED_TEXT) {
-                DEFAULT_NAME
-            } else {
-                MIXED_PROFILE
-            };
-        Ok((name, self.write_missing(name, MIXED_TEXT)?))
+        self.install(Preset::CodexAgy)
     }
 
     fn write_missing(&self, name: &str, text: &str) -> Result<bool, ConfigError> {
@@ -329,7 +326,10 @@ impl Configs {
         }
         // A config written by an older super-code lacks the purposes added
         // since, such as the tiers; the binary's own default answers them.
-        if let Some(agent) = built_in_purposes().remove(purpose) {
+        // An older profile without a challenger must keep its own frontier.
+        if purpose != "tier-challenger"
+            && let Some(agent) = built_in_purposes().remove(purpose)
+        {
             return Ok(resolved("built-in", agent));
         }
         Err(ConfigError::NoPurpose {

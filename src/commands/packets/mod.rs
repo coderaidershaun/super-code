@@ -1,20 +1,20 @@
-//! Provides `super-code packets`, the lead's commands that give each orchestrator
-//! its job, prompt and validation and start it, to support validation shown to the
-//! person once so that every orchestrator is held to what the screen showed.
+//! Provides the packet workflow, to support parallel jobs so that each orchestrator works
+//! against the validation the person confirmed.
 
 pub(super) mod artefacts;
 pub(super) mod choice;
 pub mod clean;
 mod delegation;
+mod launch;
 mod mend;
 mod merge;
 mod new;
 mod ready;
 mod screen;
-pub(super) mod start;
 mod validated;
 mod verify;
-mod wait;
+
+pub(in crate::commands) use launch::{ATTEMPTS, attempts, settled_status};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,16 @@ use super::profile;
 use super::store_options::StoreOptions;
 use crate::error::Error;
 use crate::packets::job_dir;
-use crate::store::Store;
+use crate::store::{PacketRecord, Store};
+
+/// Only packets with a final judgement can be merged and verified.
+pub(in crate::commands) fn finished(status: &str) -> bool {
+    matches!(status, "done" | "done_with_shortfalls")
+}
+
+pub(in crate::commands) fn all_finished(packets: &[PacketRecord]) -> bool {
+    !packets.is_empty() && packets.iter().all(|packet| finished(&packet.status))
+}
 
 /// Give each orchestrator of a job its packet — job, fitted prompt and validation — and start it.
 #[derive(clap::Args)]
@@ -67,7 +76,7 @@ enum Action {
     /// Check every packet, fit its prompt, and print the screen
     Ready {
         job: String,
-        /// The config to read the purposes from [default: default]
+        /// The config to read the purposes from [default: job or local selection]
         #[arg(long, value_name = "NAME")]
         config: Option<String>,
     },
@@ -84,9 +93,12 @@ enum Action {
     /// Start one orchestrator for each packet of a job made ready, each as a detached run
     Start {
         job: String,
-        /// The config to read the purposes from [default: default]
+        /// The config to read the purposes from [default: job or local selection]
         #[arg(long, value_name = "NAME")]
         config: Option<String>,
+        /// Reopen a paused packet with its work and history in a new vendor session
+        #[arg(long)]
+        fresh: bool,
     },
     /// Wait until every orchestrator of the job has ended, or the request stops
     Wait {
@@ -95,8 +107,13 @@ enum Action {
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
     },
-    /// Stop every orchestrator of the job, at the person's word
-    Stop { job: String },
+    /// Permanently stop the job and wait for its agents to exit
+    Stop {
+        job: String,
+        /// Report any remaining runs after this many seconds. A zero checks once.
+        #[arg(long, value_name = "SECONDS", default_value_t = 30)]
+        timeout: u64,
+    },
     /// Merge the branch of every finished orchestrator into one tree, from the base
     Merge {
         job: String,
@@ -107,7 +124,7 @@ enum Action {
     /// Recheck the merged tree, commit and clean the work, then show delivery options
     Verify {
         job: String,
-        /// The config to read the clean-up's purposes from [default: default]
+        /// The config to read the clean-up's purposes from [default: job or local selection]
         #[arg(long, value_name = "NAME")]
         config: Option<String>,
     },
@@ -145,14 +162,42 @@ impl JobPlace {
     /// Only one process should prepare, remove or deliver this job at a time.
     /// A file lock on the folder goes away even if the process is killed.
     pub(super) fn lock(&self) -> Result<fs::File, Error> {
-        let file = fs::File::open(&self.dir).map_err(|source| Error::Io {
-            path: self.dir.clone(),
-            source,
-        })?;
-        file.try_lock().map_err(|error| {
-            job_error(&self.job, &format!("cannot lock the job folder: {error}"))
-        })?;
-        Ok(file)
+        self.try_lock()?.ok_or_else(|| {
+            job_error(
+                &self.job,
+                "cannot lock the job folder while another command is using it",
+            )
+        })
+    }
+
+    /// A waiter can retry contention. Permission and device errors still
+    /// need to reach the lead immediately.
+    pub(super) fn try_lock(&self) -> Result<Option<fs::File>, Error> {
+        crate::store::place::try_lock_folder(&self.dir)
+    }
+
+    /// Jobs have separate folders but share the person's checkout. Keep
+    /// its branch stable while taking a base or installing a result.
+    pub(super) fn checkout_lock(&self, store: &Store) -> Result<fs::File, Error> {
+        use std::time::{Duration, Instant};
+
+        let top = crate::packets::git::main_top(&self.project)
+            .map_err(|e| job_error(&self.job, &e.to_string()))?;
+        let start = Instant::now();
+        loop {
+            if let Some(lock) = crate::store::place::try_lock_folder(&top)? {
+                crate::halt::refuse_if_open(store)?;
+                super::master::allow_job(store, &self.job)?;
+                return Ok(lock);
+            }
+            if start.elapsed() >= Duration::from_secs(3) {
+                return Err(job_error(
+                    &self.job,
+                    "another job is using the checkout. Retry this command after it finishes",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// # Errors
@@ -195,36 +240,134 @@ pub(super) fn job_error(job: &str, problem: &str) -> Error {
 /// The errors of each step.
 pub fn run(cwd: &Path, options: &PacketsOptions) -> Result<(), Error> {
     let store = options.store.open(cwd)?;
+    let job = match &options.action {
+        Action::New { job }
+        | Action::Ready { job, .. }
+        | Action::Confirm { job, .. }
+        | Action::Start { job, .. }
+        | Action::Wait { job, .. }
+        | Action::Stop { job, .. }
+        | Action::Merge { job, .. }
+        | Action::Verify { job, .. }
+        | Action::Finish { job, .. }
+        | Action::Remove { job, .. }
+        | Action::Show { job, .. } => job,
+    };
+    if !matches!(
+        options.action,
+        Action::Show { .. } | Action::Wait { .. } | Action::Stop { .. }
+    ) {
+        super::master::allow_job(&store, job)?;
+    }
+    authorize(&store, job, &options.action)?;
     match &options.action {
         Action::New { job } => new::run(&JobPlace::of(cwd, job)?, &store),
         Action::Ready { job, config } => {
             let place = JobPlace::of(cwd, job)?;
             // Keep the fitted files, setup and selected profile in one launch.
             let _lock = place.lock()?;
-            let config = profile::selected(&place.dir, config.as_deref())?;
-            ready::ready(&place, &store, &config)?;
-            profile::remember(&place.dir, &config)
+            let config = profile::selected(&store, &place.project, &place.dir, config.as_deref())?;
+            let result = ready::ready(&place, &store, &config);
+            if matches!(result, Ok(()) | Err(Error::Paused { .. })) {
+                profile::remember(&place.dir, &config)?;
+            }
+            result
         }
         Action::Confirm { job, hash, said } => {
             ready::confirm(&JobPlace::of(cwd, job)?, &store, hash, said)
         }
-        Action::Start { job, config } => {
+        Action::Start { job, config, fresh } => {
             let place = JobPlace::of(cwd, job)?;
-            let config = profile::selected(&place.dir, config.as_deref())?;
-            start::start(&place, &store, &config)
+            let config = profile::selected(&store, &place.project, &place.dir, config.as_deref())?;
+            launch::start(&place, &store, &config, *fresh)
         }
-        Action::Wait { job, timeout } => wait::wait(&JobPlace::of(cwd, job)?, &store, *timeout),
-        Action::Stop { job } => wait::stop(&JobPlace::of(cwd, job)?, &store),
+        Action::Wait { job, timeout } => launch::wait(&JobPlace::of(cwd, job)?, &store, *timeout),
+        Action::Stop { job, timeout } => launch::stop(&JobPlace::of(cwd, job)?, &store, *timeout),
         Action::Merge { job, resume } => merge::merge(&JobPlace::of(cwd, job)?, &store, *resume),
         Action::Verify { job, config } => {
             let place = JobPlace::of(cwd, job)?;
-            let config = profile::selected(&place.dir, config.as_deref())?;
+            let config = profile::selected(&store, &place.project, &place.dir, config.as_deref())?;
             verify::verify(&place, &store, &config)
         }
         Action::Finish { job, choice } => clean::finish(&JobPlace::of(cwd, job)?, &store, *choice),
         Action::Remove { job, force } => merge::remove(&JobPlace::of(cwd, job)?, &store, *force),
         Action::Show { job, all } => screen::show(&JobPlace::of(cwd, job)?, &store, *all),
     }
+}
+
+/// A lead owns one job through verification. Only the person at the
+/// master may confirm, abandon, remove or deliver the result.
+fn authorize(store: &Store, job: &str, action: &Action) -> Result<(), Error> {
+    let Some(caller) = crate::halt::calling_run() else {
+        return Ok(());
+    };
+    let run = store.run(Some(caller))?;
+    let managed =
+        store.master_for_job(job)?.is_some() || run.step.as_deref() == Some(super::run::PLAN);
+    if !managed {
+        return Ok(());
+    }
+    if run.job.as_deref() == Some(job) && matches!(action, Action::Show { .. }) {
+        return Ok(());
+    }
+    if matches!(
+        action,
+        Action::Confirm { .. }
+            | Action::Stop { .. }
+            | Action::Finish { .. }
+            | Action::Remove { .. }
+    ) {
+        return Err(job_error(
+            job,
+            "only the interactive master can make that decision",
+        ));
+    }
+    if super::master::caller_leads(store, job)? {
+        return Ok(());
+    }
+    Err(job_error(
+        job,
+        "only the interactive master or this job's code-lead can control this job",
+    ))
+}
+
+/// Parse exactly the bytes whose digest the lead confirmed. Every phase
+/// uses this guard before executing commands supplied by a packet.
+pub(super) fn confirmed_validation(
+    store: &Store,
+    packet: &crate::store::PacketRecord,
+) -> Result<crate::packets::validation::Validation, Error> {
+    use crate::halt;
+    let path = Path::new(&packet.dir).join(crate::packets::VALIDATION_FILE);
+    let data = fs::read(&path).map_err(|error| {
+        halt::raise(
+            store,
+            "packet-missing",
+            &format!("{} is gone or unreadable: {error}", path.display()),
+        )
+    })?;
+    let Some(expected) = &packet.validation_hash else {
+        return Err(Error::CheckRefused {
+            reason: format!(
+                "packet {} of job {} is not ready; the lead runs `super-code packets ready` first",
+                packet.id, packet.job
+            ),
+        });
+    };
+    if crate::packets::sha256(&data) != *expected {
+        let message = format!(
+            "{} changed after `packets ready` showed it; the rules changed under the work",
+            path.display()
+        );
+        return Err(halt::raise(store, "validation-changed", &message));
+    }
+    serde_yaml_ng::from_slice(&data).map_err(|error| {
+        halt::raise(
+            store,
+            "packet-missing",
+            &format!("{}: {error}", path.display()),
+        )
+    })
 }
 
 /// The packets of a job, or why there are none.

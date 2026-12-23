@@ -49,6 +49,12 @@ fn first_merge_preserves_ignored_staged_and_unstaged_files() {
     fake.rejects(MERGE, "cannot lock the job folder");
     drop(folder);
 
+    let other_job = fs::File::open(fake.work()).unwrap();
+    other_job.try_lock().unwrap();
+    fake.rejects(MERGE, "another job is using the checkout");
+    drop(other_job);
+    status(&fake, "awaiting_delivery");
+
     assert!(!fake.project_file("greet.sh").exists());
     let refs = fake.git("for-each-ref --format=%(refname) refs/heads");
     assert_eq!(refs, "refs/heads/super-code/1/result\n");

@@ -1,10 +1,14 @@
-//! Provides the report of a job's clean-up, built from the store's records, to support
-//! one account for the person of its plan, each change kept or discarded, each concern's
-//! outcome and the cost, so that the lead shows it unchanged.
+//! Provides a cleanup report from stored decisions, to support handoff so that the lead can
+//! show outcomes, changes and cost together.
 
-use super::Cleanup;
+use std::fs;
+
+use super::super::merge::started;
+use super::super::{JobPlace, job_error};
+use super::{Cleaned, Cleanup, Done, REPORT_FILE, ends, position, prepare, undone};
+use crate::commands::run::save_bytes;
 use crate::error::Error;
-use crate::store::RunRecord;
+use crate::store::{JobField, RunRecord, Store};
 
 /// `4m32s`.
 pub(in crate::commands::packets) fn minutes(ms: i64) -> String {
@@ -42,22 +46,15 @@ fn runs_text(runs: &[RunRecord]) -> String {
 
 /// Every run below `run`, the runs its agent started and theirs.
 pub(super) fn below(store: &crate::store::Store, run: i64) -> Result<Vec<RunRecord>, Error> {
-    let recent = store.runs(None, 500)?;
-    let mut ids = vec![run];
-    let mut at = 0;
-    while let Some(parent) = ids.get(at).copied() {
-        ids.extend(
-            recent
-                .iter()
-                .filter(|child| child.parent == Some(parent))
-                .map(|child| child.run),
-        );
-        at += 1;
-    }
-    Ok(recent
+    let Some(job) = store.run(Some(run))?.job else {
+        return Ok(Vec::new());
+    };
+    let sessions = store.sessions(&job)?;
+    crate::commands::run::family(&sessions, run)
         .into_iter()
-        .filter(|child| child.run != run && ids.contains(&child.run))
-        .collect())
+        .filter(|child| child.run != run)
+        .map(|child| store.run(Some(child.run)))
+        .collect()
 }
 
 /// # Errors
@@ -97,23 +94,29 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
                     // The agents below it run inside its time.
                     wall += record.elapsed_ms;
                     runs.push(record);
+                }
+                let owners = runs_text(&runs);
+                for run in &step.runs {
                     runs.extend(below(store, *run)?);
                 }
                 let line = format!(
                     "orchestrator ({}, {}, {}, {}): {}; it started {} agent run(s)",
                     super::CLEAN_ORCHESTRATION,
-                    runs_text(&runs[..runs.len().min(1)]),
+                    owners,
                     minutes(wall),
                     spend(&runs),
                     step.detail,
-                    runs.len().saturating_sub(1),
+                    runs.len().saturating_sub(step.runs.len()),
                 );
                 all_runs.extend(runs);
                 line
             }
             "plan" => format!("plan: {}", step.detail.replace('\n', " ")),
             "stopped" => step.detail.clone(),
-            "push" | "apply" | "remove" => {
+            // A previous attempt may have kept the worktrees. Append only
+            // this attempt's removal outcome once it is known.
+            "remove" => continue,
+            "push" | "apply" => {
                 ends.push_str(&step.detail);
                 ends.push('\n');
                 continue;
@@ -155,4 +158,97 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
         all_runs.len()
     ));
     Ok(text)
+}
+
+/// Save everything that requires the merged tree before removing it. The
+/// removal receipt replaces this draft only once the final report is safe.
+pub(super) fn finish(cleanup: &Cleanup<'_>) -> Result<Cleaned, Error> {
+    let place = cleanup.place;
+    let store = cleanup.store;
+    let mut cleaned = Cleaned {
+        undone: undone::section(cleanup, undone::in_the_result(cleanup))?,
+        report: report(cleanup)?,
+        replayed: ends::Replayed::none(),
+        prepared: false,
+    };
+    let outcome = match ends::kept(cleanup)? {
+        Some(kept) => kept,
+        None => {
+            cleaned.replayed = ends::Replayed::of(cleanup);
+            cleaned.report = cleaned.replayed.named(&cleaned.report);
+            let draft = format!("{}{}", cleaned.undone, cleaned.report);
+            prepare::record(place, store, "remove", position::REMOVE, "removing", &draft)?;
+            ends::remove(place, store, &cleanup.top)?
+        }
+    };
+    save(place, store, cleaned, outcome)
+}
+
+fn save(
+    place: &JobPlace,
+    store: &Store,
+    mut cleaned: Cleaned,
+    outcome: Done,
+) -> Result<Cleaned, Error> {
+    cleaned.report.push_str(&outcome.detail);
+    cleaned.report.push('\n');
+    let saved = format!("{}{}", cleaned.undone, cleaned.report);
+    save_bytes(&place.dir.join(REPORT_FILE), saved.as_bytes())?;
+    prepare::record(
+        place,
+        store,
+        "remove",
+        position::REMOVE,
+        outcome.status,
+        &outcome.detail,
+    )?;
+    store.set_job(&place.job, JobField::Status, &"finished")?;
+    Ok(cleaned)
+}
+
+/// A retry after removal needs only the draft or the completed report.
+/// Never reopen the checkout or apply the commits a second time.
+pub(super) fn resume(place: &JobPlace, store: &Store) -> Result<Option<Cleaned>, Error> {
+    let steps = store.clean_steps(&place.job)?;
+    let Some(step) = steps
+        .iter()
+        .find(|s| s.step == "remove" && matches!(s.status.as_str(), "removing" | "removed"))
+    else {
+        return Ok(None);
+    };
+    let Some(job) = store.job(&place.job)? else {
+        return Err(job_error(&place.job, "missing cleanup record"));
+    };
+    // Older jobs have no mode snapshot. They still need the apply receipt.
+    let applied = job
+        .apply_mode
+        .as_deref()
+        .is_none_or(|mode| mode == "commit")
+        && steps
+            .iter()
+            .any(|s| s.step == "apply" && s.status == "applied");
+    match job.status.as_str() {
+        "cleaning" if applied => {}
+        "finished" if step.status == "removed" => {}
+        "removed" => return Err(job_error(&place.job, "the job was explicitly removed")),
+        "stopped" => return Err(job_error(&place.job, "the job has stopped")),
+        _ => return Err(job_error(&place.job, "cannot confirm the applied cleanup")),
+    }
+    let cleaned = |report| Cleaned {
+        undone: String::new(),
+        report,
+        replayed: ends::Replayed::none(),
+        prepared: false,
+    };
+    if step.status == "removing" {
+        let (_, top) = started(place, store)?;
+        let outcome = ends::remove(place, store, &top)?;
+        return save(place, store, cleaned(step.detail.clone()), outcome).map(Some);
+    }
+    let path = place.dir.join(REPORT_FILE);
+    let report = fs::read_to_string(&path).map_err(|source| Error::Io { path, source })?;
+    if job.status == "cleaning" {
+        store.set_job(&place.job, JobField::Status, &"finished")?;
+    }
+    Ok(Some(cleaned(report)))
 }

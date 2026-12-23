@@ -1,6 +1,5 @@
-//! Provides the gate of each clean-up change: the command checks of every packet, run
-//! again on the job's branch, to support a clean-up that may not change what the code
-//! does so that a change is kept only when a program says behaviour held.
+//! Provides command checks on the merged branch, to support cleanup so that each proposed
+//! change must still pass every packet's requirements.
 
 use std::path::{Path, PathBuf};
 
@@ -8,7 +7,6 @@ use crate::error::Error;
 use crate::halt;
 use crate::packets::runner::{Place, run_check};
 use crate::packets::validation::{Check, Level};
-use crate::packets::{VALIDATION_FILE, read_validation};
 use crate::store::{PacketRecord, Store};
 
 /// One command check that holds a clean-up change.
@@ -40,9 +38,7 @@ impl Gate {
         };
         for packet in packets {
             let dir = PathBuf::from(&packet.dir);
-            let validation = read_validation(&dir.join(VALIDATION_FILE)).map_err(|error| {
-                halt::raise(store, "packet-missing", &format!("{}: {error}", packet.dir))
-            })?;
+            let validation = super::super::confirmed_validation(store, packet)?;
             let records = store.checks(&packet.job, &packet.id)?;
             for (level, check) in validation.checks() {
                 let passed_on_merge = records

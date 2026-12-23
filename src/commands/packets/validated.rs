@@ -137,6 +137,7 @@ fn commit_subject(
             retries: 0,
             timeout_seconds: Some(90),
             job: Some(&place.job),
+            generation: None,
         },
     );
     let run = match result {
@@ -233,6 +234,10 @@ pub(super) fn commit(
     let branch = format!("super-code/{}/merged", place.job);
     let (title, note) = commit_subject(place, store, config, merged, base)?;
     let text = message(place, &title, tallies, &new_files(place, merged, base));
+    // The lead can stop while the checks or commit subject are being prepared.
+    if let Some(stop) = store.run_stop(&place.job, None, 0, None)? {
+        return Err(super::job_error(&place.job, stop.reason()));
+    }
     let committed = git::commit_change(merged, base, &text)
         .map_err(|error| super::merge::worktree_failed(store, &error))?;
     match committed {

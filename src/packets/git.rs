@@ -1,7 +1,5 @@
-//! Provides the git steps of a job — the base snapshot, worktrees, commits and
-//! merges — to support orchestrators that work in their own copies so that no agent
-//! writes into the person's working tree, and the person's index and branch are
-//! never touched.
+//! Provides Git snapshots, worktrees and commits, to support isolated jobs
+//! so that agents work away from the person's checkout and index.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -168,12 +166,23 @@ pub fn work_tree(dir: &Path) -> Result<String, GitError> {
     // A copy of the index of `dir` is the start: with an empty one, `add -A`
     // would leave out every tracked file that an ignore rule matches, and a
     // snapshot would delete it from the job's branch.
-    if let Ok(own) = git(
+    let own = git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-    ) {
-        // A repository with no index yet has nothing tracked to keep.
-        let _ = fs::copy(own, &index);
+    )?;
+    // An unborn repository can have no index yet. Other failures must
+    // stop the snapshot before it silently omits ignored, tracked files.
+    if let Err(error) = fs::copy(&own, &index)
+        && (error.kind() != std::io::ErrorKind::NotFound
+            || fs::symlink_metadata(&own).is_ok()
+            || git(dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok())
+    {
+        let _ = fs::remove_file(&index);
+        return Err(GitError {
+            args: "add -A".to_owned(),
+            dir: dir.to_path_buf(),
+            reason: format!("cannot copy the Git index {own}: {error}"),
+        });
     }
     let tree = checked(dir, &["add", "-A"], Some(&index))
         .and_then(|_| checked(dir, &["write-tree"], Some(&index)));

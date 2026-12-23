@@ -10,7 +10,7 @@ use super::{
     Effort, Facts, Invocation, PROMPT_SLOT, PromptVia, Refusal, Request, Vendor, VendorName,
 };
 
-pub struct Cursor;
+pub(super) struct Cursor;
 
 static FACTS: Facts = Facts {
     title: "Cursor CLI",
@@ -147,9 +147,7 @@ struct CursorStream {
 
 impl Normaliser for CursorStream {
     fn read(&mut self, line: &Value, outcome: &mut Outcome) -> Vec<Event> {
-        if let Some(session_id) = string_at(line, "session_id") {
-            outcome.session_id = Some(session_id);
-        }
+        outcome.session(string_at(line, "session_id"));
         match line.get("type").and_then(Value::as_str) {
             Some("system") => {
                 // The display name of the model, not the id that was passed.
@@ -161,6 +159,7 @@ impl Normaliser for CursorStream {
             Some("result") => result_events(line, outcome),
             Some("error") => {
                 outcome.failed = true;
+                outcome.interruption = super::Interruption::reason(line);
                 let message = string_at(line, "message")
                     .unwrap_or_else(|| "cursor-agent reported an error".to_owned());
                 vec![Event::Error { message }]
@@ -222,6 +221,9 @@ impl CursorStream {
 }
 
 fn result_events(line: &Value, outcome: &mut Outcome) -> Vec<Event> {
+    outcome.session(string_at(line, "session_id"));
+    outcome.interruption = super::Interruption::reason(&line["stop_reason"])
+        .or_else(|| super::Interruption::reason(&line["subtype"]));
     outcome.final_message = string_at(line, "result");
     if let Some(usage) = line.get("usage") {
         outcome.usage = Usage {

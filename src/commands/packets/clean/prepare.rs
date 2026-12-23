@@ -281,9 +281,9 @@ pub(super) fn resume(place: &JobPlace, store: &Store) -> Result<Option<Cleaned>,
         None => {
             store.close_abandoned_runs()?;
             if let Some(run) = store
-                .runs(Some("running"), 500)?
+                .sessions(job)?
                 .iter()
-                .find(|r| r.job.as_deref() == Some(job))
+                .find(|r| crate::commands::run::active_other(r))
             {
                 return Err(job_error(
                     job,

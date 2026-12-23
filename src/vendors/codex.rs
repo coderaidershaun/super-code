@@ -6,13 +6,14 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use super::Interruption;
 use super::event::{Event, Normaliser, Outcome, Usage, count_at, output_text, string_at};
 use super::{
     AGENTS_SKILL_PATH, AGENTS_SKILL_TEXT, Effort, Facts, Harness, Invocation, PromptVia, Refusal,
     Request, Vendor, VendorName,
 };
 
-pub struct Codex;
+pub(super) struct Codex;
 
 static FACTS: Facts = Facts {
     title: "Codex CLI",
@@ -33,6 +34,8 @@ static FACTS: Facts = Facts {
         attended_variable: None,
         entry_path: AGENTS_SKILL_PATH,
         entry_text: AGENTS_SKILL_TEXT,
+        master_path: super::AGENTS_MASTER_PATH,
+        master_text: super::AGENTS_MASTER_TEXT,
     }),
     subagent_tools: &["collab_tool_call"],
     subagent_switch: "-c agents.enabled=false disables the built-in multi-agent tools",
@@ -85,6 +88,11 @@ impl Vendor for Codex {
 
     fn facts(&self) -> &'static Facts {
         &FACTS
+    }
+
+    fn interactive_session_id(&self) -> Option<String> {
+        let variable = self.facts().harness.as_ref()?.marker;
+        std::env::var(variable).ok()
     }
 
     fn check(&self, request: &Request<'_>) -> Result<(), Refusal> {
@@ -176,24 +184,40 @@ struct CodexStream {
 impl Normaliser for CodexStream {
     fn read(&mut self, line: &Value, outcome: &mut Outcome) -> Vec<Event> {
         let item = line.get("item");
+        // A spawn can first report its recipients on completion.
+        if let Some(item) = item.filter(|item| item["type"] == "collab_tool_call")
+            && let Some(receivers) = item["receiver_thread_ids"].as_array()
+        {
+            for id in receivers {
+                outcome.native_session(id);
+            }
+        }
         match (line.get("type").and_then(Value::as_str), item) {
             (Some("thread.started"), _) => {
-                outcome.session_id = string_at(line, "thread_id");
+                outcome.session(string_at(line, "thread_id"));
                 Vec::new()
             }
             (Some("item.started"), Some(item)) => self.tool_call(item).into_iter().collect(),
             (Some("item.completed"), Some(item)) => self.completed(item, outcome),
             (Some("turn.completed"), _) => {
+                // A transport error can be followed by a successful retry.
+                outcome.failed = false;
+                outcome.interruption = line.get("finish_reason").and_then(Interruption::reason);
                 if let Some(usage) = line.get("usage") {
                     outcome.usage = usage_of(usage);
                 }
                 Vec::new()
             }
-            (Some("error"), _) => self.error(string_at(line, "message")),
+            (Some("error"), _) => {
+                outcome.failed = true;
+                outcome.interruption = Interruption::reason(line);
+                self.error(string_at(line, "message"))
+            }
             (Some("turn.failed"), _) => {
                 outcome.failed = true;
-                let message = line.pointer("/error/message").and_then(Value::as_str);
-                self.error(message.map(str::to_owned))
+                let error = &line["error"];
+                outcome.interruption = Interruption::reason(error).or(outcome.interruption);
+                self.error(string_at(error, "message").or_else(|| output_text(error)))
             }
             _ => Vec::new(),
         }
@@ -239,7 +263,11 @@ impl CodexStream {
                 vec![Event::Text { text }]
             }
             Some("reasoning") | None => Vec::new(),
-            Some("error") => self.error(string_at(item, "message")),
+            Some("error") => {
+                outcome.failed = true;
+                outcome.interruption = Interruption::reason(item);
+                self.error(string_at(item, "message"))
+            }
             Some(_) => {
                 // A tool that never sent a start line still gets its call.
                 let mut events: Vec<Event> = self.tool_call(item).into_iter().collect();

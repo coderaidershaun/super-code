@@ -22,6 +22,75 @@ fn merged_with_lib(apply: &str) -> Fake {
     fake
 }
 
+const REMOVE_RECEIPT: &str =
+    "INSERT ON clean_step WHEN NEW.step = 'remove' AND NEW.status = 'removed'";
+
+fn interrupt_cleanup(event: &str) -> Fake {
+    let fake = merged_with_lib("commit");
+    let db = rusqlite::Connection::open(fake.path("store/runs.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER interrupt BEFORE {event}
+         BEGIN SELECT RAISE(ABORT, 'write interrupted'); END;"
+    ))
+    .unwrap();
+    fake.rejects(&["packets", "verify", "1"], "write interrupted");
+    db.execute_batch("DROP TRIGGER interrupt").unwrap();
+    fake.assert_no_trees();
+    fake
+}
+
+#[test]
+fn applied_cleanup_recovers_after_the_merged_tree_is_gone() {
+    for (event, detail) in [
+        (REMOVE_RECEIPT, "were already gone when cleanup resumed"),
+        (
+            "UPDATE OF status ON job WHEN NEW.status = 'finished'",
+            "Removed: 3 worktree(s)",
+        ),
+    ] {
+        let fake = interrupt_cleanup(event);
+        let status = || fake.query::<String>("SELECT status FROM job WHERE id = '1'");
+        assert_eq!(status(), ["cleaning"]);
+        let calls = fake.calls();
+        let tip = fake.git("rev-parse HEAD");
+        let report = fake.stdout_of(&["clean", "1"]);
+        assert_has(
+            &report,
+            &[
+                "Label left in the code",
+                "lib.sh:4",
+                &format!("from the validated commit {}", &tip[..10]),
+                "Applied: 1 commit(s) on your branch",
+                detail,
+            ],
+        );
+        assert_eq!(report.matches("Removed: ").count(), 1);
+        assert_eq!(status(), ["finished"]);
+        assert_eq!(fake.read_job("clean-report.md"), report);
+        assert_eq!(fake.stdout_of(&["clean", "1"]), report);
+        assert_eq!(fake.calls(), calls);
+        assert_eq!(fake.git("rev-parse HEAD"), tip);
+        fake.assert_no_trees();
+    }
+}
+
+#[test]
+fn pending_removal_cannot_override_a_stop_another_mode_or_explicit_removal() {
+    let fake = interrupt_cleanup(REMOVE_RECEIPT);
+    let db = rusqlite::Connection::open(fake.path("store/runs.db")).unwrap();
+    db.execute_batch("UPDATE job SET status = 'stopped'")
+        .unwrap();
+    fake.rejects(&["clean", "1"], "the job has stopped");
+    db.execute_batch("UPDATE job SET status = 'cleaning', apply_mode = 'none'")
+        .unwrap();
+    fake.rejects(&["clean", "1"], "cannot confirm the applied cleanup");
+    db.execute_batch("UPDATE job SET apply_mode = 'commit'")
+        .unwrap();
+    fake.packets("remove");
+    fake.rejects(&["clean", "1"], "explicitly removed");
+    assert_eq!(fake.query::<String>("SELECT status FROM job"), ["removed"]);
+}
+
 // Capture decisions in the private vendor state, outside the files under review.
 #[track_caller]
 fn verify(fake: &Fake, script: &str, agent: &str, failures: usize) -> (String, String) {
@@ -43,8 +112,6 @@ fn only_permitted_changes_are_kept_and_linked_to_their_agent() {
     with_remote(&fake);
     let orchestrator = r#"
     super-code clean plan "prune, ergonomics, smells, tests; freehand; prune by one tier-small agent" --concerns prune,ergonomics,smells,tests,review
-    super-code run --tier small --label lingers "Linger." > /dev/null 2>&1 &
-    until super-code watch --once | grep -q 'label=lingers .*status=running'; do sleep 0.2; done
     super-code run --tier small --skills audit-smells-kit --role candidate --why "one small prune" "Remove the unused function of lib.sh." > /dev/null
     keep --concern prune --message "Remove the unused function."
     super-code clean outcome prune done
@@ -58,7 +125,9 @@ fn only_permitted_changes_are_kept_and_linked_to_their_agent() {
     super-code clean outcome smells not-done --reason "the flagged code must stay"
     echo broken > out.txt
     keep --concern tests --message "Break it."
-    super-code clean outcome review nothing"#;
+    super-code clean outcome review nothing
+    super-code run --tier small --label lingers "Linger." > /dev/null 2>&1 &
+    until super-code watch --once | grep -q 'label=lingers .*status=running'; do sleep 0.2; done"#;
     let agent = r#"case "$prompt" in *Linger.*) sleep 300 ;; esac
         grep -v unused lib.sh > lib.tmp; mv lib.tmp lib.sh"#;
     let (report, kept) = verify(&fake, orchestrator, agent, 3);
@@ -276,4 +345,101 @@ fn the_plan_respects_configured_concerns_policy_and_run_limits() {
         outside,
         "only the clean-up orchestrator of job 1 records its clean-up",
     );
+}
+
+#[test]
+fn keeping_waits_for_the_writer_and_unsubmitted_binary_edits_remain_recoverable() {
+    let fake = merged_with_lib("commit");
+    let script = r#"
+    super-code run --tier small "draft" > /dev/null 2>&1 &
+    worker=$!
+    until test -f "$FAKE_STATE/written"; do kill -0 "$worker" || exit 1; sleep 0.1; done
+    keep --concern prune --message "Do not keep before completion." --outside draft.bin
+    say super-code run --tier small "second writer"
+    touch "$FAKE_STATE/release"
+    wait "$worker""#;
+    let worker = r#"case "$prompt" in
+        *draft*) printf '\000\001\002' > draft.bin
+            touch "$FAKE_STATE/written"
+            until test -f "$FAKE_STATE/release"; do sleep 0.1; done ;;
+    esac"#;
+    let (report, decisions) = verify(&fake, script, worker, 2);
+    assert_has(&decisions, &["still writing", "already"]);
+    assert!(!fake.project_file("draft.bin").exists());
+    assert_has(
+        &report,
+        &["Unsubmitted edits are saved", "unsubmitted-3.patch"],
+    );
+    let patch = fake.job_file("clean/unsubmitted-3.patch");
+    crate::support::job::git(&fake, &["apply", "--check", patch.to_str().unwrap()]);
+    crate::support::job::git(&fake, &["apply", patch.to_str().unwrap()]);
+    assert_eq!(fs::read(fake.project_file("draft.bin")).unwrap(), [0, 1, 2]);
+}
+
+#[test]
+fn a_resumed_cleanup_counts_completed_workers_and_links_them_to_their_change() {
+    let fake = merged_with_lib("commit");
+    edit_table(&fake, &[("max_runs: 12", "max_runs: 1")]);
+    fake.set(
+        "quota",
+        r#"{"type":"result","is_error":true,"result":"rate limit exceeded","session_id":"c"}"#,
+    );
+    let first = r#"
+        super-code run --tier small "Prepare the edit" >/dev/null
+        cp "$FAKE_STATE/quota" "$FAKE_STATE/stdout-${FAKE_CALL##*-}""#;
+    act(&fake, first, "echo next >> out.txt");
+    fake.rejects(&["packets", "verify", "1"], "capacity");
+    let mut stale = fake.super_code(&["clean", "plan", "stale"]);
+    stale.env("SUPER_CODE_RUN", "3").env("SUPER_CODE_JOB", "1");
+    rejected(stale, "only the clean-up orchestrator");
+    let next = r#"
+        super-code run --tier small "Extra" > "$FAKE_STATE/extra" 2>&1
+        super-code clean keep --concern ergonomics --message "Keep the previous edit" > "$FAKE_STATE/kept" 2>&1"#;
+    act(&fake, next, "echo unexpected >> out.txt");
+    let report = fake.stdout_of(&["clean", "1"]);
+    assert_has(
+        &fake.read_state("extra"),
+        &["the most clean.max_runs allows"],
+    );
+    assert_has(&report, &["runs 3, 5", "it started 1 agent run(s)"]);
+    assert_eq!(fake.read("out.txt"), "hello\nnext\n");
+    assert_eq!(
+        fake.query::<String>("SELECT runs FROM clean_step WHERE step='keep-1'"),
+        ["[4]"]
+    );
+}
+
+#[test]
+fn cleanup_successors_inherit_worker_notes_and_only_the_active_owner_can_continue() {
+    let fake = merged_with_lib("commit");
+    fake.set(
+        "quota",
+        r#"{"type":"result","is_error":true,"result":"usage limit reached","session_id":"owner"}"#,
+    );
+    fake.set("hold", "");
+    act(
+        &fake,
+        r#"
+        super-code run --tier small "Review the change" >/dev/null
+        cp "$FAKE_STATE/quota" "$FAKE_STATE/stdout-${FAKE_CALL##*-}""#,
+        "true",
+    );
+    let mut verify = fake.spawn_super_code(&["packets", "verify", "1"]);
+    let sessions = || crate::support::events(&fake.stdout_of(&["sessions", "1"]));
+    crate::support::wait_until("cleanup worker session", || sessions().len() == 4);
+    fake.stdout_of(&["message", "4", "Check the import path."]);
+    fake.release();
+    assert_eq!(verify.wait().unwrap().code(), Some(1));
+    assert_eq!(sessions()[3]["unread"], 1);
+    fake.rejects(&["message", "4", "late"], "super-code clean 1");
+    fake.rejects(&["run", "--resume", "4", "bypass"], "super-code clean 1");
+    let next = r#"
+        super-code inbox --peek 4 > "$FAKE_STATE/inherited" 2>&1
+        super-code run --resume 4 --fresh "Finish the review" > "$FAKE_STATE/resumed" 2>&1"#;
+    act(&fake, next, "true");
+    fake.stdout_of(&["clean", "1"]);
+    assert_has(&fake.read_state("inherited"), &["Check the import path."]);
+    assert_has(&fake.read_state("resumed"), &[r#""resumed_from":4"#]);
+    assert_eq!(sessions()[3]["unread"], 1);
+    assert_eq!(sessions()[5]["parent"], 5);
 }

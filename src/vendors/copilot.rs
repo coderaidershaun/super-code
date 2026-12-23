@@ -10,7 +10,7 @@ use super::{
     Effort, Facts, Invocation, PROMPT_SLOT, PromptVia, Refusal, Request, Vendor, VendorName,
 };
 
-pub struct Copilot;
+pub(super) struct Copilot;
 
 static FACTS: Facts = Facts {
     title: "GitHub Copilot CLI",
@@ -109,7 +109,7 @@ impl Normaliser for CopilotStream {
         let data = line.get("data").unwrap_or(&Value::Null);
         match line.get("type").and_then(Value::as_str) {
             Some("session.start" | "session.resume") => {
-                outcome.session_id = string_at(data, "sessionId").or(outcome.session_id.take());
+                outcome.session(string_at(data, "sessionId"));
                 outcome.model = string_at(data, "selectedModel");
                 Vec::new()
             }
@@ -128,16 +128,19 @@ impl Normaliser for CopilotStream {
             Some("tool.execution_start") => self.tool_call(data).into_iter().collect(),
             Some("tool.execution_complete") => self.tool_result(data),
             Some("session.error") => {
+                outcome.failed = true;
+                outcome.interruption = super::Interruption::reason(data);
                 let message = string_at(data, "message")
                     .unwrap_or_else(|| "copilot reported an error".to_owned());
                 vec![Event::Error { message }]
             }
             // The last line has no `data`: its fields are at the top.
             Some("result") => {
-                if let Some(session_id) = string_at(line, "sessionId") {
-                    outcome.session_id = Some(session_id);
-                }
+                outcome.session(string_at(line, "sessionId"));
                 outcome.failed = line.get("exitCode").and_then(Value::as_i64) != Some(0);
+                if !outcome.failed {
+                    outcome.interruption = None;
+                }
                 Vec::new()
             }
             _ => Vec::new(),

@@ -49,6 +49,23 @@ fn pending_current_completed_and_paused_stages_have_distinct_marks() {
     let paused = job_lines(&data, "1", 76);
     contains(&paused[0].to_string(), &["Paused at Build"]);
     contains(&paused[4].to_string(), &["■ 4 Build"]);
+
+    data.details.entry("1".into()).or_default().phase = Some("merged".into());
+    data.jobs[0].status = Some("failed".into());
+    contains(
+        &job_lines(&data, "1", 76)[0].to_string(),
+        &["Paused at Build"],
+    );
+
+    // Delivery may be repeated after a branch is kept locally.
+    data.details.entry("1".into()).or_default().phase = Some("finished".into());
+    for (state, note) in [
+        ("busy", "Delivery in progress"),
+        ("stopping", "Stopping at Deliver"),
+    ] {
+        data.jobs[0].status = Some(state.into());
+        contains(&job_lines(&data, "1", 76)[0].to_string(), &["7/8", note]);
+    }
 }
 
 /// Kept as a unit test: the offline walkthrough's keys and panels require a frame.

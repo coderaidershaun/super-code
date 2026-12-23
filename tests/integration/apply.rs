@@ -129,7 +129,145 @@ fn conflict_resolution_requires_clean_markers_and_passing_checks() {
             assert_has(&report, &["  - Not applied: bringing the job's commit "]);
             assert_eq!(fake.git("log --format=%s"), "theirs\nbase\n");
         }
+        if expected == failed {
+            assert_has(&report, &["Resolver edits are saved at "]);
+            let patch = saved_patch(&fake, "rejected-");
+            crate::support::job::git(&fake, &["apply", patch.to_str().unwrap()]);
+            assert_eq!(fake.read("out.txt"), "broken\n");
+        }
     }
+}
+
+fn saved_patch(fake: &Fake, prefix: &str) -> std::path::PathBuf {
+    std::fs::read_dir(fake.job_file("clean"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|file| {
+            file.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(prefix)
+        })
+        .expect("saved resolver patch")
+}
+
+#[test]
+fn a_checked_resolution_is_recoverable_when_local_edits_block_delivery() {
+    let fake = merged();
+    fake.commit("out.txt", "theirs\n", "theirs");
+    fake.write("out.txt", "mine\n");
+    act(&fake, "", "printf 'hello\\ntheirs\\n' > out.txt");
+    let report = fake.packets("verify");
+    assert_has(&report, &["Not applied:", "Resolver edits are saved at "]);
+    assert_eq!(fake.read("out.txt"), "mine\n");
+    assert_eq!(fake.git("show HEAD:out.txt"), "theirs\n");
+    let patch = saved_patch(&fake, "replay-");
+    fake.write("out.txt", "theirs\n");
+    crate::support::job::git(&fake, &["apply", patch.to_str().unwrap()]);
+    assert_eq!(fake.read("out.txt"), "hello\ntheirs\n");
+}
+
+fn interrupt(fake: &Fake, operation: &str) {
+    fake.install_script(
+        "git",
+        &format!(
+            r#"#!/bin/sh
+export PATH=/usr/bin:/bin
+git "$@" || exit $?
+case "$*" in
+  *"{operation}"*)
+    if mkdir "$FAKE_STATE/interrupted" 2>/dev/null; then
+      kill -KILL "$PPID"
+    fi ;;
+esac
+"#
+        ),
+    );
+    fake.super_code(&["packets", "verify", "1"])
+        .assert()
+        .failure();
+    assert!(fake.path("state/interrupted").is_dir(), "{operation}");
+}
+
+#[test]
+fn an_interrupted_handoff_restores_local_files_and_the_index_from_the_right_stash() {
+    for operation in ["stash push -q", "merge -q --ff-only"] {
+        let (fake, packets) = started_with_mode(VALIDATION, &[], "commit");
+        std::fs::write(packets[0].1.join("kept.txt"), "kept\nfrom the job\n").unwrap();
+        fake.merge_work(&packets, "out.txt", "hello\n");
+        fake.write("kept.txt", "mine\nkept\n");
+        fake.write("staged.txt", "staged\n");
+        fake.git("add staged.txt");
+        interrupt(&fake, operation);
+        assert!(!fake.project_file("staged.txt").exists());
+        fake.write("elsewhere.txt", "unrelated\n");
+        assert!(fake.job_file("clean/replay.json").exists());
+        fake.git("stash push -qu -m unrelated -- elsewhere.txt");
+        let other = fake.git("rev-parse refs/stash");
+        let runs = fake.calls();
+        let report = fake.stdout_of(&["clean", "1"]);
+        assert_has(&report, &["Applied: 1 commit(s)"]);
+        assert_eq!(fake.calls(), runs);
+        assert_eq!(fake.git("show HEAD:kept.txt"), "kept\nfrom the job\n");
+        assert_eq!(fake.read("kept.txt"), "mine\nkept\nfrom the job\n");
+        assert_eq!(fake.read("draft.txt"), "draft\n");
+        assert_eq!(fake.git("show :staged.txt"), "staged\n");
+        assert_eq!(fake.git("diff --cached --name-only"), "staged.txt\n");
+        assert_eq!(fake.git("rev-parse refs/stash"), other);
+        assert_eq!(fake.git("stash list").lines().count(), 1);
+        assert!(!fake.project_file("elsewhere.txt").exists());
+        fake.assert_no_trees();
+    }
+}
+
+#[test]
+fn a_finished_resolver_survives_interruption_during_staging_commit_or_handoff() {
+    for operation in ["add -u", "cherry-pick --continue", "merge -q --ff-only"] {
+        let fake = merged();
+        fake.commit("out.txt", "theirs\n", "theirs");
+        act(&fake, "", r#"printf 'hello\ntheirs\n' > out.txt"#);
+        interrupt(&fake, operation);
+        let run = fake.record("4");
+        assert_eq!(run["status"], "completed");
+        let checkout = std::path::Path::new(run["cwd"].as_str().unwrap());
+        fake.set("act", "echo lost > out.txt");
+        let report = fake.stdout_of(&["clean", "1"]);
+        assert_eq!(fake.calls(), 4, "{operation}\n{report}");
+        assert_has(&report, &["Applied: 1 commit(s)"]);
+        assert_eq!(
+            fake.git("log --format=%s"),
+            "Write out.txt.\ntheirs\nbase\n"
+        );
+        assert_eq!(fake.read("out.txt"), "hello\ntheirs\n");
+        assert!(!checkout.exists(), "leaked worktree at {operation}");
+    }
+}
+
+#[test]
+fn commits_after_a_resolved_conflict_must_also_pass_on_the_new_branch() {
+    let checks = VALIDATION.replace(
+        "grep -q hello out.txt",
+        "grep -q hello out.txt && (! grep -q extra kept.txt || ! grep -q theirs out.txt)",
+    );
+    let fake = merged_with_mode(&checks, &[], "commit");
+    fake.commit("out.txt", "theirs\n", "theirs");
+    act(
+        &fake,
+        r#"echo extra >> kept.txt
+           super-code clean keep --concern ergonomics --outside kept.txt --message "Extra line." > "$FAKE_STATE/kept" 2>&1"#,
+        r#"printf 'hello\ntheirs\n' > out.txt"#,
+    );
+    let report = fake.packets("verify");
+    assert_has(
+        &report,
+        &["Extra line.", "Not applied:", "a check still fails"],
+    );
+    assert_eq!(fake.git("show HEAD:out.txt"), "theirs\n");
+    assert_eq!(fake.read("kept.txt"), "kept\n");
+    assert_eq!(
+        fake.git("show super-code/1/merged:kept.txt"),
+        "kept\nextra\n"
+    );
 }
 
 #[test]

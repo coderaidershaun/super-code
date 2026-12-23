@@ -1,6 +1,5 @@
-//! Provides where a project's records go, a local file or a database URL with the
-//! project's identity, to support several projects in one database so that their
-//! records never mix and the URL, which may hold a password, never reaches Git.
+//! Provides local store settings and identity, to support shared databases so that projects
+//! keep separate records and private connection details.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -13,6 +12,21 @@ use super::postgres::Endpoint;
 use super::sqlite::DATABASE_FILE;
 use crate::config::ensure_folder;
 use crate::error::Error;
+
+/// Claim one workflow directory until the returned handle drops. A waiter
+/// can poll on contention. An unreadable directory is an actual I/O failure.
+pub(crate) fn try_lock_folder(folder: &Path) -> Result<Option<fs::File>, Error> {
+    let io = |source| Error::Io {
+        path: folder.to_owned(),
+        source,
+    };
+    let file = fs::File::open(folder).map_err(io)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(source)) => Err(io(source)),
+    }
+}
 
 /// The variable that names the database, below `--database-url` and above
 /// the project's own file; `super-code` sets it for every run it starts.
@@ -211,8 +225,8 @@ fn write_private(folder: &Path, settings: &Settings) -> Result<PathBuf, Error> {
     Ok(path)
 }
 
-/// 128 random bits as hex: no two projects share one.
-pub(super) fn new_identity(folder: &Path) -> Result<String, Error> {
+/// Identifies one project or operation across process and connection boundaries.
+pub(crate) fn new_identity(folder: &Path) -> Result<String, Error> {
     let mut bytes = [0_u8; 16];
     let source = Path::new("/dev/urandom");
     fs::File::open(source)

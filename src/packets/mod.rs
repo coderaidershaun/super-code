@@ -130,6 +130,8 @@ pub const VALIDATION_SKELETON: &str = "\
 #     must be able to fail. With it, optional: expect: { exit: 0, output_has: [..],
 #     output_lacks: [..] } and timeout_s: 600. $SUPER_CODE_BASE is the commit the work
 #     started from; $SUPER_CODE_PACKET is this folder, for reference files kept here.
+#     Every command runs again after commit and integration. Check observable results.
+#     Avoid uncommitted state (git status) and paths specific to one worktree.
 #   observe: instead of run, only where no command can show it: where to look and what a
 #     reader who did not do the work will see. Name a file or a `backticked` token. No
 #     judgement words (clean, good, correct, readable, works ...).

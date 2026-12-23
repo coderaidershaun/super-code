@@ -11,7 +11,7 @@ use crate::error::Error;
 use crate::packets::{
     BRIEF_FILE, JOB_FILE, ORCHESTRATORS_FILE, VALIDATION_FILE, VALIDATION_SKELETON, labels_of,
 };
-use crate::store::Store;
+use crate::store::{PacketRecord, Store};
 
 /// The fixed text to the lead; the list of packets follows it.
 const AUTHORING: &str = "\
@@ -32,20 +32,14 @@ pub(super) fn run(place: &JobPlace, store: &Store) -> Result<(), Error> {
             &format!("it has no {BRIEF_FILE}; the lead writes the confirmed brief first"),
         ));
     }
-    let list = place.dir.join(ORCHESTRATORS_FILE);
-    let labels = fs::read_to_string(&list)
-        .map(|text| labels_of(&text))
-        .unwrap_or_default();
-    if labels.is_empty() {
-        return Err(job_error(
-            job,
-            &format!(
-                "it has no {ORCHESTRATORS_FILE}; run `super-code orchestrators --brief-file {}`",
-                place.dir.join(BRIEF_FILE).display()
-            ),
-        ));
-    }
-    if !store.packets(job)?.is_empty() {
+    let existing = store.packets(job)?;
+    let labels = plan(place, &existing)?;
+    if existing.len() == labels.len()
+        || existing.iter().any(|packet| packet.status != "written")
+        || store
+            .job(job)?
+            .is_some_and(|record| record.status != "written")
+    {
         return Err(job_error(
             job,
             "its packets exist already; edit them, then run `super-code packets ready`",
@@ -57,9 +51,12 @@ pub(super) fn run(place: &JobPlace, store: &Store) -> Result<(), Error> {
     for (index, label) in labels.iter().enumerate() {
         let id = format!("o{}", index + 1);
         let dir = place.dir.join(&id);
-        write_new(&dir.join(JOB_FILE), "")?;
-        write_new(&dir.join(VALIDATION_FILE), VALIDATION_SKELETON)?;
-        store.add_packet(job, &id, label, &dir.display().to_string())?;
+        if index >= existing.len() {
+            crate::commands::links::check_destination(&place.project, &dir)?;
+            write_new(&dir.join(JOB_FILE), "")?;
+            write_new(&dir.join(VALIDATION_FILE), VALIDATION_SKELETON)?;
+            store.add_packet(job, &id, label, &dir.display().to_string())?;
+        }
         lines.push(format!(
             "{id}  {}  {}",
             serde_json::Value::from(label.as_str()),
@@ -69,7 +66,51 @@ pub(super) fn run(place: &JobPlace, store: &Store) -> Result<(), Error> {
     print_to_stdout(&(lines.join("\n") + "\n"))
 }
 
-/// Writes a file of a new packet, making its folder.
+/// A crash can leave only the first few rows. Never launch that prefix as
+/// the whole request, or change an assignment that already has files.
+pub(super) fn plan(place: &JobPlace, packets: &[PacketRecord]) -> Result<Vec<String>, Error> {
+    let list = place.dir.join(ORCHESTRATORS_FILE);
+    let labels = match fs::read_to_string(&list) {
+        Ok(text) => labels_of(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(source) => return Err(Error::Io { path: list, source }),
+    };
+    if labels.is_empty() {
+        return Err(job_error(
+            &place.job,
+            &format!(
+                "it has no {ORCHESTRATORS_FILE}; run `super-code orchestrators --brief-file {}`",
+                place.dir.join(BRIEF_FILE).display()
+            ),
+        ));
+    }
+    for (index, packet) in packets.iter().enumerate() {
+        if labels.get(index) != Some(&packet.label)
+            || packet.id != format!("o{}", index + 1)
+            || place.dir.join(&packet.id) != Path::new(&packet.dir)
+        {
+            return Err(job_error(
+                &place.job,
+                "the planned orchestrators changed. Restore the original list and packet folders",
+            ));
+        }
+    }
+    Ok(labels)
+}
+
+pub(super) fn require_complete(place: &JobPlace, packets: &[PacketRecord]) -> Result<(), Error> {
+    if plan(place, packets)?.len() != packets.len() {
+        return Err(job_error(
+            &place.job,
+            &format!(
+                "packet creation was interrupted. Run `super-code packets new {}` to fill the missing packets",
+                place.job
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn write_new(path: &Path, text: &str) -> Result<(), Error> {
     let io = |source| Error::Io {
         path: path.to_path_buf(),
@@ -78,5 +119,13 @@ fn write_new(path: &Path, text: &str) -> Result<(), Error> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(io)?;
     }
-    fs::write(path, text).map_err(io)
+    if crate::commands::links::is_symlink(path) {
+        return Err(Error::SymbolicLink {
+            path: path.to_owned(),
+        });
+    }
+    if !path.is_file() {
+        crate::commands::run::save_bytes(path, text.as_bytes())?;
+    }
+    Ok(())
 }

@@ -1,6 +1,5 @@
-//! Provides the step that fits a prompt to the agent that receives it, to support
-//! models that read prompts differently so that a vague prompt is improved for its
-//! reader and a clear one goes through unchanged.
+//! Provides prompt fitting for the chosen model, to support clear delegation so that only
+//! prompts that need help are rewritten.
 
 mod guard;
 mod text;
@@ -17,11 +16,11 @@ use crate::error::Error;
 use crate::store::Store;
 
 /// The purpose whose agent rewrites a prompt that needs improving.
-pub const IMPROVE_PURPOSE: &str = "prompt-improve";
+pub(super) const IMPROVE_PURPOSE: &str = "prompt-improve";
 
 /// How `super-code run` fits the prompt of a new sub-agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum FitMode {
+pub(super) enum FitMode {
     /// Send the prompt as given.
     None,
     /// Add the fixed texts the notes name for the model, with no model call.
@@ -63,6 +62,8 @@ pub(in crate::commands) struct Calls<'a> {
     pub(in crate::commands) config: &'a str,
     /// The job the fitting is for, so that its runs show under the job.
     pub(in crate::commands) job: Option<&'a str>,
+    /// A worker's prompt checks share its admission to the master.
+    pub(in crate::commands) generation: Option<i64>,
     /// The step of the workflow, from [`super::decision::step`].
     pub(in crate::commands) step: &'a str,
     /// What is fitted, for the labels: `the request`, `o1 Billing export`.
@@ -174,6 +175,7 @@ pub(in crate::commands) fn try_improve(
             retries: 2,
             timeout_seconds: Some(super::decision::CHECK_SECONDS),
             job: calls.job,
+            generation: calls.generation,
         },
     )?;
     let reasons: Vec<&str> = checked.answer["reasons"]
@@ -239,6 +241,7 @@ pub(in crate::commands) fn try_improve(
             retries: 2,
             timeout_seconds: Some(super::decision::CHECK_SECONDS),
             job: calls.job,
+            generation: calls.generation,
         },
     )?;
     let runs = format!("runs {} and {}", checked.run, improved.run);
