@@ -53,10 +53,7 @@ fn timeout_kills_a_tool_that_ignores_term_and_preserves_the_last_result() {
     });
     let tool = fake.read_state("tool");
     let pid = tool.trim();
-    if signal(pid, "-0") {
-        signal(pid, "-9");
-        panic!("tool {pid} outlived its run");
-    }
+    assert!(!signal(pid, "-0"), "tool {pid} outlived its run");
     assert_eq!(output.status.code(), Some(1));
     assert!(start.elapsed().as_secs() < 300);
     let stream = events(&String::from_utf8_lossy(&output.stdout));
@@ -182,8 +179,12 @@ fn losing_a_worker_recorder_does_not_reopen_the_tree_under_a_live_vendor() {
 #[test]
 fn the_vendor_status_wins_even_if_a_tool_keeps_stdout_open() {
     let fake = codex();
-    fake.set("act", "kill -9 $PPID\n");
+    fake.set(
+        "act",
+        "sleep 600 &\necho $! > \"$FAKE_STATE/tool\"\nkill -9 $PPID\n",
+    );
     fake.refused(RUN, 1);
+    assert!(!signal(fake.read_state("tool").trim(), "-0"));
     let stream = events(&fake.stdout_of(EVENTS));
     assert_eq!(fake.record("1")["status"], "failed");
     let message = &only(&stream, "error")["message"];
@@ -197,11 +198,39 @@ fn the_vendor_status_wins_even_if_a_tool_keeps_stdout_open() {
         .env("GIT_DIR", fake.path("elsewhere/.git"))
         .env("GIT_WORK_TREE", fake.path("elsewhere"));
     let stream = events(&crate::support::stdout(command));
-    signal(fake.read_state("tool").trim(), "-9");
-    assert!(start.elapsed().as_secs() < 120);
+    assert!(!signal(fake.read_state("tool").trim(), "-0"));
+    assert!(start.elapsed().as_secs() < 15);
     assert_eq!(only(&stream, "result")["status"], "completed");
     let env = fake.environment();
     assert!(!env.contains("GIT_DIR=") && !env.contains("GIT_WORK_TREE="));
+}
+
+#[test]
+fn a_vendor_exit_does_not_release_the_run_under_a_silent_tool() {
+    let fake = codex();
+    fake.set(
+        "act",
+        r#"(
+    trap 'touch "$FAKE_STATE/stopping"' TERM
+    touch "$FAKE_STATE/started"
+    while [ -d "$FAKE_STATE" ]; do sleep 0.05; done
+) </dev/null >/dev/null 2>&1 &
+echo $! > "$FAKE_STATE/tool"
+until test -f "$FAKE_STATE/started"; do sleep 0.01; done"#,
+    );
+    let mut recorder = fake.spawn_super_code(RUN);
+    wait_until("tool receives TERM", || {
+        assert!(recorder.try_wait().unwrap().is_none());
+        fake.path("state/stopping").is_file()
+    });
+    assert_eq!(fake.record("1")["status"], "running");
+    fake.rejects(&["run", "--resume", "1", "do not race"], "is active");
+    assert!(recorder.wait().unwrap().success());
+    assert!(!signal(fake.read_state("tool").trim(), "-0"));
+    let record = fake.record("1");
+    assert_eq!(record["status"], "completed");
+    assert_eq!(record["final_message"], "done");
+    assert_eq!(record["exit_code"], 0);
 }
 
 #[test]
@@ -290,7 +319,7 @@ echo $! > "$FAKE_STATE/tool""#,
     let mut command = fake.super_code(RUN);
     command.args(["--timeout", "6"]);
     let output = command.output().unwrap();
-    signal(fake.read_state("tool").trim(), "-9");
+    assert!(!signal(fake.read_state("tool").trim(), "-0"));
     let run = fake.record("1");
     assert_eq!(run["status"], "completed", "{output:?}");
     assert_eq!(run["session_id"], SESSION);

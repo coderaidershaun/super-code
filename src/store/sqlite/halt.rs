@@ -9,6 +9,25 @@ use crate::store::records::OpenHalt;
 use crate::store::rows;
 
 impl Sqlite {
+    pub(in crate::store) fn halt_launch(
+        &self,
+        job: &str,
+        generation: i64,
+        code: &str,
+        message: &str,
+        run: Option<i64>,
+    ) -> Result<bool, Error> {
+        let sql = format!(
+            "INSERT INTO halt (code, message, raised_by_run, raised_at) \
+             SELECT ?1, ?2, ?3, {NOW} FROM master_job j JOIN master m ON m.id = j.master \
+             WHERE j.job = ?4 AND m.generation = ?5 AND NOT m.stopped"
+        );
+        self.connection
+            .execute(&sql, params![code, message, run, job, generation])
+            .map(|count| count == 1)
+            .map_err(|source| self.failure(source))
+    }
+
     /// Records a halt and returns its id.
     ///
     /// # Errors

@@ -14,6 +14,8 @@ mod screen;
 mod validated;
 mod verify;
 
+pub(in crate::commands) use launch::{ATTEMPTS, attempts, settled_status};
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +23,16 @@ use super::profile;
 use super::store_options::StoreOptions;
 use crate::error::Error;
 use crate::packets::job_dir;
-use crate::store::Store;
+use crate::store::{PacketRecord, Store};
+
+/// Only packets with a final judgement can be merged and verified.
+pub(in crate::commands) fn finished(status: &str) -> bool {
+    matches!(status, "done" | "done_with_shortfalls")
+}
+
+pub(in crate::commands) fn all_finished(packets: &[PacketRecord]) -> bool {
+    !packets.is_empty() && packets.iter().all(|packet| finished(&packet.status))
+}
 
 /// Give each orchestrator of a job its packet — job, fitted prompt and validation — and start it.
 #[derive(clap::Args)]
@@ -96,8 +107,13 @@ enum Action {
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
     },
-    /// Stop every orchestrator of the job, at the person's word
-    Stop { job: String },
+    /// Permanently stop the job and wait for its agents to exit
+    Stop {
+        job: String,
+        /// Report any remaining runs after this many seconds. A zero checks once.
+        #[arg(long, value_name = "SECONDS", default_value_t = 30)]
+        timeout: u64,
+    },
     /// Merge the branch of every finished orchestrator into one tree, from the base
     Merge {
         job: String,
@@ -156,8 +172,32 @@ impl JobPlace {
 
     /// A waiter can retry contention. Permission and device errors still
     /// need to reach the lead immediately.
-    fn try_lock(&self) -> Result<Option<fs::File>, Error> {
+    pub(super) fn try_lock(&self) -> Result<Option<fs::File>, Error> {
         crate::store::place::try_lock_folder(&self.dir)
+    }
+
+    /// Jobs have separate folders but share the person's checkout. Keep
+    /// its branch stable while taking a base or installing a result.
+    pub(super) fn checkout_lock(&self, store: &Store) -> Result<fs::File, Error> {
+        use std::time::{Duration, Instant};
+
+        let top = crate::packets::git::main_top(&self.project)
+            .map_err(|e| job_error(&self.job, &e.to_string()))?;
+        let start = Instant::now();
+        loop {
+            if let Some(lock) = crate::store::place::try_lock_folder(&top)? {
+                crate::halt::refuse_if_open(store)?;
+                super::master::allow_job(store, &self.job)?;
+                return Ok(lock);
+            }
+            if start.elapsed() >= Duration::from_secs(3) {
+                return Err(job_error(
+                    &self.job,
+                    "another job is using the checkout. Retry this command after it finishes",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// # Errors
@@ -200,13 +240,33 @@ pub(super) fn job_error(job: &str, problem: &str) -> Error {
 /// The errors of each step.
 pub fn run(cwd: &Path, options: &PacketsOptions) -> Result<(), Error> {
     let store = options.store.open(cwd)?;
+    let job = match &options.action {
+        Action::New { job }
+        | Action::Ready { job, .. }
+        | Action::Confirm { job, .. }
+        | Action::Start { job, .. }
+        | Action::Wait { job, .. }
+        | Action::Stop { job, .. }
+        | Action::Merge { job, .. }
+        | Action::Verify { job, .. }
+        | Action::Finish { job, .. }
+        | Action::Remove { job, .. }
+        | Action::Show { job, .. } => job,
+    };
+    if !matches!(
+        options.action,
+        Action::Show { .. } | Action::Wait { .. } | Action::Stop { .. }
+    ) {
+        super::master::allow_job(&store, job)?;
+    }
+    authorize(&store, job, &options.action)?;
     match &options.action {
         Action::New { job } => new::run(&JobPlace::of(cwd, job)?, &store),
         Action::Ready { job, config } => {
             let place = JobPlace::of(cwd, job)?;
             // Keep the fitted files, setup and selected profile in one launch.
             let _lock = place.lock()?;
-            let config = profile::selected(&place.project, &place.dir, config.as_deref())?;
+            let config = profile::selected(&store, &place.project, &place.dir, config.as_deref())?;
             let result = ready::ready(&place, &store, &config);
             if matches!(result, Ok(()) | Err(Error::Paused { .. })) {
                 profile::remember(&place.dir, &config)?;
@@ -218,21 +278,57 @@ pub fn run(cwd: &Path, options: &PacketsOptions) -> Result<(), Error> {
         }
         Action::Start { job, config, fresh } => {
             let place = JobPlace::of(cwd, job)?;
-            let config = profile::selected(&place.project, &place.dir, config.as_deref())?;
+            let config = profile::selected(&store, &place.project, &place.dir, config.as_deref())?;
             launch::start(&place, &store, &config, *fresh)
         }
         Action::Wait { job, timeout } => launch::wait(&JobPlace::of(cwd, job)?, &store, *timeout),
-        Action::Stop { job } => launch::stop(&JobPlace::of(cwd, job)?, &store),
+        Action::Stop { job, timeout } => launch::stop(&JobPlace::of(cwd, job)?, &store, *timeout),
         Action::Merge { job, resume } => merge::merge(&JobPlace::of(cwd, job)?, &store, *resume),
         Action::Verify { job, config } => {
             let place = JobPlace::of(cwd, job)?;
-            let config = profile::selected(&place.project, &place.dir, config.as_deref())?;
+            let config = profile::selected(&store, &place.project, &place.dir, config.as_deref())?;
             verify::verify(&place, &store, &config)
         }
         Action::Finish { job, choice } => clean::finish(&JobPlace::of(cwd, job)?, &store, *choice),
         Action::Remove { job, force } => merge::remove(&JobPlace::of(cwd, job)?, &store, *force),
         Action::Show { job, all } => screen::show(&JobPlace::of(cwd, job)?, &store, *all),
     }
+}
+
+/// A lead owns one job through verification. Only the person at the
+/// master may confirm, abandon, remove or deliver the result.
+fn authorize(store: &Store, job: &str, action: &Action) -> Result<(), Error> {
+    let Some(caller) = crate::halt::calling_run() else {
+        return Ok(());
+    };
+    let run = store.run(Some(caller))?;
+    let managed =
+        store.master_for_job(job)?.is_some() || run.step.as_deref() == Some(super::run::PLAN);
+    if !managed {
+        return Ok(());
+    }
+    if run.job.as_deref() == Some(job) && matches!(action, Action::Show { .. }) {
+        return Ok(());
+    }
+    if matches!(
+        action,
+        Action::Confirm { .. }
+            | Action::Stop { .. }
+            | Action::Finish { .. }
+            | Action::Remove { .. }
+    ) {
+        return Err(job_error(
+            job,
+            "only the interactive master can make that decision",
+        ));
+    }
+    if super::master::caller_leads(store, job)? {
+        return Ok(());
+    }
+    Err(job_error(
+        job,
+        "only the interactive master or this job's code-lead can control this job",
+    ))
 }
 
 /// Parse exactly the bytes whose digest the lead confirmed. Every phase

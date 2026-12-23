@@ -347,3 +347,33 @@ fn a_missing_local_job_folder_never_reassigns_its_recorded_sessions() {
         assert_eq!(fake.record("2")["job"], "2");
     }
 }
+
+#[test]
+fn installed_entry_recovers_only_the_exact_control_without_fitting_or_allocating_again() {
+    let fake = fitting(&[], "");
+    let start = &["start", "--from-skill", "--vendor", "claude"];
+    fake.super_code(start)
+        .write_stdin("Build the app\n")
+        .assert()
+        .success();
+    let snapshot = fake.stdout_of(&["resume", "1"]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&snapshot).unwrap()["stage"],
+        "brief"
+    );
+    fake.super_code(start)
+        .write_stdin("resume 1\n")
+        .assert()
+        .success()
+        .stdout(snapshot);
+    fake.rejects(&["start", "--from-skill", "resume 7"], "no such job");
+    assert_eq!(fake.calls(), 1);
+    assert!(!fake.project_file(".super-code/jobs/2").exists());
+    for (command, text) in [
+        (start.as_slice(), "resume 1 second after pause"),
+        (["start", "--vendor", "claude"].as_slice(), "resume 1"),
+    ] {
+        fake.super_code(command).arg(text).assert().success();
+    }
+    assert_eq!(fake.read(".super-code/jobs/3/prompt.md"), "resume 1\n");
+}

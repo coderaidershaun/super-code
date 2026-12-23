@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::super::stdout::print_to_stdout;
 use super::mend::{Failure, Mending};
-use super::merge::{FINISHED, started};
+use super::merge::started;
 use super::validated::{self, Tally};
 use super::{JobPlace, job_error, packets_of};
 use crate::error::Error;
@@ -120,7 +120,7 @@ fn check_all(
             packet.status,
             runs_line(packet, &runs)
         ));
-        if !FINISHED.contains(&packet.status.as_str()) {
+        if !super::finished(&packet.status) {
             unfinished.push(format!("{} ({})", packet.id, packet.status));
             continue;
         }

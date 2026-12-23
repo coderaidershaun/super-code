@@ -122,8 +122,12 @@ pub(super) fn orchestrate(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
         CLEAN_ORCHESTRATION,
         &prompt(cleanup),
         seconds,
-    )?;
-    let (left, still) = stop_below(cleanup, ran.run)?;
+    );
+    if ran.is_err() {
+        super::runs::drain_previous(cleanup.place, cleanup.store)?;
+    }
+    let ran = ran?;
+    let (left, still) = stop_below(cleanup.place, cleanup.store, ran.run)?;
     if !left.is_empty() {
         let ids = |runs: &[i64]| {
             runs.iter()

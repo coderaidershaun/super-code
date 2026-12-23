@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS run (
     -- gone was killed too hard to say so.
     recorder_pid   INTEGER NOT NULL,
     vendor_pid     INTEGER,
+    boot_id        TEXT,
+    stop_requested INTEGER NOT NULL DEFAULT 0,
     started_at     TEXT    NOT NULL,
     ended_at       TEXT,
     status         TEXT    NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'killed')),
@@ -240,13 +242,19 @@ CREATE TABLE IF NOT EXISTS project (
     first_seen TEXT NOT NULL
 );
 
--- The recipient polls its own inbox. Read receipts tell the lead when to follow up.
+-- The lead can return to the same job through a different host session.
 CREATE TABLE IF NOT EXISTS agent_message (
-    id        INTEGER PRIMARY KEY,
-    recipient INTEGER NOT NULL REFERENCES run(id),
-    sender    INTEGER REFERENCES run(id),
-    body      TEXT NOT NULL,
-    sent_at   TEXT NOT NULL,
-    read_at   TEXT
+    id          INTEGER PRIMARY KEY,
+    recipient   INTEGER REFERENCES run(id),
+    lead_job    TEXT REFERENCES job(id),
+    sender      INTEGER REFERENCES run(id),
+    in_reply_to INTEGER REFERENCES agent_message(id),
+    peer        INTEGER NOT NULL DEFAULT 0 CHECK (peer IN (0, 1)),
+    body        TEXT NOT NULL,
+    sent_at     TEXT NOT NULL,
+    read_at     TEXT,
+    CHECK ((recipient IS NULL) <> (lead_job IS NULL)),
+    CHECK (sender IS NOT NULL OR recipient IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS inbox ON agent_message (recipient, read_at, id);
+CREATE INDEX IF NOT EXISTS lead_inbox ON agent_message (lead_job, read_at, id) WHERE lead_job IS NOT NULL;

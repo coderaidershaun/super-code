@@ -190,8 +190,19 @@ pub fn run(cwd: &Path, options: &CleanOptions) -> Result<(), Error> {
     let config = &crate::commands::profile::inherited(cwd, options.config.as_deref())?;
     let Some(action) = &options.action else {
         let place = JobPlace::of(cwd, options.job.as_deref().unwrap_or_default())?;
+        crate::commands::master::allow_job(&store, &place.job)?;
+        if crate::halt::calling_run().is_some()
+            && store.master_for_job(&place.job)?.is_some()
+            && !crate::commands::master::caller_leads(&store, &place.job)?
+        {
+            return Err(job_error(
+                &place.job,
+                "only the interactive master or this job's code-lead can resume this cleanup",
+            ));
+        }
         let _lock = place.lock()?;
         let config = crate::commands::profile::selected(
+            &store,
             &place.project,
             &place.dir,
             options.config.as_deref(),
@@ -201,6 +212,7 @@ pub fn run(cwd: &Path, options: &CleanOptions) -> Result<(), Error> {
     };
     let (Action::Plan { job, .. } | Action::Keep { job, .. } | Action::Outcome { job, .. }) =
         action;
+    crate::commands::master::allow_job(&store, job)?;
     // The orchestrator works in the job's worktree: the store knows the
     // job's folder, .super-code/jobs/<N> in the project.
     let dir = store.job(job)?.map(|record| PathBuf::from(record.dir));
@@ -346,22 +358,14 @@ impl<'a> Cleanup<'a> {
 /// and the errors of the store.
 pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cleaned, Error> {
     halt::refuse_if_open(store)?;
+    crate::commands::master::allow_job(store, &place.job)?;
+    runs::drain_previous(place, store)?;
     crate::commands::run::require_idle(store, &place.job)?;
     if let Some(cleaned) = prepare::resume(place, store)? {
         return Ok(cleaned);
     }
-    let report_file = place.dir.join(REPORT_FILE);
-    if removed(store, &place.job)?
-        && let Ok(report) = fs::read_to_string(&report_file)
-    {
-        // The job's branch and worktree are gone, so its last report is shown as it was.
-        let (undone, replayed) = (String::new(), ends::Replayed::none());
-        return Ok(Cleaned {
-            undone,
-            report,
-            replayed,
-            prepared: false,
-        });
+    if let Some(cleaned) = report::resume(place, store)? {
+        return Ok(cleaned);
     }
     let cleanup = Cleanup::open(place, store, config)?;
     let recorded = store.clean_steps(&place.job)?;
@@ -376,6 +380,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
         let ran = orchestrate::orchestrate(&cleanup)?;
         cleanup.record("orchestrate", position::ORCHESTRATE, None, &ran)?;
     }
+    crate::commands::master::allow_job(store, &place.job)?;
     if crate::commands::run::Checkpoint::read(&cleanup.folder)?
         .is_some_and(|pending| pending.name == "orchestrator")
     {
@@ -394,30 +399,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
         )?;
     }
     ends::Replay::finish(&cleanup)?;
-    // What the result shows as not done is read from the job's branch, so before it goes.
-    let in_the_result = undone::in_the_result(&cleanup);
-    cleanup.record("remove", position::REMOVE, None, &ends::remove(&cleanup)?)?;
-    store.set_job(&place.job, JobField::Status, &"finished")?;
-    let undone = undone::section(&cleanup, in_the_result)?;
-    let mut report = report::report(&cleanup)?;
-    let replayed = match removed(store, &place.job)? {
-        true => ends::Replayed::of(&cleanup),
-        false => ends::Replayed::none(),
-    };
-    if replayed.is_removed() {
-        report = replayed.named(&report);
-    }
-    let saved = format!("{undone}{report}");
-    fs::write(&report_file, saved).map_err(|source| Error::Io {
-        path: report_file,
-        source,
-    })?;
-    Ok(Cleaned {
-        undone,
-        report,
-        replayed,
-        prepared: false,
-    })
+    report::finish(&cleanup)
 }
 
 /// What a command is told once the job's worktrees are gone.

@@ -98,6 +98,7 @@ fn remove_scratch(top: &Path, scratch: &Path) {
 /// # Errors
 /// The halts of a run that cannot start and of a check that cannot run.
 pub(super) fn apply(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
+    let _checkout = cleanup.place.checkout_lock(cleanup.store)?;
     let job = &cleanup.place.job;
     let local = format!("super-code/{job}/merged");
     let pending = cleanup.folder.join(super::REPLAY).exists();
@@ -150,6 +151,7 @@ pub(super) fn apply(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
     let result = if progress.delivered(cleanup, &before) {
         Ok("Already applied before the interruption.".to_owned())
     } else {
+        crate::commands::master::allow_job(cleanup.store, job)?;
         bring(cleanup, &progress, &branch, &before, tip)
     };
     let before = progress.before.as_str();

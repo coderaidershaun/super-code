@@ -3,15 +3,16 @@
 
 use std::io::Write;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::commands::run::{CLEAN_ORCHESTRATION, MEND, ORCHESTRATION, RESOLVE, read_prompt};
+use super::routing::{Address, caller, caller_id, destination, inbox_address, refuse};
+use crate::commands::run::read_prompt;
 use crate::commands::stdout::print_line_to_stdout;
 use crate::commands::store_options::StoreOptions;
 use crate::error::Error;
-use crate::halt;
-use crate::store::{RunRecord, Store};
+use crate::store::{MailFilter, Mailbox, NewMessage, RunRecord, Store};
 
 /// List every run of a job as JSON lines, including vendor session IDs and unread counts.
 #[derive(clap::Args)]
@@ -19,18 +20,52 @@ pub struct SessionsOptions {
     /// Job number, inherited inside a job
     #[arg(env = "SUPER_CODE_JOB")]
     job: String,
-    /// Include the interactive lead first, with a null run number
+    /// Include the interactive lead or master first, with a null run number
     #[arg(long)]
     include_lead: bool,
+    /// Show just the other active code-leads under this master
+    #[arg(long, conflicts_with = "include_lead")]
+    peers: bool,
     #[command(flatten)]
     store: StoreOptions,
 }
 
-/// Queue a note for an active agent. The agent picks it up on its next inbox check.
+fn address(text: &str) -> Result<Address, String> {
+    match text {
+        "parent" => Ok(Address::Parent),
+        "lead" => Ok(Address::Lead),
+        _ => text
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .map(Address::Run)
+            .ok_or_else(|| "expected a run number, parent or lead".to_owned()),
+    }
+}
+
+/// Queue a note for the recipient's next inbox check.
 #[derive(clap::Args)]
 pub struct MessageOptions {
-    /// The recipient's run number from `super-code sessions`
-    run: i64,
+    /// Active run number, parent or lead. Agents can steer only their descendants
+    #[arg(value_parser = address, value_name = "RUN|parent|lead")]
+    to: Address,
+    /// Advise a live agent in your job. Managed code-leads can also advise each other under one master
+    #[arg(long)]
+    peer: bool,
+    /// The message. Without one, read stdin
+    text: Option<String>,
+    #[command(flatten)]
+    store: StoreOptions,
+}
+
+/// Reply to the sender of a message in your own inbox.
+#[derive(clap::Args)]
+pub struct ReplyOptions {
+    /// The message ID from `super-code inbox`
+    message: i64,
+    /// Reply as the job's interactive lead or master
+    #[arg(long, value_name = "JOB")]
+    lead: Option<String>,
     /// The message. Without one, read stdin
     text: Option<String>,
     #[command(flatten)]
@@ -46,14 +81,14 @@ pub struct InboxOptions {
     /// Inspect a run's messages without acknowledging them
     #[arg(long, value_name = "RUN")]
     peek: Option<i64>,
+    /// Read the interactive lead's or master's inbox for this job
+    #[arg(long, value_name = "JOB", conflicts_with = "peek")]
+    lead: Option<String>,
+    /// Wait up to this many seconds for matching mail. Prints nothing on timeout
+    #[arg(long, value_name = "SECONDS", default_value_t = 0)]
+    wait: u64,
     #[command(flatten)]
     store: StoreOptions,
-}
-
-fn refuse(text: &str) -> Error {
-    Error::CheckRefused {
-        reason: text.to_owned(),
-    }
 }
 
 /// # Errors
@@ -61,22 +96,36 @@ fn refuse(text: &str) -> Error {
 pub fn sessions(cwd: &Path, options: &SessionsOptions) -> Result<(), Error> {
     let store = options.store.open(cwd)?;
     store.close_abandoned_runs()?;
-    if let Some(id) = halt::calling_run() {
+    if let Some(id) = caller_id()? {
         let caller = store.run(Some(id))?;
         if caller.job.as_deref() != Some(&options.job) {
             return Err(refuse("an agent can only list sessions for its own job"));
         }
     }
+    if options.peers {
+        return peers(&store, &options.job);
+    }
     if options.include_lead
         && let Some(job) = store.job(&options.job)?
-        && let Some(lead) = crate::commands::profile::Lead::read(&job)?
     {
-        let mut line = json!(lead);
-        line["role"] = json!("lead");
-        line["purpose"] = json!(crate::commands::start::LEAD);
-        line["run"] = json!(null);
-        line["status"] = json!("interactive");
-        print_line_to_stdout(&line.to_string())?;
+        let unread = store.lead_unread(&job.id)?;
+        let line = if let Some(master) = store.master_for_job(&job.id)? {
+            Some(json!({"role":"master", "master":master}))
+        } else {
+            let lead = crate::commands::profile::Lead::read(&job)?;
+            (lead.is_some() || unread > 0).then(|| {
+                let mut line = json!(lead);
+                line["role"] = json!("lead");
+                line["purpose"] = json!(crate::commands::start::LEAD);
+                line
+            })
+        };
+        if let Some(mut line) = line {
+            line["run"] = json!(null);
+            line["status"] = json!("interactive");
+            line["unread"] = json!(unread);
+            print_line_to_stdout(&line.to_string())?;
+        }
     }
     for session in store.sessions(&options.job)? {
         let cli = crate::vendors::VendorName::from_stored(&session.vendor)
@@ -88,118 +137,108 @@ pub fn sessions(cwd: &Path, options: &SessionsOptions) -> Result<(), Error> {
     Ok(())
 }
 
-/// A successor can inspect pending instructions left on earlier turns.
-/// Only the current packet owner inherits the inboxes of the whole packet.
-fn inherited_inbox(store: &Store, sender: &RunRecord, target: &RunRecord) -> Result<bool, Error> {
-    if target.status == "running" || target.run >= sender.run {
-        return Ok(false);
+/// Expose contact details only. Another job's working directory, vendor
+/// session ID, messages and workers stay out of the directory.
+fn peers(store: &Store, job: &str) -> Result<(), Error> {
+    if caller_id()?.is_some() && !crate::commands::master::caller_leads(store, job)? {
+        return Err(refuse(
+            "only the active code-lead or master can list other code-leads",
+        ));
     }
-    let mut previous = sender.resumed_from;
-    let mut turn = sender.run;
-    while let Some(id) = previous.filter(|id| *id < turn) {
-        if id == target.run {
-            return Ok(true);
-        }
-        turn = id;
-        previous = store.run(Some(id))?.resumed_from;
-    }
-    if sender.purpose == CLEAN_ORCHESTRATION
-        && let Some(job) = &sender.job
-        && let Some(record) = store.job(job)?
+    let master = store.master_for_job(job)?.ok_or_else(|| {
+        refuse("this job has no master. Use `super-code sessions` to find agents in the job")
+    })?;
+    for member in store
+        .master_members()?
+        .into_iter()
+        .filter(|m| m.master == master && m.job != job && !m.stopped)
     {
-        let folder = Path::new(&record.dir).join("clean");
-        let sessions = store.sessions(job)?;
-        let pending =
-            crate::commands::run::Checkpoint::cleanup(&folder, job, &sessions, Some(sender.run))?;
-        return Ok(pending
-            .workers(&sessions)
-            .iter()
-            .any(|worker| worker.run == target.run));
+        for run in store.sessions(&member.job)?.into_iter().filter(|s| {
+            crate::commands::run::is_lead(s)
+                && s.status == "running"
+                && crate::process::alive(s.recorder_pid)
+        }) {
+            let contact = json!({"master":master, "job":member.job, "label":member.label, "run":run.run, "vendor":run.vendor});
+            print_line_to_stdout(&contact.to_string())?;
+        }
     }
-    let (Some(job), Some(packet)) = (&sender.job, &sender.packet) else {
-        return Ok(false);
-    };
-    Ok(sender.purpose == ORCHESTRATION
-        && sender.packet == target.packet
-        && store
-            .packets(job)?
-            .iter()
-            .any(|p| &p.id == packet && p.run_id == Some(sender.run)))
+    Ok(())
 }
 
-/// A recorded agent may steer its own descendants in the same job.
-/// An interactive lead has no recorder.
-fn check_recipient(store: &Store, recipient: i64, peek: bool) -> Result<(), Error> {
-    let target = store.run(Some(recipient))?;
-    let Some(caller) = halt::calling_run() else {
-        return Ok(());
-    };
-    let sender = store.run(Some(caller))?;
-    if target.job == sender.job && sender.status == "running" {
-        if peek && inherited_inbox(store, &sender, &target)? {
-            return Ok(());
-        }
-        let mut parent = target.parent;
-        let mut child = recipient;
-        while let Some(id) = parent.filter(|id| *id < child) {
-            if id == caller {
-                return Ok(());
-            }
-            child = id;
-            parent = store.run(Some(id))?.parent;
-        }
+fn deliver(
+    store: &Store,
+    sender: Option<&RunRecord>,
+    to: Address,
+    peer: bool,
+    in_reply_to: Option<i64>,
+    body: &str,
+) -> Result<(), Error> {
+    if body.contains('\0') {
+        return Err(refuse("messages cannot contain a NUL byte"));
     }
-    Err(refuse(
-        "an agent can only address descendants of its own run",
-    ))
+    let recipient = destination(store, sender, to, peer, in_reply_to)?;
+    let note = NewMessage {
+        recipient,
+        sender: sender.map(|run| run.run),
+        in_reply_to,
+        peer,
+        body,
+    };
+    let id = store.queue_message(&note)?.ok_or_else(|| {
+        refuse("a run ended before the message could be queued. Check `super-code sessions`")
+    })?;
+    let mut receipt = json!({"message":id, "run":null, "status":"queued"});
+    match recipient {
+        Mailbox::Run(run) => receipt["run"] = json!(run),
+        Mailbox::Lead(job) => receipt["lead"] = json!(job),
+    }
+    if peer {
+        receipt["peer"] = json!(true);
+    }
+    if let Some(original) = in_reply_to {
+        receipt["in_reply_to"] = json!(original);
+    }
+    print_line_to_stdout(&receipt.to_string())
 }
 
 /// # Errors
-/// Refuses an ended run or a caller outside the recipient's chain of parents.
+/// Refuses an inactive run or an address the sender cannot reach.
 pub fn send(cwd: &Path, options: &MessageOptions) -> Result<(), Error> {
     let store = options.store.open(cwd)?;
     let body = read_prompt(options.text.as_deref(), None)?;
     store.close_abandoned_runs()?;
-    check_recipient(&store, options.run, false)?;
-    let run = store.run(Some(options.run))?;
-    if run.status == "running"
-        && matches!(
-            run.purpose.as_str(),
-            "system-1" | "prompt-improve" | "git-commit"
-        )
-    {
-        return Err(refuse(
-            "a structured decision has no inbox. Message its parent instead",
-        ));
-    }
-    let Some(id) = store.send_message(options.run, halt::calling_run(), &body)? else {
-        let next = if let Some(job) = &run.job
-            && run.packet.is_some()
-        {
-            format!("review the packet with `super-code packets wait {job}`")
-        } else if let Some(job) = &run.job
-            && run.step.as_deref() == Some(MEND)
-        {
-            format!("continue with `super-code packets verify {job}`")
-        } else if let Some(job) = &run.job
-            && (run.purpose == CLEAN_ORCHESTRATION
-                || run.step.as_deref() == Some(RESOLVE)
-                || (run.parent.is_some()
-                    && crate::commands::run::clean_up_above(&store.sessions(job)?, run.run)
-                        .is_some()))
-        {
-            format!("continue with `super-code clean {job}`")
-        } else if run.session_id.is_some() && Path::new(&run.cwd).exists() {
-            format!(
-                "use `super-code run --resume {}` for a new turn",
-                options.run
-            )
-        } else {
-            "start a fresh run with the revised instructions".to_owned()
-        };
-        return Err(refuse(&format!("run {} ended, {next}", options.run)));
-    };
-    print_line_to_stdout(&json!({"message":id, "run":options.run, "status":"queued"}).to_string())
+    let sender = caller(&store)?;
+    deliver(
+        &store,
+        sender.as_ref(),
+        options.to,
+        options.peer,
+        None,
+        &body,
+    )
+}
+
+/// # Errors
+/// Refuses a message outside the caller's inbox or a sender that has ended.
+pub fn reply(cwd: &Path, options: &ReplyOptions) -> Result<(), Error> {
+    let store = options.store.open(cwd)?;
+    let body = read_prompt(options.text.as_deref(), None)?;
+    store.close_abandoned_runs()?;
+    let sender = caller(&store)?;
+    let mailbox = inbox_address(&store, sender.as_ref(), options.lead.as_deref(), None)?;
+    let original = store
+        .mail(mailbox, MailFilter::Message(options.message))?
+        .pop()
+        .ok_or_else(|| refuse(&format!("message {} is not in your inbox", options.message)))?;
+    let to = original.sender.map_or(Address::Lead, Address::Run);
+    deliver(
+        &store,
+        sender.as_ref(),
+        to,
+        original.peer,
+        Some(original.id),
+        &body,
+    )
 }
 
 /// # Errors
@@ -207,23 +246,38 @@ pub fn send(cwd: &Path, options: &MessageOptions) -> Result<(), Error> {
 /// unwritten message pending, including when a lead is checking for delivery.
 pub fn inbox(cwd: &Path, options: &InboxOptions) -> Result<(), Error> {
     let store = options.store.open(cwd)?;
-    let run = match options.peek {
-        Some(id) => {
-            check_recipient(&store, id, true)?;
-            id
+    let sender = caller(&store)?;
+    let mailbox = inbox_address(
+        &store,
+        sender.as_ref(),
+        options.lead.as_deref(),
+        options.peek,
+    )?;
+
+    // Release database locks between checks. No provider session needs a second writer.
+    let filter = if options.all {
+        MailFilter::All
+    } else {
+        MailFilter::Unread
+    };
+    let started = Instant::now();
+    let timeout = Duration::from_secs(options.wait);
+    let messages = loop {
+        let messages = store.mail(mailbox, filter)?;
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if !messages.is_empty() || remaining.is_zero() {
+            break messages;
         }
-        None => halt::calling_run().ok_or_else(|| {
-            refuse("only an agent reads its own inbox. Use --peek <RUN> to inspect it")
-        })?,
+        std::thread::sleep(remaining.min(Duration::from_millis(250)));
     };
     let mut out = std::io::stdout().lock();
-    for message in store.messages(run, options.all)? {
+    for message in messages {
         let line = json!(message);
         writeln!(out, "{line}")
             .and_then(|()| out.flush())
             .map_err(|source| Error::Stdout { source })?;
         if options.peek.is_none() && message.read_at.is_none() {
-            store.acknowledge(run, message.id)?;
+            store.mark_read(mailbox, message.id)?;
         }
     }
     Ok(())

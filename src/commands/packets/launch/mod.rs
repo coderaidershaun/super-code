@@ -21,6 +21,7 @@ use crate::halt;
 use crate::packets::{FITTED_FILE, VALIDATION_FILE, git};
 use crate::store::{JobField, PacketField, PacketRecord, Session, Store};
 use owner::start_one;
+pub(in crate::commands) use wait::settled_status;
 pub(super) use wait::{is_working, stop, wait};
 
 /// The branch checked out when the job started, kept in the job folder.
@@ -30,7 +31,7 @@ pub(super) const START_BRANCH_FILE: &str = "start-branch.txt";
 const UNFINISHED: [&str; 3] = ["unfinished", "failed", "paused"];
 /// The most orchestrators one packet is given: its first, and one more when
 /// that one ended unfinished, since a vendor's fault is often gone by then.
-const ATTEMPTS: usize = 2;
+pub(in crate::commands) const ATTEMPTS: usize = 2;
 /// The checks before anything starts: no halt, a job made ready (and
 /// confirmed, where the table asks the person) whose files, models and
 /// policy still match, every validation file as recorded, and a git repository.
@@ -42,6 +43,9 @@ fn refuse_unless_startable(
     retry: bool,
 ) -> Result<(), Error> {
     halt::refuse_if_open(store)?;
+    if let Some(reason) = store.run_stop(&place.job, None, 0, None)? {
+        return Err(job_error(&place.job, reason.reason()));
+    }
     let asked = checked_table(&place.project, store)?.confirm == Confirm::Person;
     let again = match (retry, asked) {
         (true, _) => "restore the reviewed setup or start a new job".to_owned(),
@@ -101,7 +105,7 @@ fn refuse_unless_startable(
 }
 
 /// A paused call can take several continuations to complete one attempt.
-fn attempts(runs: &[Session], packet: &PacketRecord) -> usize {
+pub(in crate::commands) fn attempts(runs: &[Session], packet: &PacketRecord) -> usize {
     runs.iter()
         .filter(|run| run.purpose == ORCHESTRATION && run.packet.as_deref() == Some(&packet.id))
         .filter(|run| interrupted(&attempt(runs, &packet.id, run.run)).is_none())
@@ -205,6 +209,7 @@ pub(super) fn start(
     let base = match earlier {
         Some(base) => base,
         None => {
+            let _checkout = place.checkout_lock(store)?;
             let message = format!("super-code: the base of job {}", place.job);
             let base = git::snapshot(&top, &message).map_err(worktree_failed)?;
             // The branch the result is committed onto at the end; none when

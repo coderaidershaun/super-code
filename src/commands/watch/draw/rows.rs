@@ -100,7 +100,7 @@ fn columns(inner: u16, home: bool, model_width: u16) -> Vec<(Column, u16)> {
 
 fn state_span(row: &RowText) -> Span<'static> {
     let (glyph, style) = match row.kind {
-        Kind::Job | Kind::Lead => theme::job_status(&row.state),
+        Kind::Master | Kind::Job | Kind::Lead => theme::job_status(&row.state),
         _ => theme::run_status(&row.state),
     };
     let state = &row.state;
@@ -241,10 +241,13 @@ fn empty_note(data: &WatchData, nav: &Nav) -> &'static str {
 
 pub(super) fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &Nav) {
     let rows = &nav.rows;
-    let title = if nav.current().is_none() {
-        "Jobs and runs"
-    } else {
-        "Agents"
+    let title = match nav.current() {
+        None if !data.activity.members.is_empty() || !data.activity.empty_masters.is_empty() => {
+            "Masters, jobs and runs"
+        }
+        None => "Jobs and runs",
+        Some(Node::Master(_)) => "Jobs",
+        _ => "Agents",
     };
     let mut heading = Line::styled(format!(" {title} "), theme::accent());
     if nav.filter.live {
@@ -302,6 +305,7 @@ pub(super) fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &N
     let model_width = rows
         .iter()
         .filter_map(|row| match &row.node {
+            Node::Master(_) => None,
             Node::Run(id) => data.run(*id).map(model_of),
             Node::Job(id) | Node::Lead(id) => data.lead(id)?.model.as_deref(),
         })
@@ -312,7 +316,7 @@ pub(super) fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &N
     // Two borders, two of padding and the selection mark.
     let columns = columns(
         area.width.saturating_sub(6),
-        nav.current().is_none(),
+        matches!(nav.current(), None | Some(Node::Master(_))),
         model_width,
     );
     let show_detail = columns.iter().any(|(column, _)| *column == Column::Detail);
@@ -329,7 +333,7 @@ pub(super) fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &N
         .filter_map(|(index, row)| {
             let guide = tree_guide(&depths, index);
             let mut text = data.row_text(&row.node)?;
-            if !show_detail && text.kind == Kind::Job && text.detail != "-" {
+            if !show_detail && matches!(text.kind, Kind::Master | Kind::Job) && text.detail != "-" {
                 text.name.push_str(&format!(" · {}", text.detail));
             }
             let is_selected = selected == index;

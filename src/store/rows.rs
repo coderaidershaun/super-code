@@ -207,6 +207,7 @@ pub(super) fn halt<R: Row>(row: &R) -> Result<OpenHalt, R::Error> {
 
 pub(super) fn session<R: Row>(row: &R) -> Result<Session, R::Error> {
     Ok(Session {
+        recorder_pid: row.column("recorder_pid")?,
         run: row.column("id")?,
         parent: row.column("parent")?,
         resumed_from: row.column("resumed_from")?,
@@ -231,6 +232,8 @@ pub(super) fn message<R: Row>(row: &R) -> Result<Message, R::Error> {
     Ok(Message {
         id: row.column("id")?,
         sender: row.column("sender")?,
+        in_reply_to: row.column("in_reply_to")?,
+        peer: row.column("peer")?,
         body: row.column("body")?,
         sent_at: row.column("sent_at")?,
         read_at: row.column("read_at")?,

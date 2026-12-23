@@ -3,7 +3,8 @@
 
 use ratatui::{style::Style, text::Span};
 
-use super::data::{Tokens, WatchData, is_tally, tokens_of};
+pub(super) use super::super::usage::Spent;
+use super::data::{Tokens, WatchData};
 use super::nav::{Kind, Nav, Node};
 use crate::store::RunRecord;
 
@@ -35,36 +36,6 @@ pub struct RowText {
     pub detail: String,
     /// The number assigned, including skills the run has not opened.
     pub skill_count: Option<usize>,
-}
-
-/// What a node and every run below it spent, as far as the store knows.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Spent {
-    pub tokens: Option<Tokens>,
-    /// A part of the tokens is a tally of model calls, not a vendor's total.
-    pub has_tally: bool,
-    /// Runs at work whose vendor gives no count before the end.
-    pub uncounted: usize,
-    pub cost_usd: Option<f64>,
-    /// Runs with no cost, so the cost is a floor.
-    pub uncosted: usize,
-}
-
-impl Spent {
-    fn add(&mut self, run: &RunRecord) {
-        match tokens_of(run) {
-            Some(tokens) => {
-                self.tokens = Some(self.tokens.unwrap_or_default().plus(tokens));
-                self.has_tally |= is_tally(run);
-            }
-            None if run.status == "running" => self.uncounted += 1,
-            None => {}
-        }
-        match run.cost_usd {
-            Some(cost) => *self.cost_usd.get_or_insert(0.0) += cost,
-            None => self.uncosted += 1,
-        }
-    }
 }
 
 pub(in crate::commands::watch) fn dash() -> String {
@@ -218,6 +189,9 @@ pub(in crate::commands::watch) fn step_sentence(run: &RunRecord) -> Option<Strin
         _ => format!("Checks whether {what} needs a rewrite for {who}."),
     };
     Some(match run.step.as_deref()? {
+        crate::commands::run::PLAN => {
+            "Leads this job from the brief through packet work and verification.".to_owned()
+        }
         "git-commit" => "Suggests a subject for the verified changes.".to_owned(),
         step::FIT_REQUEST => fit("your request", "the lead"),
         step::FIT_JOB => fit("the brief", "its orchestrator"),
@@ -234,36 +208,17 @@ fn run_detail(run: &RunRecord) -> String {
 }
 
 impl WatchData {
-    /// What `node` and every run below it spent.
-    pub fn spent(&self, node: &Node) -> Spent {
-        let mut spent = Spent::default();
-        let own = match node {
-            Node::Run(id) => self.run(*id),
-            Node::Job(_) | Node::Lead(_) => None,
-        };
-        let below = self.below(node);
-        let runs = below.iter().filter_map(|(node, _)| match node {
-            Node::Run(id) => self.run(*id),
-            Node::Job(_) | Node::Lead(_) => None,
-        });
-        for run in own.into_iter().chain(runs) {
-            spent.add(run);
-        }
-        spent
-    }
-
-    /// What the run itself spent, without the runs below it.
-    pub fn own_spent(run: &RunRecord) -> Spent {
-        let mut spent = Spent::default();
-        spent.add(run);
-        spent
-    }
-
     /// True while the node or a run below it is at work.
     pub fn is_live(&self, node: &Node) -> bool {
         let running = |node: &Node| match node {
             Node::Run(id) => self.run(*id).is_some_and(|run| run.status == "running"),
-            Node::Job(_) | Node::Lead(_) => false,
+            Node::Job(id) => {
+                self.activity.live(id)
+                    || self.job(id).is_some_and(|job| {
+                        matches!(job.status.as_deref(), Some("busy" | "stopping"))
+                    })
+            }
+            _ => false,
         };
         running(node) || self.below(node).iter().any(|(node, _)| running(node))
     }
@@ -271,10 +226,20 @@ impl WatchData {
     /// The row of `node`, `None` when the data does not hold it.
     pub fn row_text(&self, node: &Node) -> Option<RowText> {
         match node {
+            Node::Master(id) => self.master_row(*id),
             Node::Job(id) => {
                 let job = self.job(id)?;
                 let spent = self.spent(node);
-                let first = self.runs.iter().rfind(|run| run.job.as_deref() == Some(id));
+                let first = self
+                    .usage
+                    .get(id)
+                    .map(|usage| &usage.started_at)
+                    .or_else(|| {
+                        self.runs
+                            .iter()
+                            .rfind(|run| run.job.as_deref() == Some(id))
+                            .map(|run| &run.started_at)
+                    });
                 Some(RowText {
                     kind: Kind::Job,
                     name: job.id.clone(),
@@ -286,11 +251,11 @@ impl WatchData {
                         .lead(id)
                         .and_then(|lead| lead.model.as_deref())
                         .map_or_else(dash, |model| short_model(model).to_owned()),
-                    time: first.map_or_else(dash, |run| short_started(&run.started_at)),
+                    time: first.map_or_else(dash, |time| short_started(time)),
                     tokens: total_text(&spent),
                     spend: spend_text(&spent),
                     hit: hit_text(spent.tokens),
-                    detail: job.request.clone().unwrap_or_else(dash),
+                    detail: self.job_detail(job),
                     skill_count: self.lead_skills(id).map(<[String]>::len),
                 })
             }
@@ -333,7 +298,7 @@ impl WatchData {
                         .packet_of_run(*id)
                         .and_then(|packet| packet.decided.as_ref())
                         .map(|decided| decided.tag.clone()),
-                    state: run.status.clone(),
+                    state: self.run_state(run).to_owned(),
                     is_live: self.is_live(node),
                     model: short_model(model_of(run)).to_owned(),
                     time: duration_text(run.elapsed_ms),

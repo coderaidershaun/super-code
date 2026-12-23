@@ -111,6 +111,7 @@ impl WatchData {
     /// The facts of the node in view, as label and value, in the order shown.
     pub fn facts(&self, node: &Node) -> Vec<(&'static str, String)> {
         match node {
+            Node::Master(id) => self.master_facts(*id),
             Node::Job(id) => self.job_facts(node, id),
             Node::Lead(id) => self.lead_facts(id),
             Node::Run(id) => self
@@ -121,6 +122,9 @@ impl WatchData {
 
     fn lead_facts(&self, id: &str) -> Vec<(&'static str, String)> {
         let mut facts = vec![("status", "interactive session".into())];
+        if let Some(mail) = self.pending_mail(id) {
+            facts.push(mail);
+        }
         if let Some(lead) = self.lead(id) {
             let mut description = lead.vendor.clone();
             if let Some(model) = &lead.model {
@@ -152,13 +156,35 @@ impl WatchData {
             .iter()
             .filter(|(node, _)| match node {
                 Node::Run(id) => self.run(*id).is_some_and(|run| run.status == "running"),
-                Node::Job(_) | Node::Lead(_) => false,
+                _ => false,
             })
             .count();
         let mut facts = vec![(
             "status",
             job.status.clone().unwrap_or_else(|| "preparing".to_owned()),
         )];
+        if let Some(member) = self.activity.members.get(id) {
+            facts.push(("master", format!("{} · {}", member.master, member.label)));
+        }
+        if let Some(run) = self.activity.lead(id)
+            && !self.activity.missing_recorders.contains(&run)
+            && job.status.as_deref() != Some("stopping")
+        {
+            facts.push(("code-lead", format!("super-code message {run} <TEXT>")));
+        }
+        if let Some(mail) = self.pending_mail(id) {
+            facts.push(mail);
+        }
+        if let Some((run, reason)) = self
+            .details
+            .get(id)
+            .and_then(|details| details.interruption)
+        {
+            facts.push(("interruption", format!("{} · run {run}", reason.as_str())));
+        }
+        if job.status.as_deref() == Some("not_applied") {
+            facts.push(("resume", format!("super-code clean {id}")));
+        }
         if let Some(reason) = &job.stop_reason {
             facts.push(("stopped", reason.clone()));
         }
@@ -175,14 +201,12 @@ impl WatchData {
                 facts.push(("shortfall", format!("Review · {concern} left unchanged")));
             }
         }
-        facts.push((
-            "agents",
-            format!(
-                "{}, {} at work",
-                counted(below.len(), "run", "runs"),
-                running
-            ),
-        ));
+        let total = self.usage.get(id).map_or(below.len(), |usage| usage.runs);
+        let mut agents = format!("{}, {} at work", counted(total, "run", "runs"), running);
+        if total > below.len() {
+            agents.push_str(&format!(" · {} shown", below.len()));
+        }
+        facts.push(("agents", agents));
         facts.extend(usage(&spent, None));
         facts.push(("request", or_dash(job.request.as_ref())));
         if let Some(said) = &job.said {
@@ -213,6 +237,32 @@ impl WatchData {
             ));
         }
         facts
+    }
+
+    fn pending_mail(&self, job: &str) -> Option<(&'static str, String)> {
+        let count = self.activity.unread.get(job)?;
+        Some((
+            "inbox",
+            format!("{count} unread · super-code inbox --lead {job}"),
+        ))
+    }
+
+    pub(super) fn run_state<'a>(&self, run: &'a RunRecord) -> &'a str {
+        if self.activity.missing_recorders.contains(&run.run) {
+            "orphaned"
+        } else if run.status == "running"
+            && run
+                .job
+                .as_deref()
+                .and_then(|job| self.job(job))
+                .is_some_and(|job| job.status.as_deref() == Some("stopping"))
+        {
+            "stopping"
+        } else if run.interruption.is_some() {
+            "paused"
+        } else {
+            &run.status
+        }
     }
 
     /// The `Decisions` part of a run's facts: what the program recorded of
@@ -284,7 +334,11 @@ impl WatchData {
         let mut facts = vec![
             (
                 "status",
-                format!("{}  ·  {}", run.status, duration_text(run.elapsed_ms)),
+                format!(
+                    "{}  ·  {}",
+                    self.run_state(run),
+                    duration_text(run.elapsed_ms)
+                ),
             ),
             (
                 "model",
@@ -297,6 +351,15 @@ impl WatchData {
             ),
             ("assigned", list_text(&assigned)),
         ];
+        if self.activity.missing_recorders.contains(&run.run) {
+            facts.push((
+                "recorder",
+                "Missing. The vendor may still be working. Keep its checkout.".into(),
+            ));
+        }
+        if let Some(reason) = run.interruption {
+            facts.push(("interruption", reason.as_str().to_owned()));
+        }
         if let Some(sentence) = step_sentence(run) {
             facts.push(("for", sentence));
             let answer = run
@@ -379,9 +442,6 @@ impl WatchData {
         }
         if !run.native_session_ids.is_empty() {
             facts.push(("native sessions", list_text(&run.native_session_ids)));
-        }
-        if let Some(reason) = run.interruption {
-            facts.push(("interruption", reason.as_str().to_owned()));
         }
         if !run.skills_read.is_empty() {
             facts.push(("files opened", list_text(&run.skills_read)));

@@ -280,7 +280,11 @@ pub(super) fn resume(place: &JobPlace, store: &Store) -> Result<Option<Cleaned>,
         Some(step) => step.detail.clone(),
         None => {
             store.close_abandoned_runs()?;
-            if let Some(run) = store.sessions(job)?.iter().find(|r| r.status == "running") {
+            if let Some(run) = store
+                .sessions(job)?
+                .iter()
+                .find(|r| crate::commands::run::active_other(r))
+            {
                 return Err(job_error(
                     job,
                     &format!(

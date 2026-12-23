@@ -18,15 +18,15 @@ use crate::store::place::{self, SETTINGS_FILE, STORE_VARIABLE};
 use crate::store::{DATABASE_FILE, Endpoint, Store};
 use crate::vendors::VendorName;
 
-/// Make this project ready: set where its records go, write the configs and the `/super-code` command, then check them.
+/// Set up project records, configs, `/super-code` and `/super-master`, then check them.
 #[derive(clap::Args)]
 #[command(after_help = "\
 A fresh project mixes Codex, Claude and Antigravity. Choose one provider to route every
 purpose to it and install its entry. A different preset is installed alongside an existing
 default and selected locally for new work. --vendor controls entry installation separately.
 
-Init creates missing config files and recording tables. It installs the interactive entry
-and checks every config with `super-code config check`. An unmodified 0.2.0 entry is
+Init creates missing config files and recording tables. It installs both interactive entries
+and checks every config with `super-code config check`. An unmodified previous entry is
 refreshed automatically. --force can replace edited entries and policy. Routing files
 are preserved. A bare init restores mixed routing after a generated
 provider profile or the original Claude default. A customized default remains yours.

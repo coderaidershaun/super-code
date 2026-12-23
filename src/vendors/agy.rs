@@ -35,6 +35,8 @@ static FACTS: Facts = Facts {
         attended_variable: None,
         entry_path: AGENTS_SKILL_PATH,
         entry_text: AGENTS_SKILL_TEXT,
+        master_path: super::AGENTS_MASTER_PATH,
+        master_text: super::AGENTS_MASTER_TEXT,
     }),
     subagent_tools: &[
         "invoke_subagent",

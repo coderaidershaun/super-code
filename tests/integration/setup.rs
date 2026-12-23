@@ -6,6 +6,8 @@ use std::fs;
 
 const CLAUDE: &str = ".claude/commands/super-code.md";
 const AGENTS: &str = ".agents/skills/super-code/SKILL.md";
+const MASTER_CLAUDE: &str = ".claude/commands/super-master.md";
+const MASTER_AGENTS: &str = ".agents/skills/super-master/SKILL.md";
 const POLICY: &str = ".super-code/policy.md";
 
 #[test]
@@ -41,6 +43,11 @@ fn init_selects_every_route_and_installs_the_matching_entry() {
         assert_eq!(fake.project_file(CLAUDE).exists(), claude);
         assert_eq!(fake.project_file("CLAUDE.md").exists(), claude);
         assert_eq!(fake.project_file(AGENTS).exists(), vendor != Some("claude"));
+        assert_eq!(fake.project_file(MASTER_CLAUDE).exists(), claude);
+        assert_eq!(
+            fake.project_file(MASTER_AGENTS).exists(),
+            vendor != Some("claude")
+        );
         assert!(fake.project_file("AGENTS.md").exists());
         assert!(!fake.stdout_of(&args).contains("wrote "));
     }
@@ -144,9 +151,9 @@ fn bare_init_recognizes_all_unchanged_older_defaults_and_respects_edits() {
 
 #[test]
 fn an_unmodified_previous_entry_upgrades_but_a_customized_one_stays() {
-    let old = include_str!("../fixtures/entry-steps-0.2.0.md");
-    let shared = include_str!("../../src/vendors/entry/agents-skill.md");
-    let claude = include_str!("../../src/vendors/entry/claude.md");
+    let old = include_str!("../fixtures/entry-0.2.0/steps.md");
+    let shared = include_str!("../fixtures/entry-0.2.0/agents-skill.md");
+    let claude = include_str!("../fixtures/entry-0.2.0/claude.md");
     for (file, header, flag) in [(AGENTS, shared, "--codex"), (CLAUDE, claude, "--claude")] {
         let fake = Fake::without_vendor();
         fake.install_super_skills();
@@ -166,7 +173,7 @@ fn an_unmodified_previous_entry_upgrades_but_a_customized_one_stays() {
 #[test]
 fn forcing_setup_cannot_overwrite_files_through_symbolic_links() {
     use std::os::unix::fs::symlink;
-    for target in [POLICY, AGENTS, ".agents/skills", "AGENTS.md"] {
+    for target in [POLICY, AGENTS, MASTER_AGENTS, ".agents/skills", "AGENTS.md"] {
         let fake = Fake::without_vendor();
         fake.install_super_skills();
         let outside = fake.path("elsewhere");
@@ -220,7 +227,9 @@ wrote ./.super-code/config-prompt.yaml
 unchanged ./.super-code/config-orchestration.yaml
 wrote ./.super-code/policy.md
 wrote path={CLAUDE} vendors=claude
+wrote path={MASTER_CLAUDE} vendors=claude
 wrote path={AGENTS} vendors=codex,agy
+wrote path={MASTER_AGENTS} vendors=codex,agy
 wrote ./AGENTS.md
 wrote ./CLAUDE.md
 ok config-orchestration.yaml
@@ -234,11 +243,35 @@ It gives each kind of work a vendor, a model and an effort. Check that you are h
     assert!(first.starts_with(&expected), "{first}");
     let claude = fake.read(CLAUDE);
     let agents = fake.read(AGENTS);
-    let entry = "```!\nsuper-code start --vendor claude <<'SUPER_CODE_REQUEST'\n$ARGUMENTS\nSUPER_CODE_REQUEST\n```\n\nYou are the lead";
+    let master = fake.read(MASTER_AGENTS);
+    assert!(master.starts_with("---\nname: super-master\n"));
+    for skill in [&master, &fake.read(MASTER_CLAUDE)] {
+        assert_has(
+            skill,
+            &[
+                "super-code master resume",
+                "super-code master launch",
+                "super-code master wait",
+                "super-code sessions --peers",
+                "--retry JOB --instruction -",
+                "--release-stop",
+                "super-code inbox --lead",
+                "super-code reply",
+                "super-code packets verify",
+            ],
+        );
+        assert!(
+            !skill.contains("```!"),
+            "a resume must never expand to a fresh job"
+        );
+    }
+    let entry = "```!\nsuper-code start --from-skill --vendor claude <<'SUPER_CODE_REQUEST'\n$ARGUMENTS\nSUPER_CODE_REQUEST\n```\n\nYou are the lead";
     assert!(claude.contains(entry));
     assert!(agents.starts_with("---\nname: super-code\n"));
     assert!(agents.contains("outside the sandbox.\n\nYou are the lead"));
     let steps = [
+        "super-code start --from-skill",
+        "super-code resume <N>",
         "super-code orchestrators --brief-file <job folder>/brief.md",
         "give them a choice they answer with one keystroke",
         "Claude Code: AskUserQuestion; Codex: request_user_input",

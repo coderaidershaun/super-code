@@ -94,12 +94,14 @@ Ordinary coding workers have broad host permissions. Worktrees isolate files for
 
 ### Communicate without losing context
 
+The [master guide](master.md#send-a-message) describes how code-leads and workers on different vendors find each other and reply. A code-lead under `/super-master` runs as a recorded agent with a numeric address. A lead under `/super-code` occupies the interactive session.
+
 - Run `super-code sessions <JOB>` to find the run, parent, state, vendor and provider session when available. A provider ID may not arrive until the stream starts. The local run number is the address for Super Code.
 - Run `super-code message <RUN> "<specific correction>"` for an active worker. Recorded agents can address their own descendants in the same job. The worker checks `super-code inbox` before starting, after a long command and before returning.
 - To inspect a worker's unread messages without acknowledging them use `super-code inbox --peek <RUN>`. Add `--all` to include read messages. Verify the change from evidence. A read receipt only proves retrieval.
 - Inspect the record with `super-code show <RUN> --json` or its events with `--events`. Continue a completed session using `super-code run --resume <RUN> "<follow-up>"` while its work is still eligible. Add `--fresh` with a concise handoff if the vendor can no longer resume it.
 - A capacity limit preserves the attempt for an explicit retry after the quota resets. Context exhaustion starts a new session on retry. Inspect the earlier run and its checkout. Follow the [stage recovery commands](../README.md#recover-interrupted-work) to avoid repeating completed work.
-- For an urgent correction that cannot wait, use `super-code packets stop <JOB>` to stop the job. This is job-wide. The shared inbox does not interrupt model generation or a running shell command.
+- Use `super-code master stop <M>` for a resumable hold across managed jobs. Use `super-code packets stop <JOB>` to end an individual job permanently. The shared inbox does not interrupt model generation or a running shell command.
 
 Some vendor-specific transports support additional turns, such as [Antigravity's streamed input](https://antigravity.google/docs/cli/headless/) and [Claude's background sessions](https://code.claude.com/docs/en/cli-reference). Those transports differ across products. Super Code uses the same cooperative protocol for all three providers.
 

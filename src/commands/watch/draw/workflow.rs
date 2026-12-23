@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use super::data::{JobData, WatchData};
 use super::theme;
 use super::view::ellipsis;
+use crate::commands::packets;
 
 /// Keep the complete sentence short enough for half a typical terminal.
 pub(in crate::commands::watch) const STEPS: [(&str, &str); 8] = [
@@ -36,12 +37,15 @@ struct Progress {
 impl Progress {
     fn of(data: &WatchData, job: &JobData) -> Self {
         let more = data.details.get(&job.id);
-        let status = job.status.as_deref().unwrap_or("preparing");
+        let observed = job.status.as_deref().unwrap_or("preparing");
+        let status = more
+            .and_then(|details| details.phase.as_deref())
+            .unwrap_or(observed);
         let total = job.packets.len();
         let complete = job
             .packets
             .iter()
-            .filter(|p| matches!(p.status.as_str(), "done" | "done_with_shortfalls"))
+            .filter(|p| packets::finished(&p.status))
             .count();
         let failed = job.packets.iter().any(|p| {
             matches!(
@@ -51,19 +55,38 @@ impl Progress {
         });
         let building = job.packets.iter().any(|p| p.status == "running");
         let done = match status {
+            _ if observed == "not_applied" => 7,
+            "finished" if matches!(observed, "busy" | "stopping") => 7,
             "finished" | "applied" => STEPS.len(),
             "removed" if more.is_some_and(|more| more.delivered.is_some()) => STEPS.len(),
             "awaiting_delivery" => 7,
             "verified" | "cleaning" => 6,
+            "merged" if complete < total => 3,
             "merged" => 5,
-            "ended" | "running" if total > 0 && total == complete => 4,
+            "ended" | "running"
+                if total > 0 && total == complete && !data.activity.building(&job.id) =>
+            {
+                4
+            }
             "confirmed" | "running" | "ended" => 3,
             _ if job.base.is_some() => 3,
             _ if total > 0 || more.is_some_and(|more| more.planned) => 2,
             _ if more.is_some_and(|more| more.brief) => 1,
             _ => 0,
         };
-        let stopped = matches!(status, "blocked" | "stopped" | "removed");
+        let stopped = matches!(
+            observed,
+            "blocked"
+                | "stopped"
+                | "stopping"
+                | "removed"
+                | "paused"
+                | "failed"
+                | "orphaned"
+                | "missing"
+                | "partial"
+                | "not_applied"
+        );
         let paused = done < STEPS.len()
             && (stopped
                 || (done == 3 && (status == "ended" || (failed && !building)))
@@ -78,7 +101,9 @@ impl Progress {
                 _ => "Complete",
             }
             .to_owned(),
+            Some((name, _)) if observed == "stopping" => format!("Stopping at {name}"),
             Some((name, _)) if paused => format!("Paused at {name}"),
+            Some(_) if done == 7 && observed == "busy" => "Delivery in progress".to_owned(),
             Some(_) if done == 7 => "Awaiting delivery choice".to_owned(),
             Some(_) if done == 3 && total > 0 => format!("Build · {complete}/{total} complete"),
             Some((name, _)) => format!("Now · {name}"),
@@ -141,13 +166,11 @@ impl Progress {
 /// exiting says nothing about whether it completed its checks.
 pub(super) fn state(job: &JobData) -> &str {
     match job.status.as_deref() {
+        Some("not_applied") => "unapplied",
         Some("written") => "planning",
         Some("ended")
             if !job.packets.is_empty()
-                && job
-                    .packets
-                    .iter()
-                    .all(|p| matches!(p.status.as_str(), "done" | "done_with_shortfalls")) =>
+                && job.packets.iter().all(|p| packets::finished(&p.status)) =>
         {
             "built"
         }

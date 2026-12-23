@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{MEND, Plan};
+use super::{MEND, PLAN, Plan};
 use crate::error::Error;
 use crate::store::{Session, Store};
 
 const FILE: &str = "pending-run.json";
+pub(in crate::commands) const LEAD_LAUNCH: &str = "SUPER_CODE_LEAD_LAUNCH";
 
 /// One job lock admits only one managed step in this folder. Record its
 /// intent before spawning, then use the run directory to recover its outcome
@@ -25,6 +26,8 @@ pub(in crate::commands) struct Checkpoint {
     pub(in crate::commands) project: PathBuf,
     pub(in crate::commands) prompt: String,
     pub(in crate::commands) after: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::commands) launch: Option<String>,
 }
 
 fn io(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
@@ -36,6 +39,13 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
 
 impl Checkpoint {
     pub(super) fn managed_only(job: &str, plan: &Plan) -> Error {
+        if plan.step.as_deref() == Some(PLAN) {
+            return Error::CheckRefused {
+                reason: format!(
+                    "only the master can restart the code-lead. Use `super-code master launch <MASTER> --retry {job}`"
+                ),
+            };
+        }
         let command = if plan.step.as_deref() == Some(MEND) {
             "packets verify"
         } else {
@@ -60,18 +70,39 @@ impl Checkpoint {
             reason: "a checkpoint requires a job".to_owned(),
         })?;
         let changed = || Self::managed_only(job, plan);
-        let (directory, state) = if plan.step.as_deref() == Some(MEND) {
-            ("verify", "merged")
-        } else {
-            ("clean", "cleaning")
-        };
         let record = store.job(job)?.ok_or_else(changed)?;
-        if record.status != state || plan.packet.is_some() || crate::halt::calling_run().is_some() {
+        let (directory, allowed) = match plan.step.as_deref() {
+            Some(PLAN) => {
+                if plan.purpose != crate::commands::start::LEAD
+                    || store.master_for_job(job)?.is_none()
+                {
+                    return Err(changed());
+                }
+                (PLAN, crate::commands::master::can_supervise(&record.status))
+            }
+            Some(MEND) => ("verify", record.status == "merged"),
+            _ => ("clean", record.status == "cleaning"),
+        };
+        if !allowed || plan.packet.is_some() {
             return Err(changed());
         }
         let folder = Path::new(&record.dir).join(directory);
         let lock = Self::lock(&folder)?;
         let pending = Self::read(&folder)?.ok_or_else(changed)?;
+        if directory == PLAN
+            && (pending.launch.is_none()
+                || pending.launch != std::env::var(LEAD_LAUNCH).ok()
+                || !crate::commands::master::revisions::matches_launch(
+                    Path::new(&record.dir),
+                    pending.launch.as_deref(),
+                )?)
+        {
+            return Err(Error::CheckRefused {
+                reason: format!(
+                    "another launch replaced this code-lead. Inspect `super-code resume {job}`"
+                ),
+            });
+        }
         if pending.after != after
             || pending.job != job
             || pending.config != plan.config
@@ -83,6 +114,14 @@ impl Checkpoint {
         }
         super::roster::require_idle(store, job)?;
         let sessions = store.sessions(job)?;
+        if let Some(parent) = crate::halt::calling_run()
+            && (directory == PLAN
+                || !sessions
+                    .iter()
+                    .any(|run| run.run == parent && run.status == "running" && super::is_lead(run)))
+        {
+            return Err(changed());
+        }
         if pending.turns(&sessions).last().map(|run| run.run) != previous {
             return Err(changed());
         }
@@ -147,13 +186,17 @@ impl Checkpoint {
     }
 
     /// A label alone is reusable, including by a worker. Match the recorded
-    /// project, root run and purpose within this launch's time range.
+    /// project and purpose. A managed turn starts from the host or its code-lead.
     pub(in crate::commands) fn turns<'a>(&self, sessions: &'a [Session]) -> Vec<&'a Session> {
         sessions
             .iter()
             .filter(|run| {
                 run.run > self.after
-                    && run.parent.is_none()
+                    && run.parent.is_none_or(|id| {
+                        sessions
+                            .iter()
+                            .any(|parent| parent.run == id && super::is_lead(parent))
+                    })
                     && run.packet.is_none()
                     && run.purpose == self.purpose
                     && run.label.as_ref() == Some(&self.label)

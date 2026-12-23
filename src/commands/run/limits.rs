@@ -127,6 +127,15 @@ pub(in crate::commands) fn clean_up_above(recent: &[Session], run: i64) -> Optio
 /// A packet whose must is blocked, or whose request was stopped, starts
 /// nothing; and a folder of a packet holds one writer at a time.
 pub(super) fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), Error> {
+    if plan.packet.is_none()
+        && let Some(job) = &plan.job
+        && let Some(stop) = store.run_stop(job, None, 0, None)?
+    {
+        return Err(Error::Job {
+            job: job.clone(),
+            problem: stop.reason().to_owned(),
+        });
+    }
     let Some(packet) = &plan.packet else {
         return Ok(());
     };

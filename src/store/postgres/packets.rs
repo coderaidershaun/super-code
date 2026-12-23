@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use super::{Param, Postgres, iso};
 use crate::error::Error;
+use crate::store::RunStop;
 use crate::store::records::{
     CheckRecord, FieldValue, JobField, JobRecord, NewCheck, PacketField, PacketRecord, StepUp,
 };
@@ -16,6 +17,81 @@ const PACKET_COLUMNS: &str = "job, id, label, dir, status, job_hash, fit, decisi
                               validation_hash, run_id, tree, branch";
 
 impl Postgres {
+    pub(in crate::store) fn stop_worker(&self, job: &str, run: i64) -> Result<(), Error> {
+        self.execute(
+            "UPDATE run SET stop_requested = true WHERE project = $1 AND job = $2 AND id = $3 AND status = 'running'",
+            &[self.project(), &job, &run],
+        ).map(|_| ())
+    }
+
+    pub(in crate::store) fn stop(
+        &self,
+        job: &str,
+        request: Option<&Value>,
+        blocked: Option<(&PacketRecord, &NewCheck<'_>)>,
+    ) -> Result<bool, Error> {
+        let mut receipt = None;
+        self.call(|client| {
+            let mut tx = client.transaction()?;
+            let key: [Param<'_>; 2] = [self.project(), &job];
+            // A validation may be committing. Check for its receipt only after
+            // taking the same job lock as admission and validation.
+            tx.query_opt(
+                "SELECT id FROM job WHERE project = $1 AND id = $2 FOR UPDATE",
+                &key,
+            )?;
+            // We learn the check's identity before COMMIT. If the reply
+            // went missing, only that exact row proves this block landed.
+            if let Some(id) = receipt
+                && tx.query_opt(
+                    "SELECT 1 FROM check_record WHERE project = $1 AND job = $2 AND id = $3",
+                    &[self.project(), &job, &id],
+                )?.is_some()
+            {
+                return Ok(true);
+            }
+            if let Some(reason) = request {
+                let stopped = tx.execute(
+                    "UPDATE job SET status = 'stopped', stop_reason = COALESCE(stop_reason, $3) \
+                     WHERE project = $1 AND id = $2 \
+                     AND status IN ('written','confirmed','running','ended','merged','stopped') \
+                     AND NOT EXISTS (SELECT 1 FROM validated_commit WHERE project = $1 AND job = $2)",
+                    &[self.project(), &job, reason],
+                )?;
+                if stopped == 0 {
+                    return Ok(false);
+                }
+            }
+            if let Some((packet, check)) = blocked {
+                let updated = tx.execute(
+                    "UPDATE packet SET status = 'blocked' WHERE project = $1 AND job = $2 \
+                     AND id = $3 AND status = $4 AND run_id IS NOT DISTINCT FROM $5",
+                    &[self.project(), &job, &packet.id, &packet.status, &packet.run_id],
+                )?;
+                if updated == 0 {
+                    return Ok(false);
+                }
+                receipt = Some(self.insert_check(&mut tx, check)?);
+            }
+            if request.is_some() {
+                tx.execute(
+                    "UPDATE packet SET status = 'stopped' WHERE project = $1 AND job = $2 \
+                     AND status IN ('written','confirmed','running')",
+                    &key,
+                )?;
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    fn require_change(&self, job: &str, sql: &str, values: &[Param<'_>]) -> Result<(), Error> {
+        if self.change(sql, values)? == 0 {
+            return Err(RunStop::Request.refusal(job));
+        }
+        Ok(())
+    }
+
     pub(in crate::store) fn transition_packet(
         &self,
         packet: &PacketRecord,
@@ -23,7 +99,7 @@ impl Postgres {
     ) -> Result<bool, Error> {
         let sql = "UPDATE packet SET status = $2 WHERE project = $1 AND job = $3 AND id = $4 \
                    AND status = $5 AND run_id IS NOT DISTINCT FROM $6";
-        Ok(self.execute(
+        Ok(self.change(
             sql,
             &[
                 self.project(),
@@ -43,7 +119,7 @@ impl Postgres {
         next: &str,
     ) -> Result<bool, Error> {
         let sql = "UPDATE job SET status = $2 WHERE project = $1 AND id = $3 AND status = $4";
-        Ok(self.execute(sql, &[self.project(), &next, &job, &previous])? == 1)
+        Ok(self.change(sql, &[self.project(), &next, &job, &previous])? == 1)
     }
 
     /// Keeps a policy's text once, under its sha256.
@@ -63,12 +139,18 @@ impl Postgres {
         dir: &str,
         lead: &serde_json::Value,
     ) -> Result<bool, Error> {
-        let sql = "INSERT INTO job (project, id, dir, status, lead) \
-                   SELECT $1, $2, $3, 'written', $4 WHERE NOT EXISTS \
+        let key = crate::store::place::new_identity(dir.as_ref())?;
+        let sql = "INSERT INTO job (project, id, dir, status, lead, creation_key) \
+                   SELECT $1, $2, $3, 'written', $4, $5 WHERE NOT EXISTS \
                    (SELECT 1 FROM run WHERE project = $1 AND job = $2) \
                    ON CONFLICT (project, id) DO NOTHING";
-        self.execute(sql, &[self.project(), &id, &dir, lead])
-            .map(|changed| changed == 1)
+        if self.execute(sql, &[self.project(), &id, &dir, lead, &key])? == 1 {
+            return Ok(true);
+        }
+        let saved = "SELECT 1 FROM job WHERE project = $1 AND id = $2 AND creation_key = $3";
+        Ok(self
+            .optional(saved, &[self.project(), &id, &key], |_| Ok(()))?
+            .is_some())
     }
 
     /// Records a job unless it is recorded already.
@@ -125,11 +207,12 @@ impl Postgres {
         hash: &str,
         branch: &str,
     ) -> Result<(), Error> {
-        let sql = "INSERT INTO validated_commit (project, job, hash, branch) \
-                   VALUES ($1, $2, $3, $4) ON CONFLICT (project, job) \
+        let sql = "WITH active AS (SELECT id FROM job WHERE project = $1 AND id = $2 \
+                   AND status <> 'stopped' FOR SHARE) \
+                   INSERT INTO validated_commit (project, job, hash, branch) \
+                   SELECT $1, id, $3, $4 FROM active ON CONFLICT (project, job) \
                    DO UPDATE SET hash = EXCLUDED.hash, branch = EXCLUDED.branch, at = now()";
-        self.execute(sql, &[self.project(), &job, &hash, &branch])
-            .map(|_| ())
+        self.require_change(job, sql, &[self.project(), &job, &hash, &branch])
     }
 
     /// The commit that marks a job's validation as met, when there is one.
@@ -155,9 +238,8 @@ impl Postgres {
         said: &str,
     ) -> Result<(), Error> {
         let sql = "UPDATE job SET status = 'confirmed', confirmed_hash = $3, said = $4 \
-                   WHERE project = $1 AND id = $2";
-        self.execute(sql, &[self.project(), &id, &hash, &said])
-            .map(|_| ())
+                   WHERE project = $1 AND id = $2 AND status <> 'stopped'";
+        self.require_change(id, sql, &[self.project(), &id, &hash, &said])
     }
 
     /// # Errors
@@ -170,9 +252,10 @@ impl Postgres {
         dir: &str,
     ) -> Result<(), Error> {
         let sql = "INSERT INTO packet (project, job, id, label, dir, status) \
-                   VALUES ($1, $2, $3, $4, $5, 'written')";
+                   SELECT $1, id, $3, $4, $5, 'written' FROM job WHERE project = $1 \
+                   AND id = $2 AND status <> 'stopped' FOR SHARE";
         let values: [Param<'_>; 5] = [self.project(), &job, &id, &label, &dir];
-        self.execute(sql, &values).map(|_| ())
+        self.require_change(job, sql, &values)
     }
 
     /// The packets of a job in the order they were made: `p2` before `p10`.
@@ -245,9 +328,9 @@ impl Postgres {
         validation_hash: &str,
     ) -> Result<(), Error> {
         let sql = "UPDATE packet SET status = 'confirmed', validation_hash = $4 \
-                   WHERE project = $1 AND job = $2 AND id = $3";
-        self.execute(sql, &[self.project(), &job, &id, &validation_hash])
-            .map(|_| ())
+                   WHERE project = $1 AND job = $2 AND id = $3 AND status <> 'stopped' \
+                   AND EXISTS (SELECT 1 FROM job WHERE project = $1 AND id = $2 AND status <> 'stopped')";
+        self.require_change(job, sql, &[self.project(), &job, &id, &validation_hash])
     }
 
     /// Records one result and returns its id.
@@ -255,6 +338,14 @@ impl Postgres {
     /// # Errors
     /// The errors of the store.
     pub(in crate::store) fn add_check(&self, check: &NewCheck<'_>) -> Result<i64, Error> {
+        self.write_once(|tx| self.insert_check(tx, check))
+    }
+
+    fn insert_check(
+        &self,
+        client: &mut postgres::Transaction<'_>,
+        check: &NewCheck<'_>,
+    ) -> Result<i64, postgres::Error> {
         let sql = "INSERT INTO check_record (project, job, packet, check_id, result, evidence, \
                    source, phase, by_run, after_run, tree_hash) \
                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id";
@@ -271,7 +362,7 @@ impl Postgres {
             &check.after_run,
             &check.tree_hash,
         ];
-        self.call(|client| client.query_one(sql, &values)?.try_get(0))
+        client.query_one(sql, &values)?.try_get(0)
     }
 
     /// Marks a result as part of counted round `round` of the loop, on the
@@ -291,35 +382,34 @@ impl Postgres {
             .map(|_| ())
     }
 
-    /// Why the runs of the packet whose folder is `dir` must stop now: its
-    /// request was stopped, or its must was blocked more than `grace_s` ago.
-    ///
-    /// # Errors
-    /// The errors of the store.
-    pub(in crate::store) fn packet_stop(
+    pub(in crate::store) fn run_stop(
         &self,
-        dir: &str,
+        job: &str,
+        packet: Option<&str>,
         grace_s: u64,
-    ) -> Result<Option<String>, Error> {
-        let sql = "SELECT status, (SELECT MAX(at) FROM check_record c WHERE c.project = p.project \
+        run: Option<i64>,
+    ) -> Result<Option<RunStop>, Error> {
+        let sql = "SELECT j.status, p.status, COALESCE(m.stopped, false), \
+                   (SELECT MAX(at) FROM check_record c WHERE c.project = p.project \
                    AND c.job = p.job AND c.packet = p.id AND c.result = 'blocked') \
-                   <= now() - make_interval(secs => $3) \
-                   FROM packet p WHERE project = $1 AND dir = $2";
+                   <= now() - make_interval(secs => $4), \
+                   EXISTS (SELECT 1 FROM run WHERE project = $1 AND id = $5 AND job = j.id AND stop_requested) \
+                   FROM job j LEFT JOIN packet p ON p.project = j.project AND p.job = j.id AND p.id = $3 \
+                   LEFT JOIN master_job a ON a.project = j.project AND a.job = j.id \
+                   LEFT JOIN master m ON m.project = a.project AND m.id = a.master \
+                   WHERE j.project = $1 AND j.id = $2";
         #[allow(clippy::cast_precision_loss)]
         let grace = grace_s as f64;
-        let found = self.optional(sql, &[self.project(), &dir, &grace], |row| {
-            Ok((
-                row.try_get::<_, String>(0)?,
-                row.try_get::<_, Option<bool>>(1)?,
-            ))
-        })?;
-        Ok(match found {
-            Some((status, _)) if status == "stopped" => Some("its request was stopped".to_owned()),
-            Some((status, Some(true))) if status == "blocked" => {
-                Some("a must of its packet is blocked".to_owned())
-            }
-            _ => None,
+        self.optional(sql, &[self.project(), &job, &packet, &grace, &run], |row| {
+            Ok(RunStop::from_status(
+                row.try_get(0)?,
+                row.try_get(1)?,
+                row.try_get(2)?,
+                row.try_get(3)?,
+            )
+            .or(row.try_get::<_, bool>(4)?.then_some(RunStop::Cleanup)))
         })
+        .map(Option::flatten)
     }
 
     /// # Errors
@@ -334,7 +424,7 @@ impl Postgres {
     ) -> Result<(), Error> {
         let sql = "INSERT INTO step_up (project, job, packet, round, check_id, rung) \
                    VALUES ($1, $2, $3, $4, $5, $6)";
-        self.execute(
+        self.change(
             sql,
             &[self.project(), &job, &packet, &round, &check_id, &rung],
         )
@@ -349,10 +439,21 @@ impl Postgres {
         packet: &str,
         run: i64,
     ) -> Result<bool, Error> {
-        let sql = "UPDATE step_up SET taken_by = $4 WHERE id = (SELECT min(id) FROM step_up \
-                   WHERE project = $1 AND job = $2 AND packet = $3 AND taken_by IS NULL)";
-        self.execute(sql, &[self.project(), &job, &packet, &run])
-            .map(|changed| changed > 0)
+        self.write_once(|tx| {
+            let next = "SELECT id FROM step_up WHERE project = $1 AND job = $2 AND packet = $3 \
+                        AND taken_by IS NULL ORDER BY id LIMIT 1 FOR UPDATE";
+            let Some(row) = tx.query_opt(next, &[self.project(), &job, &packet])? else {
+                return Ok(false);
+            };
+            // Check for a prior claim after taking the lock. A concurrent
+            // call for this run may have committed while we waited.
+            let id: i64 = row.try_get(0)?;
+            let claim = "UPDATE step_up SET taken_by = $3 WHERE project = $1 AND id = $2 \
+                         AND taken_by IS NULL AND NOT EXISTS \
+                         (SELECT 1 FROM step_up WHERE project = $1 AND taken_by = $3)";
+            let changed = tx.execute(claim, &[self.project(), &id, &run])?;
+            Ok(changed == 1)
+        })
     }
 
     /// # Errors

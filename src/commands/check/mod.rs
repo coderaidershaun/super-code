@@ -141,6 +141,7 @@ impl PacketPlace {
 
     /// Refuses a change to a packet whose work is over.
     fn refuse_unless_working(&self) -> Result<(), Error> {
+        super::master::allow_job(&self.store, &self.packet.job)?;
         if WORKING.contains(&self.packet.status.as_str()) {
             return Ok(());
         }
@@ -193,7 +194,21 @@ impl PacketPlace {
         source: &str,
         phase: &str,
     ) -> Result<i64, Error> {
-        self.store.add_check(&NewCheck {
+        self.store
+            .add_check(&self.new_check(check_id, result, evidence, source, phase)?)
+    }
+
+    /// A block needs the same judgement as any other result, but must
+    /// commit it in the transaction that stops the packet.
+    fn new_check<'a>(
+        &'a self,
+        check_id: &'a str,
+        result: &'a str,
+        evidence: &'a str,
+        source: &'a str,
+        phase: &'a str,
+    ) -> Result<NewCheck<'a>, Error> {
+        Ok(NewCheck {
             job: &self.packet.job,
             packet: &self.packet.id,
             check_id,

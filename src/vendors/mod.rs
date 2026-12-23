@@ -210,7 +210,7 @@ pub struct Facts {
 }
 
 /// What a vendor's interactive session tells a shell command it runs, and the
-/// file that gives its person the `/super-code` command.
+/// files that give its person the `/super-code` and `/super-master` commands.
 pub struct Harness {
     /// Set in the environment of every shell command the session runs.
     pub marker: &'static str,
@@ -221,6 +221,8 @@ pub struct Harness {
     /// The project file, from the project's root, that holds the entry point.
     pub entry_path: &'static str,
     pub entry_text: &'static str,
+    pub master_path: &'static str,
+    pub master_text: &'static str,
 }
 
 /// The order in which [`Harness::marker`]s are looked for. A session passes
@@ -243,6 +245,12 @@ pub(crate) const AGENTS_SKILL_TEXT: &str = concat!(
     include_str!("entry/agents-skill.md"),
     "\n",
     include_str!("entry/steps.md")
+);
+pub(crate) const AGENTS_MASTER_PATH: &str = ".agents/skills/super-master/SKILL.md";
+pub(crate) const AGENTS_MASTER_TEXT: &str = concat!(
+    include_str!("entry/agents-master.md"),
+    "\n",
+    include_str!("entry/master-steps.md")
 );
 
 /// One coding-agent CLI: how to call it headless with all permissions, and how

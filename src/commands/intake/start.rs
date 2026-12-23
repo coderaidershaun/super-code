@@ -40,6 +40,10 @@ task. Notes on stderr. A check or improver that fails is reported on stderr and 
 stop the job. Skills of code-lead that cannot be fetched do: no job is started, and the
 error says what to install or fix.")]
 pub struct StartOptions {
+    /// Recognize the installed entry's exact `resume N` control before creating a job
+    #[arg(long, hide = true)]
+    from_skill: bool,
+
     /// The vendor of the lead's session [default: found from the environment]
     #[arg(long, value_enum)]
     vendor: Option<VendorName>,
@@ -75,8 +79,27 @@ pub struct StartOptions {
 /// [`Error::NoHarness`] when the vendor is neither given nor found, and the
 /// errors of reading the request, the store, the configs and the job folder.
 pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
+    if std::env::var_os(crate::halt::RUN_VARIABLE).is_some() {
+        return Err(Error::CheckRefused {
+            reason: "only an interactive session starts a job. Continue your assigned work or notify the lead".to_owned(),
+        });
+    }
     let request = read_prompt(options.request.as_deref(), options.prompt_file.as_deref())?;
     let request = request.trim_end();
+    if options.from_skill {
+        let mut words = request.split_whitespace();
+        if let (Some("resume"), Some(job), None) = (words.next(), words.next(), words.next())
+            && job.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return super::master::resume(
+                cwd,
+                &super::master::ResumeOptions {
+                    job: job.to_owned(),
+                    store: options.store,
+                },
+            );
+        }
+    }
     let cwd = &fs::canonicalize(cwd).map_err(|source| Error::Io {
         path: cwd.to_path_buf(),
         source,
@@ -117,7 +140,7 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
         }),
     };
     let details = serde_json::json!(details);
-    let job = create_job(cwd, &store, &details)?;
+    let job = create_job(cwd, &store, |id, dir| store.claim_job(id, dir, &details))?;
     crate::commands::profile::remember(&job, config)?;
     write(
         &job.join(crate::commands::profile::LEAD_FILE),
@@ -129,6 +152,7 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
         store: &store,
         config,
         job: job.file_name().and_then(|name| name.to_str()),
+        generation: None,
         step: crate::commands::decision::step::FIT_REQUEST,
         subject: "the request",
     };
@@ -202,16 +226,17 @@ fn receiver(options: &StartOptions, lead: &Resolved) -> Result<Receiver, Error> 
 }
 
 /// Makes the next numbered folder under `.super-code/jobs/`.
-fn create_job(
+pub(super) fn create_job(
     cwd: &Path,
     store: &crate::store::Store,
-    lead: &serde_json::Value,
+    claim: impl Fn(&str, &str) -> Result<bool, Error>,
 ) -> Result<PathBuf, Error> {
     let jobs = cwd.join(FOLDER).join("jobs");
     let io = |path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { path, source }
     };
+    crate::commands::links::check_destination(cwd, &jobs)?;
     crate::config::ensure_folder(&cwd.join(FOLDER)).map_err(io(&cwd.join(FOLDER)))?;
     fs::create_dir_all(&jobs).map_err(io(&jobs))?;
     // Archiving an ignored local folder does not remove the job or its
@@ -236,7 +261,7 @@ fn create_job(
         let job = jobs.join(&name);
         match fs::create_dir(&job) {
             Ok(()) => {
-                if store.claim_job(&name, &job.display().to_string(), lead)? {
+                if claim(&name, &job.display().to_string())? {
                     return Ok(job);
                 }
                 fs::remove_dir(&job).map_err(io(&job))?;

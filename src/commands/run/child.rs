@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,35 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::ioctl_fionread;
 
 use crate::error::Error;
+use crate::vendors::VendorName;
 use crate::vendors::event::Stream;
+
+const WAIT_FOR_RECORDER: &str = "--wait-for-recorder";
+const START: [u8; 1] = [1];
+
+/// Handle the recorder's private child before parsing a regular CLI command.
+/// A killed recorder closes the pipe. Only the recorded child may start work.
+#[doc(hidden)]
+pub fn vendor_entry() -> Option<ExitCode> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()? != WAIT_FOR_RECORDER || crate::halt::calling_run().is_none() {
+        return None;
+    }
+    let name = args.next()?;
+    let binary = VendorName::ALL
+        .into_iter()
+        .map(|vendor| vendor.vendor().facts().binary)
+        .find(|binary| name == *binary)?;
+    // Read one byte without buffering any of the prompt for the vendor.
+    let mut signal = [0_u8];
+    if rustix::io::read(io::stdin(), &mut signal[..]) != Ok(1) || signal != START {
+        return Some(ExitCode::FAILURE);
+    }
+    // exec preserves the PID and process group already saved in the store.
+    let source = Command::new(binary).args(args).exec();
+    let _ = writeln!(io::stderr(), "failed to start `{binary}`: {source}");
+    Some(ExitCode::FAILURE)
+}
 
 /// What the child has to say within one wait.
 pub(super) enum Next {
@@ -27,6 +55,7 @@ pub(super) enum Next {
 
 pub(super) struct VendorProcess {
     child: Child,
+    exited: bool,
     pipes: Vec<Pipe>,
     lines: VecDeque<(Stream, String)>,
 }
@@ -42,8 +71,7 @@ struct Pipe {
 const GRACE: Duration = Duration::from_secs(3);
 
 impl VendorProcess {
-    /// Starts `binary` in `cwd`. `stdin` is written to the child and closed;
-    /// with `None` the child reads an empty stdin.
+    /// Start the group first. The recorder releases it after storing its PID.
     ///
     /// # Errors
     /// The error of the spawn.
@@ -51,19 +79,17 @@ impl VendorProcess {
         binary: &str,
         args: &[String],
         cwd: &Path,
-        stdin: Option<String>,
         env_remove: &[&str],
         env_set: &[(String, String)],
     ) -> io::Result<VendorProcess> {
-        let mut command = Command::new(binary);
+        let mut command = Command::new(std::env::current_exe()?);
         command
+            .arg(WAIT_FOR_RECORDER)
+            .env_remove(super::LEAD_LAUNCH)
+            .arg(binary)
             .args(args)
             .current_dir(cwd)
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // Its own process group, so that stopping the run also stops the
@@ -87,21 +113,35 @@ impl VendorProcess {
         if let Some(stderr) = child.stderr.take() {
             pipes.push(Pipe::new(stderr.into(), Stream::Stderr));
         }
-        if let (Some(mut pipe), Some(prompt)) = (child.stdin.take(), stdin) {
-            // On its own thread: a long prompt must not block the reading of
-            // what the child already writes. A child that ends before it read
-            // all of it closes the pipe, and its exit status tells the rest.
-            thread::spawn(move || pipe.write_all(prompt.as_bytes()).is_ok());
-        }
         Ok(VendorProcess {
             child,
+            exited: false,
             pipes,
             lines: VecDeque::new(),
         })
     }
 
+    pub(super) fn release(&mut self, prompt: Option<String>) -> io::Result<()> {
+        let mut pipe = self
+            .child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("the vendor was already released"))?;
+        pipe.write_all(&START)?;
+        if let Some(prompt) = prompt {
+            // A long prompt must not prevent the recorder reading early output.
+            thread::spawn(move || pipe.write_all(prompt.as_bytes()).is_ok());
+        }
+        Ok(())
+    }
+
     pub(super) fn id(&self) -> u32 {
         self.child.id()
+    }
+
+    fn exited(&mut self) -> io::Result<bool> {
+        self.exited = self.exited || crate::process::exited(&self.child)?;
+        Ok(self.exited)
     }
 
     pub(super) fn next(&mut self, wait: Duration) -> Result<Next, Error> {
@@ -122,7 +162,7 @@ impl VendorProcess {
     /// A slow recorder can still consume the entire backlog. An inherited
     /// writer cannot hold the run open or keep adding lines indefinitely.
     fn read_ready(&mut self, wait: Duration) -> io::Result<bool> {
-        if self.child.try_wait()?.is_some() {
+        if self.exited()? {
             for mut pipe in self.pipes.drain(..) {
                 pipe.read_available(&mut self.lines, true)?;
             }
@@ -154,19 +194,21 @@ impl VendorProcess {
         Ok(false)
     }
 
-    /// Asks the child's whole process group to end, and kills what is left of
-    /// it after a grace period: the child, or a tool it started that ignores
-    /// the request though the child itself has ended.
+    /// Drain the owned group even on a normal exit. Keep the vendor waitable
+    /// through the last signal, then only observe whether its group has gone.
     pub(super) fn stop(&mut self) -> Result<(), Error> {
         let pid = i64::from(self.id());
         let failed = |source| Error::StopProcess { pid, source };
+        // The error path can reach here before the first output poll. If
+        // the OS no longer recognises our child, never signal a stale ID.
+        self.exited().map_err(failed)?;
         crate::process::request_stop(&self.child).map_err(failed)?;
         let deadline = Instant::now() + GRACE;
         let poll = Duration::from_millis(50);
         while Instant::now() < deadline {
-            let ended = self.child.try_wait().map_err(failed)?.is_some();
-            if ended && !crate::process::group_alive(&self.child) {
-                return Ok(());
+            let ended = self.exited().map_err(failed)?;
+            if ended && !crate::process::tools_left(&self.child) {
+                break;
             }
             // Leave room in the pipe for the vendor's final report without
             // buffering unlimited output from a child that ignores TERM.
@@ -175,7 +217,25 @@ impl VendorProcess {
             }
             thread::sleep(poll);
         }
-        crate::process::kill_group(&self.child).map_err(failed)
+        crate::process::kill_group(&self.child).map_err(failed)?;
+        // A successful signal does not mean every writer has exited. Keep
+        // the running row for recovery if the group cannot be drained.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            if self.child.try_wait().map_err(failed)?.is_some()
+                && !crate::process::group_alive(&self.child)
+            {
+                self.exited = true;
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(failed(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the vendor group is still present after SIGKILL",
+                )));
+            }
+            thread::sleep(poll);
+        }
     }
 
     fn room_for_report(&self) -> bool {

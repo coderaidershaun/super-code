@@ -62,6 +62,8 @@ pub(in crate::commands) struct Calls<'a> {
     pub(in crate::commands) config: &'a str,
     /// The job the fitting is for, so that its runs show under the job.
     pub(in crate::commands) job: Option<&'a str>,
+    /// A worker's prompt checks share its admission to the master.
+    pub(in crate::commands) generation: Option<i64>,
     /// The step of the workflow, from [`super::decision::step`].
     pub(in crate::commands) step: &'a str,
     /// What is fitted, for the labels: `the request`, `o1 Billing export`.
@@ -173,6 +175,7 @@ pub(in crate::commands) fn try_improve(
             retries: 2,
             timeout_seconds: Some(super::decision::CHECK_SECONDS),
             job: calls.job,
+            generation: calls.generation,
         },
     )?;
     let reasons: Vec<&str> = checked.answer["reasons"]
@@ -238,6 +241,7 @@ pub(in crate::commands) fn try_improve(
             retries: 2,
             timeout_seconds: Some(super::decision::CHECK_SECONDS),
             job: calls.job,
+            generation: calls.generation,
         },
     )?;
     let runs = format!("runs {} and {}", checked.run, improved.run);

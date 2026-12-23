@@ -71,13 +71,24 @@ pub(in crate::commands) fn interrupted<'a>(runs: &[&'a Session]) -> Option<&'a S
     None
 }
 
+/// A managed code-lead supervises this job from its project root. It
+/// never writes in a build or cleanup checkout.
+pub(in crate::commands) fn is_lead(run: &Session) -> bool {
+    run.step.as_deref() == Some(super::PLAN)
+        && run.purpose == crate::commands::start::LEAD
+        && run.parent.is_none()
+        && run.packet.is_none()
+}
+
+/// The supervising caller must not wait for its own process to exit.
+/// Observers and replacement leads still wait for every active run.
+pub(in crate::commands) fn active_other(run: &Session) -> bool {
+    run.status == "running" && !(is_lead(run) && Some(run.run) == crate::halt::calling_run())
+}
+
 pub(in crate::commands) fn require_idle(store: &Store, job: &str) -> Result<(), Error> {
     store.close_abandoned_runs()?;
-    if let Some(live) = store
-        .sessions(job)?
-        .iter()
-        .find(|run| run.status == "running")
-    {
+    if let Some(live) = store.sessions(job)?.iter().find(|run| active_other(run)) {
         return Err(Error::Job {
             job: job.to_owned(),
             problem: format!("run {} is still working. Retry when it ends", live.run),

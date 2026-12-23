@@ -373,11 +373,20 @@ pub(super) struct Processes {
     pub(super) run: i64,
     pub(super) recorder: i64,
     pub(super) vendor: Option<i64>,
+    pub(super) boot: Option<String>,
 }
 
 impl Processes {
     pub(super) fn abandoned(&self) -> bool {
-        !crate::process::alive(self.recorder) && !self.vendor.is_some_and(crate::process::alive)
+        if let Some((host, saved)) = self.boot.as_deref().and_then(|s| s.rsplit_once(':'))
+            && let Some((now, current)) = super::repo::boot().and_then(|s| s.rsplit_once(':'))
+            && host == now
+            && saved != current
+        {
+            return true;
+        }
+        !crate::process::alive(self.recorder)
+            && !self.vendor.is_some_and(crate::process::vendor_alive)
     }
 }
 
@@ -443,6 +452,8 @@ pub(super) fn session_busy() -> crate::error::Error {
 #[derive(Serialize, Debug)]
 pub struct Session {
     pub run: i64,
+    #[serde(skip)]
+    pub(crate) recorder_pid: i64,
     pub parent: Option<i64>,
     pub resumed_from: Option<i64>,
     pub packet: Option<String>,
@@ -462,11 +473,17 @@ pub struct Session {
     pub unread: i64,
 }
 
-/// A note sent to a specific run. An absent sender identifies the lead.
+/// A note addressed to a run or the job's interactive lead.
 #[derive(Serialize, Debug)]
 pub struct Message {
     pub id: i64,
+    /// The interactive lead has no run number.
     pub sender: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<i64>,
+    /// Advisory status follows a peer's entire conversation, including replies.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub peer: bool,
     pub body: String,
     pub sent_at: String,
     pub read_at: Option<String>,

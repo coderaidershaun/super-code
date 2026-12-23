@@ -145,6 +145,7 @@ pub fn run(cwd: &Path, options: DecisionOptions) -> Result<(), Error> {
             retries: options.retries,
             timeout_seconds: options.timeout,
             job: None,
+            generation: None,
         },
     )?;
     print_line_to_stdout(&decided.answer.to_string())
@@ -165,6 +166,8 @@ pub(in crate::commands) struct Ask<'a> {
     /// The job the decision is for, so that its runs show under the job;
     /// `None` takes the job of the caller's environment, if any.
     pub(in crate::commands) job: Option<&'a str>,
+    /// A surrounding run can already have pinned this before fitting.
+    pub(in crate::commands) generation: Option<i64>,
 }
 
 /// A fitting answer and the run that gave it.
@@ -224,6 +227,12 @@ pub(in crate::commands) fn decide(
         });
     }
     let job = job.or_else(|| packet.as_ref().map(|p| p.job.clone()));
+    // All retries belong to the same command, including the interval
+    // between a rejected answer and the next recorded attempt.
+    let generation = match ask.generation {
+        Some(version) => Some(version),
+        None => super::run::generation(store, job.as_deref())?,
+    };
     let mut previous: Option<Finished> = None;
     for attempt in 0..=ask.retries {
         let label = attempt_label(ask.label, attempt);
@@ -245,6 +254,7 @@ pub(in crate::commands) fn decide(
             cwd: scratch.work.clone(),
             session: previous.as_ref().and_then(|run| run.session_id.clone()),
             job: job.clone(),
+            generation,
             packet: packet.clone(),
             packet_owner: None,
             checkpoint_after: None,

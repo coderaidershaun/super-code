@@ -251,10 +251,42 @@ fn run_faults(run: &str, timeout: Option<u64>) -> Vec<String> {
     if command.contains("validation.yaml") {
         faults.push("run must check the work, not the validation file".to_owned());
     }
+    if uses_dirty_listing(command) {
+        faults.push("git status changes after commit. Check the files or compare the result with $SUPER_CODE_BASE so the check works before and after integration".to_owned());
+    }
     if timeout.is_some_and(|seconds| seconds == 0 || seconds > MAX_TIMEOUT_S) {
         faults.push(format!("timeout_s is 1 to {MAX_TIMEOUT_S}"));
     }
     faults
+}
+
+/// A dirty-file list changes at commit. Catch checks that consume it,
+/// while allowing diagnostic output and comparisons with the saved base.
+fn uses_dirty_listing(command: &str) -> bool {
+    if command.contains("SUPER_CODE_BASE") {
+        return false;
+    }
+    command
+        .match_indices("git status ")
+        .any(|(offset, invocation)| {
+            let before = command[..offset].trim_end();
+            let after = command[offset + invocation.len()..].trim_start();
+            if !["--porcelain", "--short", "-s"]
+                .iter()
+                .any(|flag| after.starts_with(flag))
+            {
+                return false;
+            }
+            if before.ends_with("$(") || before.ends_with('`') {
+                return true;
+            }
+            let at_command = before.is_empty() || before.ends_with(['&', '|', ';', '!', '(']);
+            at_command
+                && after
+                    .split([';', '&', '\n'])
+                    .next()
+                    .is_some_and(|part| part.contains('|'))
+        })
 }
 
 fn words(text: &str) -> usize {

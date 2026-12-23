@@ -3,13 +3,16 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use super::super::profile::Lead;
 use super::super::{chosen, orchestration};
+use super::activity::{Activity, View};
 use super::nav::Node;
 use crate::error::Error;
 use crate::packets::{VALIDATION_FILE, read_validation, validation::Level};
+use crate::store::watch::JobUsage;
 use crate::store::{PacketRecord, RunRecord, Store};
 
 /// Keep this much recent history as well as the entire live tree.
@@ -56,13 +59,16 @@ impl Tokens {
 
 /// A run's counts, `None` while the store holds none.
 pub fn tokens_of(run: &RunRecord) -> Option<Tokens> {
-    let counts = [
+    from_counts([
         run.tokens_input,
         run.tokens_output,
         run.tokens_cache_read,
         run.tokens_cache_write,
         run.tokens_reasoning,
-    ];
+    ])
+}
+
+pub(super) fn from_counts(counts: [Option<i64>; 5]) -> Option<Tokens> {
     if counts.iter().all(Option::is_none) {
         return None;
     }
@@ -72,11 +78,11 @@ pub fn tokens_of(run: &RunRecord) -> Option<Tokens> {
             .unwrap_or(0)
     };
     Some(Tokens {
-        input: count(run.tokens_input),
-        output: count(run.tokens_output),
-        cache_read: count(run.tokens_cache_read),
-        cache_write: count(run.tokens_cache_write),
-        reasoning: count(run.tokens_reasoning),
+        input: count(counts[0]),
+        output: count(counts[1]),
+        cache_read: count(counts[2]),
+        cache_write: count(counts[3]),
+        reasoning: count(counts[4]),
     })
 }
 
@@ -125,7 +131,7 @@ pub struct JobData {
     pub id: String,
     /// `None` for a job that runs name but the store has no row of.
     pub status: Option<String>,
-    /// The first line of the request the job folder holds.
+    /// A bounded preview of the job request's first nonempty line.
     pub request: Option<String>,
     pub said: Option<String>,
     pub base: Option<String>,
@@ -144,6 +150,8 @@ pub struct JobData {
 /// Old jobs may lack the lead's assignment record.
 #[derive(Debug, Default)]
 pub(super) struct Details {
+    pub(super) phase: Option<String>,
+    pub(super) interruption: Option<(i64, crate::vendors::Interruption)>,
     pub(super) brief: bool,
     pub(super) planned: bool,
     pub(super) delivered: Option<String>,
@@ -159,6 +167,9 @@ pub struct WatchData {
     /// Completed stages in the offline example. Real data never sets this.
     pub(super) demo: Option<usize>,
     pub(super) details: HashMap<String, Details>,
+    /// Complete job totals when the tree holds only recent run details.
+    pub(super) usage: HashMap<String, JobUsage>,
+    pub(super) activity: Activity,
     /// Each open halt as `code: message`.
     pub halts: Vec<String>,
     /// The repository and the records the data was read from, so a view of
@@ -168,6 +179,7 @@ pub struct WatchData {
     /// what it read last and says so.
     pub unreadable: Option<String>,
     index: HashMap<i64, usize>,
+    jobs_by_id: HashMap<String, usize>,
     /// The nodes right below each node, and below home under `None`, in the
     /// order a screen lists them.
     pub(super) kids: HashMap<Option<Node>, Vec<Node>>,
@@ -181,20 +193,46 @@ impl WatchData {
         halts: Vec<String>,
         store: String,
     ) -> WatchData {
+        Self::from_records(
+            runs,
+            jobs,
+            halts,
+            store,
+            Activity::default(),
+            HashMap::new(),
+        )
+    }
+
+    fn from_records(
+        runs: Vec<RunRecord>,
+        jobs: Vec<JobData>,
+        halts: Vec<String>,
+        store: String,
+        activity: Activity,
+        usage: HashMap<String, JobUsage>,
+    ) -> WatchData {
         let index = runs
             .iter()
             .enumerate()
             .map(|(at, run)| (run.run, at))
+            .collect();
+        let jobs_by_id = jobs
+            .iter()
+            .enumerate()
+            .map(|(at, job)| (job.id.clone(), at))
             .collect();
         let mut data = WatchData {
             runs,
             jobs,
             demo: None,
             details: HashMap::new(),
+            activity,
+            usage,
             halts,
             store,
             unreadable: None,
             index,
+            jobs_by_id,
             kids: HashMap::new(),
         };
         // A job that only runs name, such as one whose folder was made by
@@ -204,6 +242,7 @@ impl WatchData {
         named.dedup();
         for id in named {
             if data.job(&id).is_none() {
+                data.jobs_by_id.insert(id.clone(), data.jobs.len());
                 data.jobs.push(JobData {
                     id,
                     status: None,
@@ -229,15 +268,22 @@ impl WatchData {
     pub fn load(store: &Store) -> Result<WatchData, Error> {
         store.close_abandoned_runs()?;
         let runs = store.runs_in_brief(NEWEST_RUNS, true)?;
+        let usage = if runs.len() >= NEWEST_RUNS as usize {
+            store.job_usage(runs[0].run)?.into_iter().collect()
+        } else {
+            HashMap::new()
+        };
+        let activity = Activity::read(store, &runs)?;
         let mut jobs = Vec::new();
         let mut details = HashMap::new();
         for job in store.jobs()? {
-            let packets = store
-                .packets(&job.id)?
+            let observed = activity.observe(store, &job, View::Terminal)?;
+            let packets = observed
+                .packets
                 .into_iter()
                 .map(|packet| packet_data(store, packet))
                 .collect::<Result<Vec<_>, Error>>()?;
-            let steps = store.clean_steps(&job.id)?;
+            let steps = observed.steps;
             let plan = steps
                 .iter()
                 .find(|step| step.step == "plan")
@@ -261,6 +307,8 @@ impl WatchData {
             details.insert(
                 job.id.clone(),
                 Details {
+                    phase: Some(job.status),
+                    interruption: observed.interruption,
                     brief: folder.join(crate::packets::BRIEF_FILE).is_file(),
                     planned: folder.join(crate::packets::ORCHESTRATORS_FILE).is_file(),
                     delivered,
@@ -270,7 +318,7 @@ impl WatchData {
             jobs.push(JobData {
                 request: first_line_of(&Path::new(&job.dir).join("prompt.md")),
                 id: job.id,
-                status: Some(job.status),
+                status: Some(observed.status),
                 said: job.said,
                 base: job.base,
                 stop_reason: job.stop_reason.as_deref().map(stop_text),
@@ -286,7 +334,7 @@ impl WatchData {
             .map(|halt| format!("{}: {}", halt.code, halt.message))
             .collect();
         let source = format!("{} ({})", store.shown(), store.project().repo);
-        let mut data = WatchData::new(runs, jobs, halts, source);
+        let mut data = Self::from_records(runs, jobs, halts, source, activity, usage);
         data.details = details;
         // A job that `start` made and no packet has yet has only its folder.
         let folder = store.folder();
@@ -310,7 +358,7 @@ impl WatchData {
     }
 
     pub fn job(&self, id: &str) -> Option<&JobData> {
-        self.jobs.iter().find(|job| job.id == id)
+        self.jobs_by_id.get(id).map(|at| &self.jobs[*at])
     }
 
     /// The packet whose orchestrator is the run `id`.
@@ -340,7 +388,20 @@ fn stop_text(stop: &str) -> String {
 }
 
 fn first_line_of(file: &Path) -> Option<String> {
-    let text = fs::read_to_string(file).ok()?;
+    // A one-line prompt can be as large as the whole request.
+    const LIMIT: usize = 4_096;
+    let mut preview = Vec::new();
+    fs::File::open(file)
+        .ok()?
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut preview)
+        .ok()?;
+    let truncated = preview.len() > LIMIT;
+    preview.truncate(LIMIT);
+    let mut text = String::from_utf8_lossy(&preview);
+    if truncated && !text.ends_with('\n') {
+        text.to_mut().push('…');
+    }
     text.lines()
         .map(str::trim)
         .find(|line| !line.is_empty())

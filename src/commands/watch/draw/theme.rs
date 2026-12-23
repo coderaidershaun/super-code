@@ -92,15 +92,17 @@ pub(super) fn selected_text() -> Style {
 /// The glyph and style of a job's status, from its folder to its clean-up.
 pub(super) fn job_status(status: &str) -> (&'static str, Style) {
     match status {
-        "running" | "reviewing" => ("▶", fg(AMBER).add_modifier(Modifier::BOLD)),
+        "running" | "reviewing" | "busy" => ("▶", fg(AMBER).add_modifier(Modifier::BOLD)),
         "ready" => ("◇", fg(AMBER)),
         "created" | "planning" => ("○", fg(SLATE)),
         "session" | "interactive session" => ("◎", fg(LAVENDER)),
         "confirmed" => ("◇", fg(PURPLE)),
         "combined" | "applied" => ("◆", fg(ORCHID)),
-        "verified" | "built" => ("✓", fg(GREEN)),
+        "verified" | "built" | "jobs done" => ("✓", fg(GREEN)),
         "finished" => ("★", fg(MINT).add_modifier(Modifier::BOLD)),
-        "stopped" | "blocked" | "paused" => ("■", fg(ORANGE).add_modifier(Modifier::BOLD)),
+        "stopped" | "blocked" | "paused" | "stopping" | "orphaned" | "failed" | "unapplied"
+        | "halted" | "partial" | "missing" => ("■", fg(ORANGE).add_modifier(Modifier::BOLD)),
+        "assigned" | "review" | "attention" => ("◇", fg(AMBER)),
         "removed" => ("–", dim()),
         _ => ("·", dim()),
     }
@@ -112,7 +114,8 @@ pub(super) fn run_status(status: &str) -> (&'static str, Style) {
         "running" => ("▶", fg(AMBER).add_modifier(Modifier::BOLD)),
         "completed" => ("✓", fg(GREEN)),
         "failed" => ("✗", fg(RED).add_modifier(Modifier::BOLD)),
-        "killed" => ("✗", fg(RED)),
+        "killed" | "orphaned" => ("✗", fg(RED)),
+        "stopping" | "paused" => ("■", fg(ORANGE)),
         _ => ("?", dim()),
     }
 }
@@ -153,9 +156,10 @@ pub(super) fn pattern() -> Style {
 /// One colour for each kind, from the job down to a helper.
 pub(super) fn kind(kind: Kind) -> Style {
     match kind {
+        Kind::Master => fg(SKY).add_modifier(Modifier::BOLD),
         Kind::Lead => fg(LAVENDER),
         Kind::Job => fg(PURPLE).add_modifier(Modifier::BOLD),
-        Kind::Orchestrator => fg(BLUE),
+        Kind::Orchestrator | Kind::CodeLead => fg(BLUE),
         Kind::Worker => fg(TEAL),
         Kind::Helper | Kind::Agent => fg(SLATE),
         Kind::Decision => fg(ORCHID),

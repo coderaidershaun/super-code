@@ -149,6 +149,13 @@ impl Filter {
             return true;
         }
         match node {
+            Node::Master(_) => data.children(Some(node)).iter().any(|child| {
+                let Node::Job(job) = child else { return false };
+                data.activity
+                    .members
+                    .get(job)
+                    .is_some_and(|member| contains(&member.label))
+            }),
             Node::Run(id) => data.run(*id).is_some_and(|run| {
                 contains(&format!("#{id}"))
                     || contains(&run.vendor)

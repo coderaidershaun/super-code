@@ -232,6 +232,52 @@ fn a_changed_vendor_session_reports_its_own_cost_on_continuation() {
 }
 
 #[test]
+fn only_unrecovered_transport_errors_pause_the_vendor_for_reconnection() {
+    for (vendor, event) in [
+        (
+            "codex",
+            r#"{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}"#,
+        ),
+        (
+            "claude",
+            r#"{"type":"result","is_error":true,"error":{"code":"ENETUNREACH"}}"#,
+        ),
+        (
+            "agy",
+            r#"{"event":"result","result":{"status":"ERROR","error":{"message":"network is unreachable"}}}"#,
+        ),
+        (
+            "copilot",
+            r#"{"type":"session.error","data":{"message":"getaddrinfo EAI_AGAIN"}}"#,
+        ),
+        (
+            "cursor",
+            r#"{"type":"error","message":"connection reset by peer"}"#,
+        ),
+    ] {
+        let fake = tools(vendor);
+        fake.set("stdout", event);
+        fake.refused(&["run", "--purpose", &format!("ask-{vendor}"), "x"], 1);
+        assert_eq!(fake.record("1")["interruption"], "network", "{event}");
+    }
+    let fake = tools("codex");
+    let reply = crate::support::streams::codex_stream("Tested connection reset by peer.");
+    let warning = r#"{"type":"error","message":"stream disconnected before completion"}"#;
+    fake.set("stdout", &format!("{warning}\n{reply}"));
+    fake.set("stderr", "network is unreachable");
+    fake.stdout_of(&["run", "--purpose", "ask-codex", "x"]);
+    assert!(fake.record("1")["interruption"].is_null());
+    fake.set(
+        "stdout",
+        "Error: error sending request for url (https://example.invalid)",
+    );
+    fake.set("stderr", "");
+    fake.set("exit", "1");
+    fake.refused(&["run", "--purpose", "ask-codex", "x"], 1);
+    assert_eq!(fake.record("2")["interruption"], "network");
+}
+
+#[test]
 fn a_recovered_warning_or_an_assistant_discussing_limits_is_not_a_failure() {
     let fake = tools("codex");
     let reply = crate::support::streams::codex_stream(

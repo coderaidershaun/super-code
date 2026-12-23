@@ -99,6 +99,7 @@ fn stacked(body: Rect, count: usize, home: bool) -> [Rect; 2] {
 fn title(data: &WatchData, node: &Node, width: usize) -> (Line<'static>, bool) {
     let kind = data.kind(node);
     let (number, name) = match node {
+        Node::Master(id) => (id.to_string(), None),
         Node::Lead(id) => (format!("of job {id}"), None),
         Node::Job(id) => (
             id.clone(),
@@ -158,7 +159,7 @@ fn lines(
     let mut lines = Vec::new();
     let run = match node {
         Node::Run(id) => data.run(*id),
-        Node::Job(_) | Node::Lead(_) => None,
+        _ => None,
     };
     for (label, value) in data.facts(node) {
         let (label, value, style) = match label {
@@ -173,10 +174,12 @@ fn lines(
                     _ => &value,
                 };
                 let (mark, style) = match run {
-                    Some(run) => theme::run_status(&run.status),
+                    Some(run) => theme::run_status(data.run_state(run)),
                     None => theme::job_status(value),
                 };
                 let status = match value {
+                    "review" => "needs review",
+                    "unapplied" => "result not applied",
                     "ready" => "ready for delivery",
                     other => other,
                 };
@@ -185,9 +188,11 @@ fn lines(
             "request" if full_name => continue,
             "packet" if preview && matches!(node, Node::Job(_)) => break,
             "assigned" | "files opened" if preview => continue,
-            "stopped" | "shortfall" => (label, value, theme::halt()),
+            "stopped" | "shortfall" | "recorder" | "interruption" => (label, value, theme::halt()),
+            "inbox" | "resume" => (label, value, theme::accent()),
             "assigned" => {
                 let count = match node {
+                    Node::Master(_) => 0,
                     Node::Job(id) | Node::Lead(id) => {
                         data.lead_skills(id).map_or(0, <[String]>::len)
                     }

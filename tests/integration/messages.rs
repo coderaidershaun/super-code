@@ -221,6 +221,23 @@ fn exchange(database: Option<&str>) {
     assert!(mail().is_empty());
     let history = events(&fake.stdout_of(&["inbox", "--peek", "2", "--all"]));
     assert!(history[1]["read_at"].is_string());
+    let parent_message = history[1]["id"].to_string();
+    rejected(
+        agent("1", &["reply", &parent_message, "forge"]),
+        "not in your inbox",
+    );
+    stdout(agent("2", &["reply", &parent_message, "On it."]));
+    stdout(agent("2", &["message", "parent", "Tests passed."]));
+    let answers = events(&stdout(agent("1", &["inbox"])));
+    assert_eq!(answers[0]["in_reply_to"], history[1]["id"]);
+    assert_eq!(answers[0]["sender"], 2);
+    assert_eq!(answers[1]["body"], "Tests passed.");
+    assert!(answers[1].get("in_reply_to").is_none());
+    rejected(
+        agent("2", &["message", "lead", "Where?"]),
+        "no recorded lead",
+    );
+    let late = events(&fake.stdout_of(&["message", "1", "Also check the logs."]));
     fake.release();
     assert!(first.wait().unwrap().success());
     assert!(second.wait().unwrap().success());
@@ -231,6 +248,13 @@ fn exchange(database: Option<&str>) {
     fake.set("hold", "");
     let mut continuation = fake.spawn_super_code(&["run", "--resume", "1", "Continue"]);
     wait_until("continuation claims session", || sessions().len() == 3);
+    let inherited = events(&stdout(agent("3", &["inbox", "--peek", "1"])));
+    assert_eq!(inherited[0]["id"], late[0]["message"]);
+    assert_eq!(sessions()[0]["unread"], 1);
+    rejected(
+        agent("3", &["reply", &inherited[0]["id"].to_string(), "forge"]),
+        "not in your inbox",
+    );
     let busy = fake.refused(&["run", "--resume", "1", "Again"], 1);
     fake.release();
     continuation.wait().expect("resumed run ends");

@@ -6,13 +6,14 @@ use rusqlite::{OptionalExtension, Row, params};
 use super::Sqlite;
 use crate::error::Error;
 use crate::store::records::{Processes, RawLine, RunRecord};
-use crate::store::rows;
+use crate::store::{rows, watch};
 
 /// A run's length when it is over, its age while it runs.
 macro_rules! elapsed_ms {
     () => {
-        "COALESCE(duration_ms, CAST((julianday('now') - julianday(started_at)) * 86400000 \
-         AS INTEGER)) AS elapsed_ms"
+        "COALESCE(duration_ms, max(0, CAST((julianday(COALESCE(ended_at, \
+         CASE WHEN status = 'running' THEN 'now' ELSE started_at END)) \
+         - julianday(started_at)) * 86400000 AS INTEGER))) AS elapsed_ms"
     };
 }
 const RUN_COLUMNS: &str = concat!("*, ", elapsed_ms!());
@@ -20,6 +21,24 @@ const RUN_COLUMNS: &str = concat!("*, ", elapsed_ms!());
 const BRIEF_MESSAGE: usize = 400;
 
 impl Sqlite {
+    pub(in crate::store) fn master_holds(&self) -> Result<Vec<(i64, bool)>, Error> {
+        self.rows("SELECT id, stopped FROM master", &[], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+    }
+
+    pub(in crate::store) fn job_usage(
+        &self,
+        newest: i64,
+    ) -> Result<Vec<(String, watch::JobUsage)>, Error> {
+        let columns = watch::USAGE;
+        let query = format!(
+            "SELECT {columns}, MIN(started_at) AS started_at FROM run \
+             WHERE job IS NOT NULL AND id <= ?1 GROUP BY job"
+        );
+        self.rows(&query, params![newest], |row| watch::usage(row))
+    }
+
     pub(super) fn rows<T>(
         &self,
         sql: &str,
@@ -40,19 +59,24 @@ impl Sqlite {
     /// [`Error::Store`] if SQLite fails.
     pub(in crate::store) fn close_abandoned_runs(&self) -> Result<(), Error> {
         let running = self.rows(
-            "SELECT id, recorder_pid, vendor_pid FROM run WHERE status = 'running'",
+            "SELECT id, recorder_pid, vendor_pid, boot_id FROM run WHERE status = 'running'",
             &[],
             |row| {
                 Ok(Processes {
                     run: row.get(0)?,
                     recorder: row.get(1)?,
                     vendor: row.get(2)?,
+                    boot: row.get(3)?,
                 })
             },
         )?;
         for row in running.into_iter().filter(Processes::abandoned) {
             self.connection.execute(
-                "UPDATE run SET status = 'killed' WHERE id = ?1 AND vendor_pid IS ?2 AND status = 'running'",
+                "UPDATE run SET status = 'killed', \
+                 duration_ms = max(0, CAST((julianday('now') - julianday(started_at)) * 86400000 AS INTEGER)), \
+                 interruption = CASE WHEN EXISTS (SELECT 1 FROM master_job a JOIN master m ON m.id = a.master \
+                     WHERE a.job = run.job AND m.stopped) THEN 'stopped' ELSE interruption END \
+                 WHERE id = ?1 AND vendor_pid IS ?2 AND status = 'running'",
                 params![row.run, row.vendor],
             ).map_err(|source| self.failure(source))?;
         }

@@ -1,5 +1,9 @@
 You are the lead of this job. Read the skills named by `super-code start`. Use its task and job folder. Preserve the person's constraints, including any limits on sharing, spending or publishing.
 
+For an exact `resume N` the command returned a recovery snapshot instead of a new task. Use the saved directory, prompt.md, improved.md if present, brief.md and the current stage to resume only unfinished steps below. Review earlier messages and the latest relevant run before spending another turn. If the snapshot has a master number, return control to that master with `/super-master resume M`. Never release a hold or change a confirmed packet. If there is a halt or another lead is active, report it and stop.
+
+Tell the person their job number. A new session can recover the saved stage with `super-code resume <N>`. Between steps read `super-code inbox --lead <N>` and use `super-code reply <MESSAGE> --lead <N> <TEXT>` to answer. On recovery include `--all` when reading earlier decisions.
+
 Once the work is clear, proceed. Resolve routine questions from the project and state reasonable assumptions. Ask only when a decision materially changes the result, the project requires approval, or you need authorization. If there is no person present, keep the work local until delivery is authorized.
 
 When a question is needed, give them a choice they answer with one keystroke. Use the session's options tool when available (Claude Code: AskUserQuestion; Codex: request_user_input; Antigravity: ask_question). Otherwise offer numbered options and allow a free-text answer.

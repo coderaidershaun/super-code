@@ -1,5 +1,5 @@
-//! Provides the reason an agent ran out of capacity, to support recovery
-//! so that a full context can start fresh while a quota can reset.
+//! Provides recoverable reasons a turn ended, to support resumption so that
+//! a full context can start fresh and an outage costs no retry.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -10,6 +10,9 @@ pub enum Interruption {
     Capacity,
     Context,
     TurnLimit,
+    Network,
+    /// Only a recorded master pause can give a run this reason.
+    Stopped,
 }
 
 impl Interruption {
@@ -19,13 +22,21 @@ impl Interruption {
             Self::Capacity => "capacity",
             Self::Context => "context",
             Self::TurnLimit => "turn_limit",
+            Self::Network => "network",
+            Self::Stopped => "stopped",
         }
     }
 
     pub(crate) fn from_stored(value: &str) -> Option<Self> {
-        [Self::Capacity, Self::Context, Self::TurnLimit]
-            .into_iter()
-            .find(|kind| kind.as_str() == value)
+        [
+            Self::Capacity,
+            Self::Context,
+            Self::TurnLimit,
+            Self::Network,
+            Self::Stopped,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == value)
     }
 
     /// Only inspect vendor error and termination fields. Tool output and
@@ -102,6 +113,28 @@ impl Interruption {
             ])
         {
             Some(Self::Capacity)
+        } else if mentions(&[
+            "network is unreachable",
+            "network unreachable",
+            "network connection was lost",
+            "network error",
+            "connection reset",
+            "connection timed out",
+            "connection closed before",
+            "stream disconnected",
+            "error sending request for url",
+            "temporary failure in name resolution",
+            "failed to lookup address",
+            "api connection error",
+            "apiconnectionerror",
+            "econnreset",
+            "enetunreach",
+            "enetdown",
+            "ehostunreach",
+            "eai again",
+            "getaddrinfo enotfound",
+        ]) {
+            Some(Self::Network)
         } else {
             None
         }

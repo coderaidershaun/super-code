@@ -225,8 +225,8 @@ fn write_private(folder: &Path, settings: &Settings) -> Result<PathBuf, Error> {
     Ok(path)
 }
 
-/// 128 random bits as hex: no two projects share one.
-pub(super) fn new_identity(folder: &Path) -> Result<String, Error> {
+/// Identifies one project or operation across process and connection boundaries.
+pub(crate) fn new_identity(folder: &Path) -> Result<String, Error> {
     let mut bytes = [0_u8; 16];
     let source = Path::new("/dev/urandom");
     fs::File::open(source)

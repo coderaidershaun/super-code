@@ -4,7 +4,7 @@
 use super::{Postgres, iso};
 use crate::error::Error;
 use crate::store::records::{Processes, RawLine, RunRecord};
-use crate::store::rows;
+use crate::store::{rows, watch};
 
 /// Every column of a run as [`rows::run`] reads it, with the run's length when
 /// it is over, its age while it runs. `$prompt` and `$message` stand for how
@@ -25,8 +25,9 @@ macro_rules! run_columns {
             $message,
             " AS final_message, parent, recorder_pid, job, packet, skills_read, step, skills_from, \
              role, why, interruption, \
-             COALESCE(duration_ms, (EXTRACT(EPOCH FROM now() - started_at) * 1000)::bigint) \
-             AS elapsed_ms"
+             COALESCE(duration_ms, GREATEST(0, (EXTRACT(EPOCH FROM COALESCE(ended_at, \
+             CASE WHEN status = 'running' THEN now() ELSE started_at END) \
+             - started_at) * 1000)::bigint)) AS elapsed_ms"
         )
     };
 }
@@ -35,6 +36,27 @@ const RUN_COLUMNS: &str = run_columns!("prompt", "final_message");
 const BRIEF_COLUMNS: &str = run_columns!("''", "left(final_message, 400)");
 
 impl Postgres {
+    pub(in crate::store) fn master_holds(&self) -> Result<Vec<(i64, bool)>, Error> {
+        self.rows(
+            "SELECT id, stopped FROM master WHERE project = $1",
+            &[self.project()],
+            |row| Ok((row.try_get(0)?, row.try_get(1)?)),
+        )
+    }
+
+    pub(in crate::store) fn job_usage(
+        &self,
+        newest: i64,
+    ) -> Result<Vec<(String, watch::JobUsage)>, Error> {
+        let columns = watch::USAGE;
+        let started = iso!("MIN(started_at)");
+        let query = format!(
+            "SELECT {columns}, {started} AS started_at FROM run \
+             WHERE project = $1 AND job IS NOT NULL AND id <= $2 GROUP BY job"
+        );
+        self.rows(&query, &[self.project(), &newest], watch::usage)
+    }
+
     /// Close a run after both processes have exited. Guard against a vendor
     /// registered between the read and the liveness check.
     ///
@@ -42,15 +64,20 @@ impl Postgres {
     /// The errors of the store.
     pub(in crate::store) fn close_abandoned_runs(&self) -> Result<(), Error> {
         let running = self.rows(
-            "SELECT id, recorder_pid, vendor_pid FROM run WHERE project = $1 AND status = 'running'",
+            "SELECT id, recorder_pid, vendor_pid, boot_id FROM run WHERE project = $1 AND status = 'running'",
             &[self.project()],
             |row| Ok(Processes {
-                run: row.try_get(0)?, recorder: row.try_get(1)?, vendor: row.try_get(2)?,
+                run: row.try_get(0)?, recorder: row.try_get(1)?, vendor: row.try_get(2)?, boot: row.try_get(3)?,
             }),
         )?;
         for row in running.into_iter().filter(Processes::abandoned) {
             self.execute(
-                "UPDATE run SET status = 'killed' WHERE project = $1 AND id = $2 \
+                "UPDATE run SET status = 'killed', \
+                 duration_ms = GREATEST(0, (EXTRACT(EPOCH FROM now() - started_at) * 1000)::bigint), \
+                 interruption = CASE WHEN EXISTS (SELECT 1 FROM master_job a JOIN master m \
+                     ON m.project = a.project AND m.id = a.master WHERE a.project = $1 AND a.job = run.job \
+                     AND m.stopped) THEN 'stopped' ELSE interruption END \
+                 WHERE project = $1 AND id = $2 \
                  AND vendor_pid IS NOT DISTINCT FROM $3 AND status = 'running'",
                 &[self.project(), &row.run, &row.vendor],
             )?;

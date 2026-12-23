@@ -2,11 +2,14 @@
 
 ## Unreleased
 
+- Coordinate several code-leads with `/super-master`. Watch a master, pause it and recover its jobs from a fresh session. Recover a standalone job with `/super-code resume N`.
+- Send and reply to direct messages between recorded agents across providers. Discover other code-leads with `sessions --peers`. Inspect the interactive inbox with `inbox --lead JOB`.
+- Preserve pending changes to a plan across retries and require a fresh review before approval. Record a run's result with its terminal status, handle lost PostgreSQL replies and keep a draining checkout visible in watch.
 - Set every route at initialization with `--codex`, `--claude` or `--agy`. New projects use all three by default. Existing jobs keep their selected config.
 - Track recorded agents, continuations, unread messages and provider-reported native session IDs. Include the interactive lead with `sessions --include-lead`.
 - Recover interrupted packet launches, quota pauses, repairs, cleanup and conflict resolution in the original checkout. Use `--fresh` for expired worker or packet sessions.
 - Check the combined result after resolving conflicts. Preserve staged files and unrelated stashes during local delivery. Save unsubmitted cleanup edits and undelivered resolutions in patches.
-- Refresh unedited 0.2.0 entries automatically. Upgrade SQLite to schema 17 and PostgreSQL to schema 10 in place. Back up the store and upgrade clients together.
+- Refresh unedited 0.2.0 entries automatically. Upgrade SQLite to schema 20 and PostgreSQL to schema 16 in place. Back up the store and upgrade clients together.
 
 ## 0.2.0 - 2026-12-12
 

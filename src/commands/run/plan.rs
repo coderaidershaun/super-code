@@ -41,6 +41,8 @@ pub(in crate::commands) struct Plan {
     /// environment or, for a resumed run, from its record; the store names
     /// the packet by its id.
     pub(in crate::commands) job: Option<String>,
+    /// The master's generation when the command first resolved its job.
+    pub(in crate::commands) generation: Option<i64>,
     pub(in crate::commands) packet: Option<PacketRecord>,
     pub(in crate::commands) packet_owner: Option<i64>,
     pub(in crate::commands) checkpoint_after: Option<i64>,
@@ -105,10 +107,26 @@ pub(super) fn plan(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Pl
             reason: "a packet owner needs a registered packet".to_owned(),
         });
     }
+    // Keep this value through prompt input, delegated decisions and skills.
+    // Registering against a new generation would undo a stop and release.
+    plan.generation = super::generation(store, plan.job.as_deref())?;
+    // Decisions use execute directly. A code-lead may launch only the
+    // recorded packet owners and verification or cleanup checkpoints.
+    if let Some(job) = from_environment(JOB_VARIABLE)
+        && crate::commands::master::caller_leads(store, &job)?
+        && (plan.job.as_deref() != Some(&job)
+            || (plan.packet_owner.is_none() && plan.checkpoint_after.is_none()))
+    {
+        return Err(Error::CheckRefused {
+            reason: format!(
+                "the code-lead must delegate through `super-code packets start {job}` after review"
+            ),
+        });
+    }
     if let Some(job) = &plan.job
         && plan.checkpoint_after.is_none()
         && (plan.purpose == super::CLEAN_ORCHESTRATION
-            || matches!(plan.step.as_deref(), Some(MEND | RESOLVE)))
+            || matches!(plan.step.as_deref(), Some(MEND | RESOLVE | PLAN)))
         && store.job(job)?.is_some()
     {
         return Err(super::Checkpoint::managed_only(job, &plan));
@@ -116,15 +134,14 @@ pub(super) fn plan(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Pl
     Ok(plan)
 }
 
-/// The steps of the agents super-code starts itself at a job's end: the fix
-/// of the merged tree, and the resolver of an apply.
+pub(in crate::commands) const PLAN: &str = "plan";
 pub(in crate::commands) const MEND: &str = "mend";
 pub(in crate::commands) const RESOLVE: &str = "resolve";
 
 pub(super) fn program_step(text: &str) -> Result<String, String> {
-    match [MEND, RESOLVE].contains(&text) {
+    match [PLAN, MEND, RESOLVE].contains(&text) {
         true => Ok(text.to_owned()),
-        false => Err(format!("a step is {MEND} or {RESOLVE}")),
+        false => Err(format!("a step is {PLAN}, {MEND} or {RESOLVE}")),
     }
 }
 
@@ -188,6 +205,7 @@ fn from_config(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, 
         cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(".")))?,
         session: None,
         job: from_environment(JOB_VARIABLE),
+        generation: None,
         packet: inherited_packet(store)?,
         packet_owner: options.packet_owner,
         checkpoint_after: options.checkpoint_after,
@@ -306,6 +324,7 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
             _ => None,
         },
         job: recorded.job,
+        generation: None,
     })
 }
 

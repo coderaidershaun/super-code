@@ -20,13 +20,18 @@ pub(super) struct Loss {
     pub(super) run: i64,
     pub(super) seconds: f64,
     pub(super) event: String,
+    pub(super) cause: String,
 }
 
 impl Store {
-    /// Run numbers are local to one project in one database. The endpoint
-    /// used here is already stripped of passwords.
-    fn note_path(&self) -> PathBuf {
-        let scope = format!("{}\0{}", self.shown(), self.project.id);
+    /// A server can hold the same project and run numbers in several
+    /// schemas. The displayed endpoint omits connection options and secrets.
+    fn note_path(&self, schema: Option<&str>) -> PathBuf {
+        let mut scope = format!("{}\0{}", self.shown(), self.project.id);
+        if let Some(name) = schema {
+            scope.push('\0');
+            scope.push_str(name);
+        }
         let key = Sha256::digest(scope.as_bytes());
         self.folder().join(format!("{NOTE_FILE}-{key:x}"))
     }
@@ -38,6 +43,9 @@ impl Store {
     }
 
     fn append_loss(&self, run: i64, cause: &str) -> io::Result<()> {
+        let Backend::Postgres(db) = &self.backend else {
+            return Ok(());
+        };
         let _lock = self.lock_notes()?;
         let seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -45,7 +53,7 @@ impl Store {
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.note_path())?;
+            .open(self.note_path(Some(db.schema())))?;
         writeln!(
             file,
             "{run}\t{seconds}\t{}",
@@ -73,32 +81,38 @@ pub(super) fn record_lost_runs(store: &Store) -> Result<(), Error> {
     let Backend::Postgres(db) = &store.backend else {
         return Ok(());
     };
-    for path in [store.note_path(), store.folder().join(NOTE_FILE)] {
-        let io = |source| Error::Io {
-            path: path.clone(),
-            source,
-        };
-        if !path.try_exists().map_err(io)? {
-            continue;
+    for legacy in [store.note_path(None), store.folder().join(NOTE_FILE)] {
+        if legacy.exists() {
+            let _ = writeln!(
+                io::stderr(),
+                "warning: {} has no recorded schema. Inspect the original database and interrupted runs before resuming. The note was kept",
+                legacy.display()
+            );
         }
-        let _lock = store.lock_notes().map_err(io)?;
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(io(source)),
-        };
-        let (losses, reason) = parse(&path, &text)?;
-        if !losses.is_empty() {
-            db.record_losses(&losses, &reason)?;
-        }
-        fs::remove_file(&path).map_err(io)?;
     }
-    Ok(())
+    let path = store.note_path(Some(db.schema()));
+    let io = |source| Error::Io {
+        path: path.clone(),
+        source,
+    };
+    if !path.try_exists().map_err(io)? {
+        return Ok(());
+    }
+    let _lock = store.lock_notes().map_err(io)?;
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io(source)),
+    };
+    let losses = parse(&path, &text)?;
+    if !losses.is_empty() {
+        db.record_losses(&losses)?;
+    }
+    fs::remove_file(&path).map_err(io)
 }
 
-fn parse(path: &Path, text: &str) -> Result<(Vec<Loss>, String), Error> {
+fn parse(path: &Path, text: &str) -> Result<Vec<Loss>, Error> {
     let mut losses = Vec::new();
-    let mut last = "";
     for line in text.lines() {
         let mut parts = line.splitn(3, '\t');
         let (Some(Ok(run)), Some(Ok(seconds)), Some(cause)) = (
@@ -123,14 +137,15 @@ fn parse(path: &Path, text: &str) -> Result<(Vec<Loss>, String), Error> {
             run,
             seconds,
             event,
+            cause: cause.to_owned(),
         });
-        last = cause;
     }
-    let ids: Vec<_> = losses.iter().map(|loss| loss.run.to_string()).collect();
-    let reason = format!(
-        "the database could not be reached ({last}), so run(s) {} stopped their agents \
-         unrecorded; see what they left with `super-code show`, then clear this halt",
+    Ok(losses)
+}
+
+pub(super) fn reason(ids: &[String], cause: &str) -> String {
+    format!(
+        "the database could not be reached ({cause}), so run(s) {} stopped without a final report. Inspect them with `super-code show` before clearing this halt",
         ids.join(", ")
-    );
-    Ok((losses, reason))
+    )
 }

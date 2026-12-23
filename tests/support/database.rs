@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -58,7 +59,8 @@ impl Server {
             .assert()
             .success();
 
-        // A private Unix socket only. The watcher also cleans up after a killed test process.
+        // Give the watcher its own process group. If the runner tears down
+        // the test group, Postgres still needs to release its shared memory.
         let watcher = r#"
           ("$1" -D "$2" -k "$3" -c listen_addresses= -c fsync=off -c synchronous_commit=off \
              -c full_page_writes=off -c max_connections=300 >"$3/log" 2>&1 & server=$!
@@ -68,6 +70,7 @@ impl Server {
            rm -rf "$3") </dev/null >/dev/null 2>&1 &
         "#;
         Command::new("sh")
+            .process_group(0)
             .args(["-c", watcher, "watcher"])
             .arg(bin.join("postgres"))
             .arg(data)

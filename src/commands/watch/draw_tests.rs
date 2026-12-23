@@ -162,7 +162,45 @@ fn the_table_keeps_its_selection_while_the_summary_pages_and_resizes() {
     assert!(!worker.contains("file:///") && !worker.contains("╭ Agents"));
 
     check_store_recovery();
+    check_master_navigation();
     check_compact_values();
+}
+
+fn check_master_navigation() {
+    let mut empty = WatchData::default();
+    empty.activity.empty_masters.insert(1, false);
+    empty.kids = empty.children_of_every_node();
+    let mut screen = Screen::new(empty);
+    contains(
+        &screen.render(110, 28),
+        &["Masters, jobs and runs", "master 1", "planning"],
+    );
+    screen.press(Enter);
+    contains(
+        &screen.render(110, 28),
+        &["0 jobs", "super-code master resume 1"],
+    );
+    assert_eq!(screen.nav.current(), Some(&Node::Master(1)));
+
+    let mut data = demo::sample(8);
+    data.demo = None;
+    let member = crate::store::MasterMember {
+        master: 2,
+        job: "1".into(),
+        label: "Billing export".into(),
+        stopped: false,
+    };
+    data.activity.members.insert(member.job.clone(), member);
+    data.activity.unread.insert("1".into(), 1);
+    data.kids = data.children_of_every_node();
+    let mut screen = Screen::new(data);
+    contains(&screen.render(110, 28), &["master 2", "1 unread"]);
+    screen.press(Enter);
+    contains(&screen.render(110, 28), &["╭ Jobs", "Billing export"]);
+    screen.keys("/billing\n\n");
+    contains(&screen.render(110, 28), &["╭ Agents", "master 2 › job 1"]);
+    screen.press(Esc);
+    assert_eq!(screen.nav.current(), Some(&Node::Master(2)));
 }
 
 fn check_store_recovery() {

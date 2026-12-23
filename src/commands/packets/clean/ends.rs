@@ -4,12 +4,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::super::job_error;
 use super::super::merge::LEFT_OUT_FILE;
+use super::super::{JobPlace, job_error};
 use super::{Cleanup, Done};
 use crate::commands::run::{Checkpoint, read_record, save_record};
 use crate::error::Error;
 use crate::packets::git;
+use crate::store::Store;
 
 /// The checked tree may exist only in a detached worktree when the parent
 /// exits. Keep it reachable until the store acknowledges the delivery.
@@ -309,10 +310,9 @@ impl Replay {
     }
 }
 
-/// The last step: the job's worktrees and local branches are removed once
-/// its result is on the person's branch, where nothing removed is the only
-/// copy of the work; otherwise they stay, and the report says where.
-pub(super) fn remove(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
+/// Keep the job's branches while they hold the only copy of the work
+/// or a run is still using them.
+pub(super) fn kept(cleanup: &Cleanup<'_>) -> Result<Option<Done>, Error> {
     let job = &cleanup.place.job;
     let store = cleanup.store;
     let kept = |why: &str| {
@@ -322,7 +322,7 @@ pub(super) fn remove(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
              super-code/{job}/; `super-code packets remove {job}` removes them.",
             folder.display()
         );
-        Ok(Done::new("kept", &[], detail))
+        Ok(Some(Done::new("kept", &[], detail)))
     };
     let steps = store.clean_steps(job)?;
     if !(steps.iter()).any(|step| step.step == "apply" && step.status == "applied") {
@@ -330,20 +330,35 @@ pub(super) fn remove(cleanup: &Cleanup<'_>) -> Result<Done, Error> {
     }
     store.close_abandoned_runs()?;
     let live = store.sessions(job)?;
-    if let Some(run) = live.iter().find(|run| run.status == "running") {
+    if let Some(run) = live
+        .iter()
+        .find(|run| crate::commands::run::active_other(run))
+    {
         return kept(&format!("run {} of the job still works", run.run));
     }
-    let left_out = fs::read_to_string(cleanup.place.dir.join(LEFT_OUT_FILE)).unwrap_or_default();
+    Ok(None)
+}
+
+/// The worktree receipts remain available even after the merged checkout
+/// is gone, so an interrupted removal can finish from the project root.
+pub(super) fn remove(place: &JobPlace, store: &Store, top: &Path) -> Result<Done, Error> {
+    let job = &place.job;
+    let left_out = fs::read_to_string(place.dir.join(LEFT_OUT_FILE)).unwrap_or_default();
     let left_out = match left_out.lines().count() {
         0 => String::new(),
         count => format!(", and with them the {count} new file(s) left out of it"),
     };
-    let (trees, branches) =
-        super::super::artefacts::remove(cleanup.place, store, &cleanup.top, false)?;
-    let detail = format!(
-        "Removed: {trees} worktree(s) and {branches} local branch(es) of job {job}, now that \
-         its result is on your branch{left_out}."
-    );
+    let (trees, branches) = super::super::artefacts::remove(place, store, top, false)?;
+    let detail = match (trees, branches) {
+        (0, 0) => format!(
+            "Removed: the worktrees and local branches of job {job} were already gone when \
+             cleanup resumed{left_out}. Its result is on your branch."
+        ),
+        _ => format!(
+            "Removed: {trees} worktree(s) and {branches} local branch(es) of job {job}, now that \
+             its result is on your branch{left_out}."
+        ),
+    };
     Ok(Done::new("removed", &[], detail))
 }
 

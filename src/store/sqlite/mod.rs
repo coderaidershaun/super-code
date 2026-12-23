@@ -4,9 +4,11 @@
 mod clean;
 mod halt;
 mod live;
+mod master;
 mod messages;
 mod packets;
 mod read;
+mod transcript;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,16 +19,15 @@ use rusqlite::{Connection, params};
 
 use crate::config::ensure_folder;
 use crate::error::Error;
-use crate::vendors::event::{Outcome, Status, Stream};
 
-use super::records::{NewRun, stored_count};
+use super::records::NewRun;
 
 const SCHEMA: &str = include_str!("schema.sql");
 const VIEWS: &str = include_str!("views.sql");
 
 pub const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 20;
 /// The oldest store that can still be brought up to date.
 const OLDEST_UPGRADABLE: i64 = 2;
 /// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
@@ -56,6 +57,9 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("run", "why", "TEXT"),
     ("run", "interruption", "TEXT"),
     ("run", "vendor_pid", "INTEGER"),
+    ("run", "boot_id", "TEXT"),
+    ("run", "stop_requested", "INTEGER NOT NULL DEFAULT 0"),
+    ("master", "generation", "INTEGER NOT NULL DEFAULT 0"),
     ("run", "native_session_ids", "TEXT NOT NULL DEFAULT '[]'"),
     ("check_record", "after_run", "INTEGER"),
     ("step_up", "rung", "INTEGER"),
@@ -194,7 +198,8 @@ impl Sqlite {
                             .try_for_each(|(_, sql)| connection.execute_batch(sql))
                     });
                 upgrades
-                    .and_then(|()| connection.execute_batch(SCHEMA))
+                    .and_then(|()| self.install_schema())
+                    .and_then(|()| connection.execute_batch(include_str!("master.sql")))
                     .and_then(|()| ADDED.iter().try_for_each(|added| self.add_column(*added)))
                     .and_then(|()| match self.has_column("packet", "step_up_told")? {
                         true => connection.execute_batch(STEP_UPS_TOLD),
@@ -211,6 +216,26 @@ impl Sqlite {
                     .map_err(|source| self.failure(source))
             }
         }
+    }
+
+    /// Rebuild the table because SQLite cannot drop a column's NOT NULL constraint.
+    fn install_schema(&self) -> rusqlite::Result<()> {
+        let old_mail = self.has_column("agent_message", "recipient")?
+            && !self.has_column("agent_message", "lead_job")?;
+        if old_mail {
+            self.connection.execute_batch(
+                "ALTER TABLE agent_message RENAME TO prior_mail; DROP INDEX IF EXISTS inbox;",
+            )?;
+        }
+        self.connection.execute_batch(SCHEMA)?;
+        if old_mail {
+            self.connection.execute_batch(
+                "INSERT INTO agent_message (id, recipient, sender, body, sent_at, read_at)
+                 SELECT id, recipient, sender, body, sent_at, read_at FROM prior_mail;
+                 DROP TABLE prior_mail;",
+            )?;
+        }
+        Ok(())
     }
 
     /// Adds `column` to `table` where an older store lacks it.
@@ -287,6 +312,7 @@ impl Sqlite {
         &self,
         run: &NewRun<'_>,
         owner: Option<&super::PacketRecord>,
+        generation: Option<i64>,
     ) -> Result<i64, Error> {
         let command = serde_json::Value::from(run.command).to_string();
         let skills = serde_json::Value::from(run.skills).to_string();
@@ -301,8 +327,8 @@ impl Sqlite {
                 "INSERT INTO run (purpose, label, config, config_file, overridden, skills, \
                  skills_version, vendor, model, effort, inexact, prompt, cwd, command, \
                  resumed_from, recorder_pid, parent, job, packet, step, skills_from, role, why, \
-                 started_at, status, session_id) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, \
-                 ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, {NOW}, 'running', ?24 \
+                 started_at, status, session_id, boot_id) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, \
+                 ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, {NOW}, 'running', ?24, ?25 \
                  WHERE (?24 IS NULL OR NOT EXISTS (SELECT 1 FROM run WHERE vendor = ?8 \
                  AND session_id = ?24 AND status = 'running')) \
                  AND (?15 IS NULL OR NOT EXISTS ( \
@@ -336,12 +362,16 @@ impl Sqlite {
                 run.role,
                 run.why,
                 run.session,
+                super::repo::boot(),
             ],
         );
         if inserted.map_err(|source| self.failure(source))? == 0 {
             return Err(super::records::session_busy());
         }
         let id = tx.last_insert_rowid();
+        if let Some(job) = run.job {
+            self.check_registration(job, run.packet, generation)?;
+        }
         if let Some(packet) = owner {
             let claimed = tx
                 .execute(
@@ -364,109 +394,5 @@ impl Sqlite {
         }
         tx.commit().map_err(|source| self.failure(source))?;
         Ok(id)
-    }
-
-    /// Appends one normalised event, already encoded as a JSON line.
-    ///
-    /// # Errors
-    /// [`Error::Store`] if SQLite fails.
-    pub(super) fn add_event(&self, run: i64, body: &str) -> Result<(), Error> {
-        let added = self.connection.execute(
-            &format!(
-                "INSERT INTO event (run_id, seq, at, body) VALUES (?1, \
-                 (SELECT COALESCE(MAX(seq), 0) + 1 FROM event WHERE run_id = ?1), {NOW}, ?2)"
-            ),
-            params![run, body],
-        );
-        added.map(|_| ()).map_err(|source| self.failure(source))
-    }
-
-    /// Appends one line exactly as the vendor wrote it.
-    ///
-    /// # Errors
-    /// [`Error::Store`] if SQLite fails.
-    pub(super) fn add_raw_line(&self, run: i64, stream: Stream, line: &str) -> Result<(), Error> {
-        let added = self.connection.execute(
-            &format!(
-                "INSERT INTO raw_line (run_id, seq, at, stream, line) VALUES (?1, \
-                 (SELECT COALESCE(MAX(seq), 0) + 1 FROM raw_line WHERE run_id = ?1), {NOW}, \
-                 ?2, ?3)"
-            ),
-            params![run, stream.as_str(), line],
-        );
-        added.map(|_| ()).map_err(|source| self.failure(source))
-    }
-
-    /// Saves the session id and model as soon as the vendor tells them, so a
-    /// run that is killed later can still be resumed.
-    ///
-    /// # Errors
-    /// [`Error::Store`] if SQLite fails.
-    pub(super) fn note_session(&self, run: i64, outcome: &Outcome) -> Result<(), Error> {
-        let noted = self.connection.execute(
-            "UPDATE run SET session_id = COALESCE(?2, session_id), model_reported = ?3, \
-             native_session_ids = ?4 WHERE id = ?1",
-            params![
-                run,
-                outcome.session_id,
-                outcome.model,
-                serde_json::json!(outcome.native_session_ids).to_string()
-            ],
-        );
-        noted.map(|_| ()).map_err(|source| self.failure(source))
-    }
-
-    /// Closes a run's row with how it ended.
-    ///
-    /// # Errors
-    /// [`Error::Store`] if SQLite fails.
-    pub(super) fn finish_run(
-        &self,
-        run: i64,
-        status: Status,
-        exit_code: Option<i32>,
-        duration: Duration,
-        outcome: &Outcome,
-    ) -> Result<(), Error> {
-        let usage = &outcome.usage;
-        let duration_ms = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
-        // The vendor's own total, when it gave one, replaces the counts summed
-        // while the run went; when it gave none, those counts stay as they are.
-        let has_total = usage.has_any();
-        let counted = |column: &str, slot: usize| {
-            format!("{column} = CASE WHEN ?14 THEN ?{slot} ELSE {column} END")
-        };
-        let finished = self.connection.execute(
-            &format!(
-                "UPDATE run SET ended_at = {NOW}, status = ?2, exit_code = ?3, \
-                 duration_ms = ?4, session_id = COALESCE(?5, session_id), model_reported = ?6, final_message = ?7, \
-                 cost_usd = ?8, interruption = ?15, native_session_ids = ?16, {}, {}, {}, {}, {}, \
-                 tokens_from = CASE WHEN ?14 THEN 'end' ELSE tokens_from END WHERE id = ?1",
-                counted("tokens_input", 9),
-                counted("tokens_output", 10),
-                counted("tokens_cache_read", 11),
-                counted("tokens_cache_write", 12),
-                counted("tokens_reasoning", 13),
-            ),
-            params![
-                run,
-                status.as_str(),
-                exit_code,
-                duration_ms,
-                outcome.session_id,
-                outcome.model,
-                outcome.final_message,
-                outcome.cost_usd,
-                stored_count(usage.input_tokens),
-                stored_count(usage.output_tokens),
-                stored_count(usage.cache_read_tokens),
-                stored_count(usage.cache_write_tokens),
-                stored_count(usage.reasoning_tokens),
-                has_total,
-                outcome.interruption.map(|reason| reason.as_str()),
-                serde_json::json!(outcome.native_session_ids).to_string(),
-            ],
-        );
-        finished.map(|_| ()).map_err(|source| self.failure(source))
     }
 }

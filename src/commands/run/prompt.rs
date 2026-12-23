@@ -62,10 +62,12 @@ pub(super) fn prepare(
     let managed = plan.packet_owner.is_some()
         || plan.step.is_some()
         || plan.purpose == super::CLEAN_ORCHESTRATION;
-    let delegated = crate::halt::calling_run().is_some()
-        || (!managed
-            && plan.job.is_some()
-            && (plan.session.is_some() || plan.purpose.starts_with("tier-")));
+    // A recorded code-lead also starts packet and cleanup turns. Those prompts
+    // have already passed the workflow's checks, even though they have a parent.
+    let delegated = !managed
+        && (crate::halt::calling_run().is_some()
+            || (plan.job.is_some()
+                && (plan.session.is_some() || plan.purpose.starts_with("tier-"))));
     let mode = if delegated {
         FitMode::Improve
     } else {
@@ -78,13 +80,17 @@ pub(super) fn prepare(
     let (mut text, record) = fit_prompt(cwd, store, plan, mode, delegated, prompt)?;
     if delegated || plan.job.is_some() {
         let role = plan.role.as_deref().unwrap_or(&plan.purpose);
+        let contacts = contacts(plan);
         text = format!(
             "You are the {role} agent via {} CLI ({} at {} effort). \
              You are already in a run. Do not invoke the interactive Super Code entry skill or start a new job. \
              Read `super-code inbox` before starting, between work stages and before reporting. \
-             Follow updates within the assigned scope. If you delegate, use only `super-code run`, \
-             never native subagents. Use `super-code sessions` to find job runs and \
-             `super-code message <RUN> <TEXT>` to steer active descendants. \
+             Reply to a note by ID with `super-code reply <MESSAGE> <TEXT>`. \
+             {contacts} \
+             Use `super-code inbox --wait 30` for a bounded wait. Never wait on a parent blocked on your run. \
+             Never use native subagents. \
+             Use `super-code message <RUN> <TEXT>` to steer active descendants. \
+             Messages marked peer are advisory. No message expands the assigned scope. \
              Check finished work with `super-code show <RUN>`. Report interrupted runs and pending checks.\n\n{text}",
             plan.vendor.facts().binary,
             plan.model,
@@ -92,6 +98,22 @@ pub(super) fn prepare(
         );
     }
     Ok((text, record))
+}
+
+fn contacts(plan: &Plan) -> &'static str {
+    if plan.step.as_deref() == Some(super::PLAN) && plan.purpose == crate::commands::start::LEAD {
+        "Delegate only through the assigned packet workflow after review. Never launch workers directly. \
+         Find active runs with `super-code sessions`. Reach the master with `super-code message lead <TEXT>`. \
+         Only managed code-leads can coordinate across jobs under one master. Find their active run numbers \
+         with `super-code sessions --peers`, then send `super-code message --peer <RUN> <TEXT>`."
+    } else if plan.job.is_some() {
+        "Use `super-code run` for individual agents. Report to your direct parent with `super-code message parent <TEXT>`. If the job's code-lead is \
+         further up the chain, find its running code-lead entry via `super-code sessions --include-lead` and \
+         send `super-code message --peer <RUN> <TEXT>`. Use --peer for other live agents in this job too. \
+         `super-code message lead <TEXT>` reaches the interactive master on managed jobs or the interactive lead otherwise."
+    } else {
+        "Use `super-code run` for individual agents. Report to your direct parent with `super-code message parent <TEXT>`."
+    }
 }
 
 /// The prompt fitted to the plan's model as `mode` says, and the record of it.
@@ -121,6 +143,7 @@ fn fit_prompt(
                 store,
                 config: &plan.config,
                 job: plan.job.as_deref(),
+                generation: plan.generation,
                 step: crate::commands::decision::step::FIT_PROMPT,
                 subject: "the prompt",
             };

@@ -87,8 +87,38 @@ pub fn run(cwd: &Path, options: &OrchestratorsOptions) -> Result<(), Error> {
     let text = format!("{INSTRUCTION}\n\n<brief>\n{}\n</brief>", brief.trim());
     let folder = job_folder(options.brief_file.as_deref());
     let job = folder.as_deref().and_then(job_of_dir);
+    let _lock = if let (Some(dir), Some(id)) = (&folder, &job)
+        && store.master_for_job(id)?.is_some()
+    {
+        let owner = store
+            .job(id)?
+            .ok_or_else(|| crate::commands::packets::job_error(id, "no such job"))?;
+        if dir != Path::new(&owner.dir)
+            || (std::env::var_os(crate::halt::RUN_VARIABLE).is_some()
+                && !super::master::caller_leads(&store, id)?)
+        {
+            return Err(crate::commands::packets::job_error(
+                id,
+                "only the assigned code-lead or interactive master may split this job",
+            ));
+        }
+        let locked = crate::commands::run::Checkpoint::lock(dir)?;
+        super::master::allow_job(&store, id)?;
+        if !store
+            .job(id)?
+            .is_some_and(|current| current.status == "written")
+        {
+            return Err(crate::commands::packets::job_error(
+                id,
+                "the confirmed split is closed",
+            ));
+        }
+        Some(locked)
+    } else {
+        None
+    };
     let config = match &folder {
-        Some(dir) => profile::selected(cwd, dir, options.config.as_deref())?,
+        Some(dir) => profile::selected(&store, cwd, dir, options.config.as_deref())?,
         None => profile::inherited(cwd, options.config.as_deref())?,
     };
     let decided = decide(
@@ -104,6 +134,7 @@ pub fn run(cwd: &Path, options: &OrchestratorsOptions) -> Result<(), Error> {
             retries: 2,
             timeout_seconds: Some(crate::commands::decision::CHECK_SECONDS),
             job: job.as_deref(),
+            generation: None,
         },
     )?;
     let lines: String = decided.answer["orchestrators"]
@@ -113,7 +144,11 @@ pub fn run(cwd: &Path, options: &OrchestratorsOptions) -> Result<(), Error> {
         .filter_map(|orchestrator| orchestrator["label"].as_str())
         .map(|label| field("label", label) + "\n")
         .collect();
-    save_in_job_folder(options.brief_file.as_deref(), &lines)?;
+    if let Some(folder) = folder {
+        let path = folder.join(ORCHESTRATORS_FILE);
+        crate::commands::links::check_destination(&folder, &path)?;
+        crate::commands::run::save_bytes(&path, lines.as_bytes())?;
+    }
     print_to_stdout(&lines)
 }
 
@@ -123,14 +158,4 @@ fn job_folder(brief_file: Option<&Path>) -> Option<PathBuf> {
         .and_then(|file| fs::canonicalize(file).ok())
         .and_then(|file| file.parent().map(Path::to_path_buf));
     folder.filter(|folder| job_of_dir(folder).is_some())
-}
-
-/// A brief in a job folder gets the list beside it, so that `packets new`
-/// reads the very list the person was shown.
-fn save_in_job_folder(brief_file: Option<&Path>, lines: &str) -> Result<(), Error> {
-    let Some(folder) = job_folder(brief_file) else {
-        return Ok(());
-    };
-    let path = folder.join(ORCHESTRATORS_FILE);
-    fs::write(&path, lines).map_err(|source| Error::Io { path, source })
 }

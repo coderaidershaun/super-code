@@ -7,12 +7,90 @@ use serde_json::Value;
 
 use super::{NOW, Sqlite};
 use crate::error::Error;
+use crate::store::RunStop;
 use crate::store::records::{
     CheckRecord, FieldValue, JobField, JobRecord, NewCheck, PacketField, PacketRecord, StepUp,
 };
 use crate::store::rows;
 
 impl Sqlite {
+    pub(in crate::store) fn stop(
+        &self,
+        job: &str,
+        request: Option<&Value>,
+        blocked: Option<(&PacketRecord, &NewCheck<'_>)>,
+    ) -> Result<bool, Error> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|e| self.failure(e))?;
+        if let Some(reason) = request {
+            let stopped = self.change(
+                "UPDATE job SET status = 'stopped', stop_reason = COALESCE(stop_reason, ?2) \
+                 WHERE id = ?1 AND status IN ('written','confirmed','running','ended','merged','stopped') \
+                 AND NOT EXISTS (SELECT 1 FROM validated_commit WHERE job = ?1)",
+                params![job, reason.to_string()],
+            )?;
+            if stopped == 0 {
+                return Ok(false);
+            }
+        }
+        if let Some((packet, check)) = blocked {
+            if !self.transition_packet(packet, "blocked")? {
+                return Ok(false);
+            }
+            self.add_check(check)?;
+        }
+        if request.is_some() {
+            self.change(
+                "UPDATE packet SET status = 'stopped' WHERE job = ?1 \
+                 AND status IN ('written','confirmed','running')",
+                params![job],
+            )?;
+        }
+        tx.commit().map_err(|e| self.failure(e))?;
+        Ok(true)
+    }
+
+    /// The insert already holds the write lock. A refusal rolls back that insert.
+    pub(super) fn check_registration(
+        &self,
+        job: &str,
+        packet: Option<&str>,
+        generation: Option<i64>,
+    ) -> Result<(), Error> {
+        if let Some(reason) = self.run_stop(job, packet, 0, None)? {
+            return Err(reason.refusal(job));
+        }
+        if let Some(expected) = generation {
+            let sql = "SELECT generation FROM master m JOIN master_job a ON a.master = m.id WHERE a.job = ?1";
+            let current = self
+                .connection
+                .query_row(sql, [job], |row| row.get::<_, i64>(0))
+                .optional()
+                .map_err(|e| self.failure(e))?;
+            if current != Some(expected) {
+                return Err(RunStop::OldLaunch.refusal(job));
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::store) fn stop_worker(&self, job: &str, run: i64) -> Result<(), Error> {
+        self.change(
+            "UPDATE run SET stop_requested = 1 WHERE job = ?1 AND id = ?2 AND status = 'running'",
+            params![job, run],
+        )
+        .map(|_| ())
+    }
+
+    fn require_change(&self, job: &str, sql: &str, values: &[&dyn ToSql]) -> Result<(), Error> {
+        if self.change(sql, values)? == 0 {
+            return Err(RunStop::Request.refusal(job));
+        }
+        Ok(())
+    }
+
     pub(in crate::store) fn transition_packet(
         &self,
         packet: &PacketRecord,
@@ -118,9 +196,9 @@ impl Sqlite {
     ) -> Result<(), Error> {
         let sql = format!(
             "INSERT OR REPLACE INTO validated_commit (job, hash, branch, at) \
-             VALUES (?1, ?2, ?3, {NOW})"
+             SELECT id, ?2, ?3, {NOW} FROM job WHERE id = ?1 AND status <> 'stopped'"
         );
-        self.change(&sql, params![job, hash, branch]).map(|_| ())
+        self.require_change(job, &sql, params![job, hash, branch])
     }
 
     /// The commit that marks a job's validation as met, when there is one.
@@ -149,9 +227,9 @@ impl Sqlite {
         hash: &str,
         said: &str,
     ) -> Result<(), Error> {
-        let sql =
-            "UPDATE job SET status = 'confirmed', confirmed_hash = ?2, said = ?3 WHERE id = ?1";
-        self.change(sql, params![id, hash, said]).map(|_| ())
+        let sql = "UPDATE job SET status = 'confirmed', confirmed_hash = ?2, said = ?3 \
+                   WHERE id = ?1 AND status <> 'stopped'";
+        self.require_change(id, sql, params![id, hash, said])
     }
 
     /// # Errors
@@ -164,8 +242,8 @@ impl Sqlite {
         dir: &str,
     ) -> Result<(), Error> {
         let sql = "INSERT INTO packet (job, id, label, dir, status) \
-                   VALUES (?1, ?2, ?3, ?4, 'written')";
-        self.change(sql, params![job, id, label, dir]).map(|_| ())
+                   SELECT id, ?2, ?3, ?4, 'written' FROM job WHERE id = ?1 AND status <> 'stopped'";
+        self.require_change(job, sql, params![job, id, label, dir])
     }
 
     /// The packets of a job in the order they were made.
@@ -234,9 +312,9 @@ impl Sqlite {
         validation_hash: &str,
     ) -> Result<(), Error> {
         let sql = "UPDATE packet SET status = 'confirmed', validation_hash = ?3 \
-                   WHERE job = ?1 AND id = ?2";
-        self.change(sql, params![job, id, validation_hash])
-            .map(|_| ())
+                   WHERE job = ?1 AND id = ?2 AND status <> 'stopped' \
+                   AND EXISTS (SELECT 1 FROM job WHERE id = ?1 AND status <> 'stopped')";
+        self.require_change(job, sql, params![job, id, validation_hash])
     }
 
     /// Records one result and returns its id.
@@ -247,7 +325,7 @@ impl Sqlite {
         let sql = format!(
             "INSERT INTO check_record (job, packet, check_id, result, evidence, source, phase, \
              by_run, after_run, tree_hash, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
-             {NOW})"
+             {NOW}) RETURNING id"
         );
         let values = params![
             check.job,
@@ -261,8 +339,9 @@ impl Sqlite {
             check.after_run,
             check.tree_hash,
         ];
-        self.change(&sql, values)?;
-        Ok(self.connection.last_insert_rowid())
+        self.connection
+            .query_row(&sql, values, |row| row.get(0))
+            .map_err(|source| self.failure(source))
     }
 
     /// Marks a result as part of counted round `round` of the loop, on the
@@ -281,36 +360,36 @@ impl Sqlite {
             .map(|_| ())
     }
 
-    /// Why the runs of the packet whose folder is `dir` must stop now: its
-    /// request was stopped, or its must was blocked more than `grace_s` ago.
-    ///
-    /// # Errors
-    /// [`Error::Store`] if SQLite fails.
-    pub(in crate::store) fn packet_stop(
+    pub(in crate::store) fn run_stop(
         &self,
-        dir: &str,
+        job: &str,
+        packet: Option<&str>,
         grace_s: u64,
-    ) -> Result<Option<String>, Error> {
+        run: Option<i64>,
+    ) -> Result<Option<RunStop>, Error> {
         let sql = format!(
-            "SELECT status, (SELECT MAX(at) FROM check_record c WHERE c.job = p.job \
+            "SELECT j.status, p.status, COALESCE(m.stopped, 0), \
+             (SELECT MAX(at) FROM check_record c WHERE c.job = p.job \
              AND c.packet = p.id AND c.result = 'blocked') <= \
-             strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{grace_s} seconds') \
-             FROM packet p WHERE dir = ?1"
+             strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{grace_s} seconds'), \
+             EXISTS (SELECT 1 FROM run WHERE id = ?3 AND job = j.id AND stop_requested) \
+             FROM job j LEFT JOIN packet p ON p.job = j.id AND p.id = ?2 \
+             LEFT JOIN master_job a ON a.job = j.id LEFT JOIN master m ON m.id = a.master \
+             WHERE j.id = ?1"
         );
-        let found = self
-            .connection
-            .query_row(&sql, params![dir], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<bool>>(1)?))
+        self.connection
+            .query_row(&sql, params![job, packet, run], |row| {
+                Ok(RunStop::from_status(
+                    &row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?.as_deref(),
+                    row.get(2)?,
+                    row.get(3)?,
+                )
+                .or(row.get::<_, bool>(4)?.then_some(RunStop::Cleanup)))
             })
             .optional()
-            .map_err(|source| self.failure(source))?;
-        Ok(match found {
-            Some((status, _)) if status == "stopped" => Some("its request was stopped".to_owned()),
-            Some((status, Some(true))) if status == "blocked" => {
-                Some("a must of its packet is blocked".to_owned())
-            }
-            _ => None,
-        })
+            .map(Option::flatten)
+            .map_err(|source| self.failure(source))
     }
 
     /// # Errors
@@ -339,8 +418,10 @@ impl Sqlite {
         packet: &str,
         run: i64,
     ) -> Result<bool, Error> {
-        let sql = "UPDATE step_up SET taken_by = ?3 WHERE id = (SELECT MIN(id) FROM step_up \
-                   WHERE job = ?1 AND packet = ?2 AND taken_by IS NULL)";
+        let sql = "UPDATE step_up SET taken_by = ?3 WHERE taken_by IS NULL \
+                   AND NOT EXISTS (SELECT 1 FROM step_up WHERE taken_by = ?3) \
+                   AND id = (SELECT MIN(id) FROM step_up WHERE job = ?1 AND packet = ?2 \
+                   AND taken_by IS NULL)";
         self.change(sql, params![job, packet, run])
             .map(|changed| changed > 0)
     }

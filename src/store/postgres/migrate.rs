@@ -26,6 +26,18 @@ const MIGRATIONS: &[&str] = &[
      CREATE OR REPLACE VIEW runs AS SELECT project.repo, project.host, run.* \
      FROM run JOIN project ON project.id = run.project;",
     "ALTER TABLE job ADD COLUMN lead jsonb;",
+    include_str!("replies.sql"),
+    include_str!("master.sql"),
+    // A stop invalidates pending launches and targets workers by run ID.
+    "ALTER TABLE master ADD COLUMN generation bigint NOT NULL DEFAULT 0; \
+     ALTER TABLE run ADD COLUMN stop_requested boolean NOT NULL DEFAULT false; \
+     CREATE OR REPLACE VIEW runs AS SELECT project.repo, project.host, run.* \
+     FROM run JOIN project ON project.id = run.project;",
+    // A recorder can lose the acknowledgement after its registration commits.
+    "ALTER TABLE run ADD COLUMN registration_key text, ADD UNIQUE (project, registration_key);",
+    // An interrupted job claim must not retire the folder it just reserved.
+    "ALTER TABLE job ADD COLUMN creation_key text;",
+    "ALTER TABLE run ADD COLUMN boot_id text;",
 ];
 
 /// Any number that no other program takes the lock of: the store's changes

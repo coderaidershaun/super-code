@@ -1,12 +1,14 @@
 //! Provides `super-code watch`, a live tree of jobs and agents on a terminal and plain
 //! lines elsewhere, to support people and agents so that they see who works and spends.
 
+mod activity;
 pub mod data;
 mod demo;
 mod draw;
 mod nav;
 mod once;
 mod tree;
+mod usage;
 
 use draw::{view, workflow};
 pub use nav::Node;
@@ -27,14 +29,17 @@ use super::store_options::StoreOptions;
 use crate::error::Error;
 use crate::store::{Place, Store};
 
-/// Watch every job and agent: a live tree on a terminal, one line per run in progress elsewhere.
+/// Watch masters, jobs and agents in a live tree or as plain lines.
 #[derive(clap::Args)]
 #[command(after_help = "\
 Use --demo to explore a sample job offline. Press p for the previous stage or n for
 the next. The demo never opens a store or calls a vendor.
 
-On a terminal, select a job to preview its workflow. Open it to see the agent tree.
-Each row shows an assigned skill count. Open an agent to see its skills by name.
+On a terminal, open a master to see its jobs and pending replies. Select a job to
+preview its workflow. Open it to see the agent tree. Job and master totals include
+older runs. The tree shows the newest 2,000 runs plus live runs and their parents.
+“Jobs done” means all assigned jobs finished. Review the request for dependent work.
+Agent rows show an assigned skill count. Open an agent to see its skills by name.
 A ✓ beside a skill means a tool call referenced one of its files.
 
 Move with ↑ ↓ or k j. Enter opens the selection, Esc goes back and g goes home.
@@ -48,20 +53,26 @@ The screen refreshes every 2 seconds. A ● marks a row with work in progress,
 including child agents. A ≈ marks a live token estimate until the vendor's final
 total arrives. Some vendors provide counts only at the end or omit them entirely.
 
-Elsewhere, or with --once: one line for each run in progress: purpose, label, run, status,
-vendor, model, effort, then job and packet when it has them, the orchestrator of a packet
-also pattern, musts and negotiables passed, and round. Next come elapsed_s, session_id, native_session_ids when reported,
-parent (the run whose agent started it), skills (✓ before each opened),
-tokens_from (turns while the counts are a tally, end
-once they are the vendor's total), tokens_input, tokens_output, cost_usd. `-` stands for
-not yet known. An open halt comes first as a HALT line; a stopped request keeps a line
-with what was blocked and why.
+In a pipe or with --once, an open halt comes first as a HALT line. Each live run has
+one line with purpose, label, run, status, vendor, model, effort, then job and packet
+when present. Packet owners also show pattern, musts and negotiables passed, and round.
+Master assignments include master and assignment. A code-lead shows job_status as it
+supervises planning, packet work and verification. A missing recorder is flagged while
+its process group is still reserved. Next come elapsed_s, session_id, native_session_ids
+when reported, parent (the run whose agent started it), skills (✓ before each opened),
+tokens_from (turns for an estimate, end for the vendor total), tokens_input, tokens_output
+and cost_usd. `-` stands for unknown.
+
+Masters awaiting a first assignment have their own line. Job lines show idle
+assignments, interruptions, pending lead mail and stops. Stopping
+means a run or workflow step is still draining. Use super-code inbox --lead <JOB> to
+read mail and super-code master resume <MASTER> --release-stop to release a stopped master.
 
 On a terminal, a store that cannot be read shows as a STORE line above the rows, with
 what was read last below it, and the view keeps trying; elsewhere it is the halt
 store-unreachable.")]
 pub struct WatchOptions {
-    /// Print the runs in progress once, one plain line each, and end
+    /// Print live runs and jobs needing attention once, one plain line each
     #[arg(long)]
     once: bool,
 

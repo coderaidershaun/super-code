@@ -22,6 +22,75 @@ fn merged_with_lib(apply: &str) -> Fake {
     fake
 }
 
+const REMOVE_RECEIPT: &str =
+    "INSERT ON clean_step WHEN NEW.step = 'remove' AND NEW.status = 'removed'";
+
+fn interrupt_cleanup(event: &str) -> Fake {
+    let fake = merged_with_lib("commit");
+    let db = rusqlite::Connection::open(fake.path("store/runs.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER interrupt BEFORE {event}
+         BEGIN SELECT RAISE(ABORT, 'write interrupted'); END;"
+    ))
+    .unwrap();
+    fake.rejects(&["packets", "verify", "1"], "write interrupted");
+    db.execute_batch("DROP TRIGGER interrupt").unwrap();
+    fake.assert_no_trees();
+    fake
+}
+
+#[test]
+fn applied_cleanup_recovers_after_the_merged_tree_is_gone() {
+    for (event, detail) in [
+        (REMOVE_RECEIPT, "were already gone when cleanup resumed"),
+        (
+            "UPDATE OF status ON job WHEN NEW.status = 'finished'",
+            "Removed: 3 worktree(s)",
+        ),
+    ] {
+        let fake = interrupt_cleanup(event);
+        let status = || fake.query::<String>("SELECT status FROM job WHERE id = '1'");
+        assert_eq!(status(), ["cleaning"]);
+        let calls = fake.calls();
+        let tip = fake.git("rev-parse HEAD");
+        let report = fake.stdout_of(&["clean", "1"]);
+        assert_has(
+            &report,
+            &[
+                "Label left in the code",
+                "lib.sh:4",
+                &format!("from the validated commit {}", &tip[..10]),
+                "Applied: 1 commit(s) on your branch",
+                detail,
+            ],
+        );
+        assert_eq!(report.matches("Removed: ").count(), 1);
+        assert_eq!(status(), ["finished"]);
+        assert_eq!(fake.read_job("clean-report.md"), report);
+        assert_eq!(fake.stdout_of(&["clean", "1"]), report);
+        assert_eq!(fake.calls(), calls);
+        assert_eq!(fake.git("rev-parse HEAD"), tip);
+        fake.assert_no_trees();
+    }
+}
+
+#[test]
+fn pending_removal_cannot_override_a_stop_another_mode_or_explicit_removal() {
+    let fake = interrupt_cleanup(REMOVE_RECEIPT);
+    let db = rusqlite::Connection::open(fake.path("store/runs.db")).unwrap();
+    db.execute_batch("UPDATE job SET status = 'stopped'")
+        .unwrap();
+    fake.rejects(&["clean", "1"], "the job has stopped");
+    db.execute_batch("UPDATE job SET status = 'cleaning', apply_mode = 'none'")
+        .unwrap();
+    fake.rejects(&["clean", "1"], "cannot confirm the applied cleanup");
+    db.execute_batch("UPDATE job SET apply_mode = 'commit'")
+        .unwrap();
+    fake.packets("remove");
+    fake.rejects(&["clean", "1"], "explicitly removed");
+    assert_eq!(fake.query::<String>("SELECT status FROM job"), ["removed"]);
+}
+
 // Capture decisions in the private vendor state, outside the files under review.
 #[track_caller]
 fn verify(fake: &Fake, script: &str, agent: &str, failures: usize) -> (String, String) {

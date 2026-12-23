@@ -8,48 +8,49 @@ use serde_json::{Value, json};
 
 use super::{ATTEMPTS, UNFINISHED, attempts};
 use super::{JobPlace, job_error, packets_of};
-use crate::commands::run::{attempt, interrupted};
+use crate::commands::run::{PLAN, attempt, interrupted};
 use crate::commands::stdout::print_to_stdout;
 use crate::error::Error;
 use crate::halt;
-use crate::store::{JobField, PacketRecord, Session, Store};
+use crate::store::{PacketRecord, Session, Store};
 
 const POLL: Duration = Duration::from_secs(2);
+// Covers the blocked owner's one minute to report, plus group shutdown.
+const STOP_LIMIT: Duration = Duration::from_secs(90);
 /// Packet statuses in which its orchestrator is still at work.
 const WORKING: [&str; 2] = ["confirmed", "running"];
 
-/// Marks a running packet whose orchestrator's run has ended: `unfinished`
-/// when the run completed without `check done`, `failed` otherwise.
-fn settle(store: &Store, packet: &PacketRecord, sessions: &[Session]) -> Result<(), Error> {
-    let Some(run) = packet.run_id else {
-        return Ok(());
-    };
-    if packet.status != "running"
-        || !sessions
-            .iter()
-            .any(|s| s.run == run && s.status != "running")
-    {
-        return Ok(());
+/// Watch and the master can preview the same outcome as a waiter without
+/// claiming a packet that may still be under review.
+pub(in crate::commands) fn settled_status(
+    packet: &PacketRecord,
+    sessions: &[Session],
+) -> Option<&'static str> {
+    if packet.status != "running" {
+        return None;
     }
-    let Some(_lock) = packet.try_lock()? else {
-        return Ok(());
-    };
-    let sessions = store.sessions(&packet.job)?;
-    let members = attempt(&sessions, &packet.id, run);
+    let run = packet.run_id?;
+    let members = attempt(sessions, &packet.id, run);
+    let owner = members.iter().find(|s| s.run == run)?;
     if members.iter().any(|member| member.status == "running") {
-        return Ok(());
+        return None;
     }
-    let settled = if interrupted(&members).is_some() {
+    Some(if interrupted(&members).is_some() {
         "paused"
-    } else if members
-        .iter()
-        .any(|member| member.run == run && member.status == "completed")
-    {
+    } else if owner.status == "completed" {
         "unfinished"
     } else {
         "failed"
-    };
-    store.transition_packet(packet, settled)?;
+    })
+}
+
+fn settle(store: &Store, packet: &PacketRecord, sessions: &[Session]) -> Result<(), Error> {
+    if settled_status(packet, sessions).is_some()
+        && let Some(_lock) = packet.try_lock()?
+        && let Some(settled) = settled_status(packet, &store.sessions(&packet.job)?)
+    {
+        store.transition_packet(packet, settled)?;
+    }
     Ok(())
 }
 
@@ -199,7 +200,7 @@ fn paused_text(job: &str, packets: &[PacketRecord]) -> String {
     }
     if paused {
         text.push_str(&format!(
-            "Once capacity is available, run \
+            "Once the interruption is resolved, run \
              `super-code packets start {job}`, then `super-code packets wait {job}`. A full context starts fresh. Completed packets stay closed.\n"
         ));
     }
@@ -227,6 +228,7 @@ pub(in crate::commands::packets) fn wait(
     timeout: Option<u64>,
 ) -> Result<(), Error> {
     let started = Instant::now();
+    let mut stopping_since = None;
     let delay = || {
         timeout.map_or(POLL, |seconds| {
             Duration::from_secs(seconds)
@@ -238,7 +240,10 @@ pub(in crate::commands::packets) fn wait(
         halt::refuse_if_open(store)?;
         // Do not mark a previous generation ended while a new start is
         // claiming packets. Release the lock before each polling delay.
-        let Some(lock) = place.try_lock()? else {
+        let lock = place.try_lock()?;
+        let job = store.job(&place.job)?;
+        let stopped = job.as_ref().is_some_and(|job| job.status == "stopped");
+        if !stopped && lock.is_none() {
             if delay().is_zero() {
                 return Err(job_error(
                     &place.job,
@@ -247,19 +252,25 @@ pub(in crate::commands::packets) fn wait(
             }
             thread::sleep(delay());
             continue;
-        };
+        }
+        // A stop closes admission. Read the sessions afterwards to include
+        // the last worker that registered just before the stop committed.
         store.close_abandoned_runs()?;
         let sessions = store.sessions(&place.job)?;
-        for packet in packets_of(place, store)? {
-            settle(store, &packet, &sessions)?;
+        if !stopped {
+            for packet in store.packets(&place.job)? {
+                settle(store, &packet, &sessions)?;
+            }
         }
-        let packets = packets_of(place, store)?;
-        let job = store.job(&place.job)?;
         let stop = job
             .as_ref()
             .and_then(|job| job.stop_reason.as_deref())
             .and_then(|text| serde_json::from_str::<Value>(text).ok());
-        let stopped = job.as_ref().is_some_and(|job| job.status == "stopped");
+        let packets = if stopped {
+            store.packets(&place.job)?
+        } else {
+            packets_of(place, store)?
+        };
         if !stopped && packets.iter().any(|p| p.status == "confirmed") {
             return Err(job_error(
                 &place.job,
@@ -274,7 +285,11 @@ pub(in crate::commands::packets) fn wait(
             .filter(|packet| is_working(&sessions, packet))
             .map(|packet| packet.id.as_str())
             .collect();
-        if stopped || running.is_empty() {
+        // A supervising lead may itself be the caller of packets wait.
+        // A permanent stop still waits for that lead to exit.
+        let caller = if stopped { None } else { halt::calling_run() };
+        let live = active_runs(&sessions, caller);
+        if lock.is_some() && live.is_empty() && (stopped || running.is_empty()) {
             let mut text: String = packets
                 .iter()
                 .map(|packet| packet_line(packet) + "\n")
@@ -286,16 +301,34 @@ pub(in crate::commands::packets) fn wait(
             if !stopped {
                 text.push_str(&paused_text(&place.job, &packets));
                 text.push_str(&unfinished_text(place, &sessions, &packets));
-                if job.as_ref().is_some_and(|job| job.status == "running") {
-                    store.transition_job(&place.job, "running", "ended")?;
+                if job.as_ref().is_some_and(|job| job.status == "running")
+                    && !store.transition_job(&place.job, "running", "ended")?
+                {
+                    // A simultaneous stop won. Report its reason and wait
+                    // for any remaining workers on the next pass.
+                    continue;
                 }
             }
             return print_to_stdout(&text);
         }
+        if stopped
+            && timeout.is_none()
+            && stopping_since.get_or_insert_with(Instant::now).elapsed() >= STOP_LIMIT
+        {
+            return Err(still_stopping(&place.job, &live));
+        }
         if delay().is_zero() {
+            if stopped {
+                return Err(still_stopping(&place.job, &live));
+            }
+            let what = if running.is_empty() {
+                live
+            } else {
+                running.join(", ")
+            };
             return Err(job_error(
                 &place.job,
-                &format!("still at work after the timeout: {}", running.join(", ")),
+                &format!("still at work after the timeout: {what}"),
             ));
         }
         drop(lock);
@@ -303,28 +336,65 @@ pub(in crate::commands::packets) fn wait(
     }
 }
 
-/// # Errors
-/// The errors of the store and of stdout.
-pub(in crate::commands::packets) fn stop(place: &JobPlace, store: &Store) -> Result<(), Error> {
-    let _lock = place.lock()?;
-    let packets = packets_of(place, store)?;
-    if store.validated_commit(&place.job)?.is_some() {
-        return Err(job_error(
-            &place.job,
-            "the job has already passed validation. No orchestrators remain to stop",
-        ));
-    }
+fn active_runs(sessions: &[Session], caller: Option<i64>) -> String {
+    sessions
+        .iter()
+        .filter(|s| s.status == "running")
+        .filter(|s| Some(s.run) != caller || s.step.as_deref() != Some(PLAN))
+        .map(|s| format!("run {}", s.run))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn still_stopping(job: &str, live: &str) -> Error {
+    let live = if live.is_empty() {
+        "while another command holds the job folder"
+    } else {
+        live
+    };
+    job_error(
+        job,
+        &format!(
+            "still stopping {live}. Worktrees are reserved. Inspect `super-code sessions {job}` and retry `super-code packets wait {job}`"
+        ),
+    )
+}
+
+/// A launcher or prompt check may hold the job folder while its agents
+/// run. The store serializes this request with new registrations.
+fn request_stop(store: &Store, job: &str) -> Result<(), Error> {
     let reason = json!({"by": "the person", "reason": "the person asked to stop"});
-    store.set_job(&place.job, JobField::StopReason, &reason.to_string())?;
-    store.set_job(&place.job, JobField::Status, &"stopped")?;
-    let mut stopped = Vec::new();
-    for packet in &packets {
-        if WORKING.contains(&packet.status.as_str())
-            && store.transition_packet(packet, "stopped")?
-        {
-            stopped.push(packet.id.clone());
+    store.stop_job(job, &reason)
+}
+
+/// # Errors
+/// A timeout names every run still holding the job open.
+pub(in crate::commands::packets) fn stop(
+    place: &JobPlace,
+    store: &Store,
+    timeout: u64,
+) -> Result<(), Error> {
+    request_stop(store, &place.job)?;
+    let started = Instant::now();
+    loop {
+        store.close_abandoned_runs()?;
+        let live = active_runs(&store.sessions(&place.job)?, None);
+        // A launcher may still own the folder before its first registration.
+        if live.is_empty() && place.try_lock()?.is_some() {
+            break;
         }
+        let left = Duration::from_secs(timeout).saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Err(still_stopping(&place.job, &live));
+        }
+        thread::sleep(left.min(Duration::from_millis(100)));
     }
+    let stopped: Vec<_> = store
+        .packets(&place.job)?
+        .into_iter()
+        .filter(|p| p.status == "stopped")
+        .map(|p| p.id)
+        .collect();
     print_to_stdout(&format!(
         "stopped job={} packets={}\n",
         place.job,

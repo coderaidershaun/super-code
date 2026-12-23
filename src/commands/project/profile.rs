@@ -66,13 +66,39 @@ pub(in crate::commands) fn inherited(
     Ok(read(&project.join(crate::config::FOLDER))?.unwrap_or_else(|| DEFAULT_NAME.to_owned()))
 }
 
-/// An explicit selection at ready supersedes the one at start. Never silently
-/// switch a job to the default vendor when a saved selection fails to read.
+/// The master fixes a job's profile at assignment. For standalone jobs
+/// an explicit selection at ready supersedes the one at start.
 pub(in crate::commands) fn selected(
+    store: &Store,
     project: &Path,
     dir: &Path,
     explicit: Option<&str>,
 ) -> Result<String, Error> {
+    if let Some(job) = crate::packets::job_of_dir(dir)
+        && let Some(master) = store.master_for_job(&job)?
+    {
+        let assigned = store
+            .assignments(master)?
+            .into_iter()
+            .find(|(id, _)| id == &job)
+            .ok_or_else(|| Error::Job {
+                job: job.clone(),
+                problem: "missing master assignment".to_owned(),
+            })?
+            .1;
+        if explicit.is_some_and(|name| name != assigned.config)
+            || read(dir)?.is_some_and(|name| name != assigned.config)
+        {
+            return Err(Error::Job {
+                job,
+                problem: format!(
+                    "master {master} assigned profile {}. Use that profile throughout this job",
+                    assigned.config
+                ),
+            });
+        }
+        return Ok(assigned.config);
+    }
     if let Some(name) = explicit {
         return Ok(name.to_owned());
     }
@@ -82,7 +108,7 @@ pub(in crate::commands) fn selected(
     }
 }
 
-fn read(dir: &Path) -> Result<Option<String>, Error> {
+pub(in crate::commands) fn read(dir: &Path) -> Result<Option<String>, Error> {
     let path = dir.join(NAME_FILE);
     match fs::read_to_string(&path) {
         Ok(text) if !text.trim().is_empty() => Ok(Some(text.trim().to_owned())),

@@ -223,7 +223,11 @@ pub(super) fn keep(
         .store
         .sessions(&cleanup.place.job)?
         .iter()
-        .find(|run| run.status == "running" && Some(run.run) != halt::calling_run())
+        .find(|run| {
+            run.status == "running"
+                && Some(run.run) != halt::calling_run()
+                && !crate::commands::run::is_lead(run)
+        })
     {
         return Err(refused(format!(
             "run {} is still writing. Wait for it before keeping the change",

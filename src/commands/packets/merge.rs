@@ -14,8 +14,6 @@ use crate::store::{JobField, JobRecord, PacketRecord, Store};
 /// The new files the merge left out as cache or build output, one
 /// `left_out packet=<id> file=<path>` line each, in the job folder.
 pub(super) const LEFT_OUT_FILE: &str = "merge-left-out.txt";
-/// Packet statuses whose work goes into the merge.
-pub(super) const FINISHED: [&str; 2] = ["done", "done_with_shortfalls"];
 
 /// The job's record and the top of its repository, once it has started.
 pub(super) fn started(place: &JobPlace, store: &Store) -> Result<(JobRecord, PathBuf), Error> {
@@ -105,10 +103,10 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
     let _lock = place.lock()?;
     halt::refuse_if_open(store)?;
     refuse_pending(place)?;
-    if store
-        .job(&place.job)?
-        .is_some_and(|j| j.status == "stopped")
-    {
+    // Use this same snapshot for the final conditional transition. A
+    // permanent stop can commit while we prepare the merged checkout.
+    let (job, top) = started(place, store)?;
+    if job.status == "stopped" {
         return Err(job_error(
             &place.job,
             "the job was stopped. Its work is kept",
@@ -141,7 +139,6 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
             ),
         ));
     }
-    let (job, top) = started(place, store)?;
     let failed = |error: GitError| worktree_failed(store, &error);
     let merged = git::trees_root(&top).join(&place.job).join("merged");
     let base = job.base.clone().unwrap_or_default();
@@ -177,7 +174,7 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
     let mut left_out = String::new();
     for packet in packets
         .iter()
-        .filter(|packet| FINISHED.contains(&packet.status.as_str()))
+        .filter(|packet| super::finished(&packet.status))
     {
         let (Some(tree), Some(packet_branch)) = (&packet.tree, &packet.branch) else {
             return Err(job_error(

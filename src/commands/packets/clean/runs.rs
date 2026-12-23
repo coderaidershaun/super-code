@@ -181,6 +181,7 @@ pub(in crate::commands::packets) fn run_in(
                 project: project.clone(),
                 prompt: prompt.to_owned(),
                 after: sessions.last().map_or(0, |last| last.run),
+                launch: None,
             };
             pending.save(cleanup.folder)?;
             pending
@@ -188,6 +189,7 @@ pub(in crate::commands::packets) fn run_in(
     };
     let (binary, path) = this_binary()?;
     let mut command = Command::new(binary);
+    crate::commands::run::guard_launch(&mut command, cleanup.store, job)?;
     command
         .arg("run")
         .arg("--checkpoint-after")
@@ -233,7 +235,6 @@ pub(in crate::commands::packets) fn run_in(
         .env("PATH", path)
         // The clean-up is no build orchestrator's worker.
         .env_remove("SUPER_CODE_PACKET")
-        .env_remove("SUPER_CODE_RUN")
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(errors)
@@ -247,6 +248,9 @@ pub(in crate::commands::packets) fn run_in(
     let after = cleanup.store.sessions(job)?;
     let launched = pending.turns(&after).last().map(|run| run.run);
     if launched.is_none() || launched == pending.turns(&sessions).last().map(|run| run.run) {
+        if let Some(stop) = cleanup.store.run_stop(job, None, 0, None)? {
+            return Err(super::super::job_error(job, stop.reason()));
+        }
         let said = fs::read_to_string(file("stderr")).unwrap_or_default();
         let message = format!(
             "the run {name} of job {} did not start ({status}): {}",
@@ -263,51 +267,78 @@ pub(in crate::commands::packets) fn run_in(
 /// and the tools the vendor started first.
 const STOP_WAIT: Duration = Duration::from_secs(30);
 
-/// True when process `pid` runs this program. A recorder that was killed
-/// leaves its record open, and its number may by now be another program's.
-fn is_recorder(pid: i64) -> bool {
-    let own = std::env::current_exe().ok();
-    let Some(own) = own.as_deref().and_then(Path::file_name) else {
-        return false;
+/// The parent CLI may have died before draining a failed cleanup. Only
+/// workers under the last recorded, ended owner belong to that cleanup.
+pub(super) fn drain_previous(place: &JobPlace, store: &Store) -> Result<(), Error> {
+    let folder = place.dir.join("clean");
+    let Some(saved) = Checkpoint::read(&folder)? else {
+        return Ok(());
     };
-    Command::new("ps")
-        .args(["-o", "comm=", "-p", &pid.to_string()])
-        .output()
-        .is_ok_and(|ps| {
-            let command = String::from_utf8_lossy(&ps.stdout);
-            Path::new(command.trim()).file_name() == Some(own)
-        })
+    if saved.purpose != super::orchestrate::CLEAN_ORCHESTRATION || saved.job != place.job {
+        return Ok(());
+    }
+    store.close_abandoned_runs()?;
+    let sessions = store.sessions(&place.job)?;
+    if let Some(owner) = saved.turns(&sessions).last()
+        && owner.status != "running"
+    {
+        let (_, live) = stop_below(place, store, owner.run)?;
+        if !live.is_empty() {
+            return Err(super::super::job_error(
+                &place.job,
+                &format!(
+                    "cleanup is still stopping runs {live:?}. Inspect `super-code sessions {}`",
+                    place.job
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
-/// Stops every run still at work below `run`, the agents it started and
-/// theirs, and returns them, and with them those that did not stop in time.
-/// The run above them has ended, so nobody reads what they would still
-/// write. Each is told as a person's interrupt tells it, so it ends its
-/// vendor and keeps its record.
-///
-/// # Errors
-/// The errors of the store.
-pub(super) fn stop_below(cleanup: &Cleanup<'_>, run: i64) -> Result<(Vec<i64>, Vec<i64>), Error> {
-    let store = cleanup.store;
-    let live = || -> Result<Vec<(i64, i64)>, Error> {
-        store.close_abandoned_runs()?;
-        Ok(super::report::below(store, run)?
-            .iter()
-            .filter(|below| below.status == "running" && is_recorder(below.recorder_pid))
-            .map(|below| (below.run, below.recorder_pid))
-            .collect())
-    };
-    let ids = |runs: Vec<(i64, i64)>| runs.into_iter().map(|(run, _)| run).collect();
-    let found = live()?;
-    for (_, pid) in &found {
-        crate::process::terminate(*pid)
-            .map_err(|source| Error::StopProcess { pid: *pid, source })?;
-    }
+/// Stop every worker of this cleanup through its own recorder. A missing
+/// recorder cannot acknowledge a stop, so the checkout stays reserved until
+/// its vendor group has also gone.
+pub(super) fn stop_below(
+    place: &JobPlace,
+    store: &Store,
+    run: i64,
+) -> Result<(Vec<i64>, Vec<i64>), Error> {
+    let job = &place.job;
+    let folder = place.dir.join("clean");
     let deadline = Instant::now() + STOP_WAIT;
-    let mut still = found.clone();
-    while !still.is_empty() && Instant::now() < deadline {
+    // Finish any in-flight writer registration before taking the first
+    // snapshot. After this point the exited owner cannot admit more work.
+    let _lock = loop {
+        if let Some(lock) = crate::store::place::try_lock_folder(&folder)? {
+            break lock;
+        }
+        if Instant::now() >= deadline {
+            return Err(super::super::job_error(
+                job,
+                "the clean-up folder is still busy",
+            ));
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    let mut requested = Vec::new();
+    loop {
+        store.close_abandoned_runs()?;
+        let sessions = store.sessions(job)?;
+        let live: Vec<_> = family(&sessions, run)
+            .into_iter()
+            .filter(|worker| worker.run != run && worker.status == "running")
+            .map(|worker| worker.run)
+            .collect();
+        for &worker in &live {
+            if !requested.contains(&worker) {
+                store.stop_worker(job, worker)?;
+                requested.push(worker);
+            }
+        }
+        if live.is_empty() || Instant::now() >= deadline {
+            return Ok((requested, live));
+        }
         thread::sleep(Duration::from_millis(200));
-        still = live()?;
     }
-    Ok((ids(found), ids(still)))
 }

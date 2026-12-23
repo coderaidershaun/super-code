@@ -2,6 +2,7 @@
 //! the visible actions and the current location follow the reader.
 
 mod facts;
+mod master;
 mod readable;
 mod rows;
 mod summary;
@@ -109,15 +110,26 @@ fn rail_bar(data: &WatchData, nav: &Nav, width: usize) -> Line<'static> {
     } else {
         Line::styled(
             format!(
-                " {}  ·  {}",
+                " {}  ·  {}{}",
                 counted(data.jobs.len(), "job", "jobs"),
                 counted(data.runs.len(), "run", "runs"),
+                if data.usage.is_empty() { "" } else { " shown" },
             ),
             theme::dim(),
         )
     };
-    let runs = data.runs.iter().filter(|run| match nav.at.first() {
+    let scope = nav
+        .at
+        .iter()
+        .rev()
+        .find(|node| matches!(node, Node::Master(_) | Node::Job(_)));
+    let runs = data.runs.iter().filter(|run| match scope {
         Some(Node::Job(id)) => run.job.as_ref() == Some(id),
+        Some(Node::Master(id)) => run
+            .job
+            .as_ref()
+            .and_then(|job| data.activity.members.get(job))
+            .is_some_and(|member| member.master == *id),
         _ => true,
     });
     let running = runs.clone().filter(|run| run.status == "running").count();
@@ -127,14 +139,16 @@ fn rail_bar(data: &WatchData, nav: &Nav, width: usize) -> Line<'static> {
             theme::live(true).1,
         ));
     }
-    let failed = runs.filter(|run| run.status == "failed").count();
+    let failed = runs
+        .filter(|run| run.status == "failed" && run.interruption.is_none())
+        .count();
     if failed > 0 {
         line.push_span(Span::styled(
             format!("  ·  ✗ {failed} failed"),
             theme::halt(),
         ));
     }
-    if let Some(Node::Job(id)) = nav.at.first()
+    if let Some(Node::Job(id)) = scope
         && nav.at.len() > 1
     {
         return with_end(line, Span::styled(format!("Job {id}"), theme::id()), width);
@@ -253,7 +267,7 @@ const KEYS: &[(&str, &str)] = &[
         "↑ ↓   k j",
         "Select a row. Scroll on a leaf or in expanded view.",
     ),
-    ("Enter → l", "Open the selected job or agent."),
+    ("Enter → l", "Open the selected master, job or agent."),
     (
         "Esc ← h ⌫",
         "Clear filters, close a view or return to the previous list.",

@@ -1,57 +1,131 @@
-//! Provides the plain lines of `super-code watch --once`, one per run in progress, to
-//! support agents and scripts so that they split every line the same way.
+//! Provides the plain lines of `super-code watch --once`, to support scripts
+//! so that they can track live runs and jobs that need attention.
+
+use std::collections::HashMap;
 
 use super::super::fields::identity_fields;
 use super::super::fields::{field, list_or_dash, optional_field};
 use super::super::halt::halt_line;
 use super::super::run::CLEAN_ORCHESTRATION;
+use super::activity::{Activity, View};
 use super::data::CheckSummary;
 use super::view::{OPENED, skills_of};
+use crate::commands::master::Observation;
 use crate::error::Error;
-use crate::store::{RunRecord, Store};
+use crate::store::{CleanStep, JobRecord, RunRecord, Store};
 
-/// An open halt first, then one line for each run in progress, oldest first,
-/// then one for each stopped request.
+/// Keep live run lines first, after any open halt. An assignment that needs
+/// attention stays visible even when it no longer has a live agent.
 ///
 /// # Errors
 /// The errors of the store.
 pub(super) fn lines(store: &Store) -> Result<String, Error> {
     store.close_abandoned_runs()?;
-    let mut runs = store.runs(Some("running"), u32::MAX)?;
-    runs.reverse();
+    let runs = store.runs_in_brief(0, true)?;
+    let activity = Activity::read(store, &runs)?;
     // An open halt is the first thing a reader must see: no work goes on.
-    let mut lines: String = store
-        .halts(false)?
+    let halts = store.halts(false)?;
+    let mut lines: String = halts
         .iter()
         .map(|halt| format!("HALT {}\n", halt_line(halt)))
         .collect();
-    for run in &runs {
-        lines.push_str(&(run_line(store, run)? + "\n"));
-    }
+    let mut active = HashMap::new();
+    let mut jobs = String::new();
     for job in store.jobs()? {
-        let Some(stop) = &job.stop_reason else {
-            continue;
-        };
-        if job.status != "stopped" {
-            continue;
+        let observed = activity.observe(store, &job, View::Once)?;
+        if let Some(line) = job_line(&activity, &job, &observed) {
+            jobs.push_str(&line);
+            jobs.push('\n');
         }
-        let stop: serde_json::Value = serde_json::from_str(stop).unwrap_or_default();
-        let blocked = match (stop["packet"].as_str(), stop["check"].as_str()) {
-            (Some(packet), Some(check)) => format!("{packet}/{check}"),
-            _ => "-".to_owned(),
+        if activity.live(&job.id) {
+            active.insert(job.id, observed);
+        }
+    }
+    for run in runs.iter().rev().filter(|r| r.status == "running") {
+        let observed = run.job.as_ref().and_then(|id| active.get(id));
+        lines.push_str(&run_line(store, run, &activity, observed)?);
+        lines.push('\n');
+    }
+    lines.push_str(&jobs);
+    for (id, stopped) in activity.empty_masters.iter().rev() {
+        let state = if *stopped {
+            "stopped"
+        } else if !halts.is_empty() {
+            "halted"
+        } else {
+            "planning"
         };
-        lines.push_str(&format!(
-            "job={} status=stopped blocked={blocked} reason={}\n",
-            job.id,
-            serde_json::Value::from(stop["reason"].as_str().unwrap_or("-"))
-        ));
+        lines.push_str(&format!("master={id} status={state}\n"));
     }
     Ok(lines)
 }
 
+fn job_line(activity: &Activity, job: &JobRecord, observed: &Observation) -> Option<String> {
+    let state = observed.status.as_str();
+    let pending = activity.members.contains_key(&job.id)
+        && !matches!(state, "finished" | "removed" | "applied");
+    let issues = observed
+        .packets
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.status.as_str(),
+                "paused" | "blocked" | "failed" | "unfinished"
+            )
+        })
+        .map(|p| format!("{}:{}", p.id, p.status))
+        .collect::<Vec<_>>();
+    if activity.live(&job.id) {
+        if state != "stopping" && issues.is_empty() && observed.interruption.is_none() {
+            return None;
+        }
+    } else if !pending
+        && !activity.unread.contains_key(&job.id)
+        && !matches!(
+            state,
+            "stopping" | "stopped" | "paused" | "blocked" | "not_applied" | "partial" | "failed"
+        )
+    {
+        return None;
+    }
+    let mut fields = vec![field("job", &job.id), field("status", state)];
+    if let Some(reason) = job.stop_reason.as_ref().filter(|_| job.status == "stopped") {
+        let stop: serde_json::Value = serde_json::from_str(reason).unwrap_or_default();
+        let blocked = match (stop["packet"].as_str(), stop["check"].as_str()) {
+            (Some(packet), Some(check)) => format!("{packet}/{check}"),
+            _ => "-".to_owned(),
+        };
+        fields.push(field("blocked", &blocked));
+        fields.push(format!(
+            "reason={}",
+            serde_json::Value::from(stop["reason"].as_str().unwrap_or("-"))
+        ));
+    }
+    assignment_fields(&mut fields, activity, &job.id);
+    if !issues.is_empty() {
+        fields.push(field("packets", &issues.join(",")));
+    }
+    if let Some((run, reason)) = observed.interruption {
+        fields.push(format!(
+            "interrupted_run={run} interruption={}",
+            reason.as_str()
+        ));
+    }
+    Some(fields.join(" "))
+}
+
+fn assignment_fields(fields: &mut Vec<String>, activity: &Activity, job: &str) {
+    if let Some(member) = activity.members.get(job) {
+        fields.push(format!("master={}", member.master));
+        fields.push(field("assignment", &member.label));
+    }
+    if let Some(count) = activity.unread.get(job) {
+        fields.push(format!("lead_unread={count}"));
+    }
+}
+
 /// The clean-up's plan, and each concern's outcome as `prune:done`.
-fn clean_up_fields(store: &Store, job: &str) -> Result<Vec<String>, Error> {
-    let steps = store.clean_steps(job)?;
+fn clean_up_fields(steps: &[CleanStep]) -> Vec<String> {
     let plan = steps.iter().find(|step| step.step == "plan");
     let outcomes: Vec<String> = steps
         .iter()
@@ -60,27 +134,31 @@ fn clean_up_fields(store: &Store, job: &str) -> Result<Vec<String>, Error> {
             Some(format!("{title}:{}", step.status))
         })
         .collect();
-    Ok(vec![
+    vec![
         optional_field("plan", plan.map(|step| &step.detail)),
         format!("concerns={}", list_or_dash(&outcomes)),
-    ])
+    ]
 }
 
 /// The job, packet, pattern and its additions, checks passed and round of a run that works
 /// for a packet; the last three only for the packet's orchestrator. A run
 /// with a job and no packet, such as a decision or the clean-up, has its job.
-fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
+fn packet_fields(
+    store: &Store,
+    run: &RunRecord,
+    observed: Option<&Observation>,
+) -> Result<Vec<String>, Error> {
     let job_only = || run.job.iter().map(|job| field("job", job)).collect();
-    let (Some(job), Some(id)) = (&run.job, &run.packet) else {
+    let Some(id) = &run.packet else {
         let mut fields: Vec<String> = job_only();
-        if let (Some(job), CLEAN_ORCHESTRATION) = (&run.job, run.purpose.as_str()) {
-            fields.extend(clean_up_fields(store, job)?);
+        if let (Some(observed), CLEAN_ORCHESTRATION) = (observed, run.purpose.as_str()) {
+            fields.extend(clean_up_fields(&observed.steps));
         }
         return Ok(fields);
     };
-    let Some(packet) = store
-        .packets(job)?
+    let Some(packet) = observed
         .into_iter()
+        .flat_map(|job| &job.packets)
         .find(|packet| packet.id == *id)
     else {
         return Ok(job_only());
@@ -110,7 +188,7 @@ fn packet_fields(store: &Store, run: &RunRecord) -> Result<Vec<String>, Error> {
             adds.join(",")
         }
     ));
-    let checks = CheckSummary::load(store, &packet)?;
+    let checks = CheckSummary::load(store, packet)?;
     if let Some((passed, total)) = checks.musts {
         fields.push(format!("musts={passed}/{total}"));
     }
@@ -134,10 +212,26 @@ fn marked_skills(run: &RunRecord) -> Vec<String> {
 
 /// What the agent is for first, then where it sits, then what it spent so far:
 /// `tokens_from=turns` while the counts are a tally of its model calls.
-fn run_line(store: &Store, run: &RunRecord) -> Result<String, Error> {
+fn run_line(
+    store: &Store,
+    run: &RunRecord,
+    activity: &Activity,
+    observed: Option<&Observation>,
+) -> Result<String, Error> {
     let elapsed_s = run.elapsed_ms / 1000;
     let mut fields = vec![identity_fields(run)];
-    fields.extend(packet_fields(store, run)?);
+    fields.extend(packet_fields(store, run, observed)?);
+    if let Some(observed) = observed
+        && run.step.as_deref() == Some(crate::commands::run::PLAN)
+    {
+        fields.push(field("job_status", &observed.status));
+    }
+    if let Some(job) = &run.job {
+        assignment_fields(&mut fields, activity, job);
+    }
+    if activity.missing_recorders.contains(&run.run) {
+        fields.push("recorder=missing".into());
+    }
     fields.push(format!("elapsed_s={elapsed_s}"));
     fields.push(optional_field("session_id", run.session_id.as_ref()));
     if !run.native_session_ids.is_empty() {

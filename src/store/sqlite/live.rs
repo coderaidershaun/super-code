@@ -9,13 +9,13 @@ use crate::store::records::stored_count;
 use crate::vendors::event::Usage;
 
 impl Sqlite {
-    pub(in crate::store) fn note_vendor(&self, run: i64, pid: i64) -> Result<(), Error> {
+    pub(in crate::store) fn note_vendor(&self, run: i64, pid: i64) -> Result<bool, Error> {
         self.connection
             .execute(
                 "UPDATE run SET vendor_pid = ?2 WHERE id = ?1 AND status = 'running'",
                 params![run, pid],
             )
-            .map(|_| ())
+            .map(|rows| rows == 1)
             .map_err(|source| self.failure(source))
     }
 

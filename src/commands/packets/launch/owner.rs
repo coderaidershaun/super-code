@@ -1,26 +1,18 @@
 //! Provides detached owner launches, to support packet recovery so that a
 //! new owner inherits the worktree, original brief and earlier sessions.
 
-use std::fs::{self, File};
-use std::os::unix::process::CommandExt;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::Command;
 
-use super::{JobPlace, Launch, job_error};
-use crate::commands::run::{ORCHESTRATION, handoff, this_binary};
+use super::{JobPlace, Launch};
+use crate::commands::run::{Detached, ORCHESTRATION, handoff, this_binary};
 use crate::error::Error;
 use crate::packets::{BRIEF_FILE, FITTED_FILE, VALIDATION_FILE};
 use crate::store::{PacketRecord, Store};
 
 /// The prompt each orchestrator is started with, kept in its packet.
 const PROMPT_FILE: &str = "prompt.md";
-/// What the detached run prints, kept in its packet.
-const LOG_FILE: &str = "run.jsonl";
-const ERROR_FILE: &str = "run.stderr";
-/// How long a detached run may take to record itself.
-const START_LIMIT: Duration = Duration::from_secs(120);
 /// What an orchestrator started in the worktree of an earlier one is told.
 const EARLIER: &str = "\n\nAn earlier orchestrator of this job ended before `super-code check done` \
      accepted its work. Its work so far is in your worktree: read it (`git status`, `git diff`) \
@@ -110,8 +102,6 @@ pub(super) fn start_one(
     fs::write(&prompt_path, prompt).map_err(io(&prompt_path))?;
 
     let (binary, path) = this_binary()?;
-    let log = File::create(dir.join(LOG_FILE)).map_err(io(&dir.join(LOG_FILE)))?;
-    let errors = File::create(dir.join(ERROR_FILE)).map_err(io(&dir.join(ERROR_FILE)))?;
     let mut command = Command::new(&binary);
     command
         .arg("run")
@@ -125,7 +115,7 @@ pub(super) fn start_one(
     } else {
         command.args(["--purpose", ORCHESTRATION, "--config", launch.config]);
     }
-    let mut child = command
+    command
         // As one argument: a label that starts with a dash is still a label.
         .arg(format!("--label={}", packet.label))
         .arg("--cwd")
@@ -138,41 +128,16 @@ pub(super) fn start_one(
         .env("SUPER_CODE_PACKET", &packet.dir)
         .envs(store.child_environment())
         .env("SUPER_CODE_BASE", base)
-        .env("PATH", path)
-        .stdin(Stdio::null())
-        .stdout(log)
-        .stderr(errors)
-        // Its own group, so an interrupt of the lead's command does not stop it.
-        .process_group(0)
-        .spawn()
-        .map_err(|source| Error::Spawn {
-            binary: "super-code",
-            source,
-        })?;
-    let started = Instant::now();
-    loop {
-        let ended = child.try_wait().map_err(io(&binary))?;
-        // The committed claim is authoritative even if the recorder exits
-        // before writing its first event or the log cannot be read.
-        if let Some(run) = store.packet_by_dir(&packet.dir)?.and_then(|now| now.run_id)
-            && Some(run) != packet.run_id
-        {
-            return Ok(run);
-        }
-        if ended.is_some() || started.elapsed() > START_LIMIT {
-            if ended.is_none() {
-                child.kill().map_err(io(&binary))?;
-                child.wait().map_err(io(&binary))?;
-            }
-            let text =
-                fs::read_to_string(dir.join(ERROR_FILE)).map_err(io(&dir.join(ERROR_FILE)))?;
-            let problem = format!(
-                "the orchestrator of {} did not start: {}",
-                packet.id,
-                text.trim().replace('\n', " ")
-            );
-            return Err(job_error(&place.job, &problem));
-        }
-        thread::sleep(Duration::from_millis(100));
+        .env("PATH", path);
+    Detached {
+        job: &place.job,
+        folder: &dir,
+        agent: format!("the orchestrator of {}", packet.id),
     }
+    .start(store, &mut command, None, |_| {
+        Ok(store
+            .packet_by_dir(&packet.dir)?
+            .and_then(|now| now.run_id)
+            .filter(|run| Some(*run) != packet.run_id))
+    })
 }

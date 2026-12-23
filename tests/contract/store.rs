@@ -176,7 +176,7 @@ fn sqlite_upgrades_v2_without_losing_history_and_refuses_unknown_versions() {
         .expect("tables");
     old.execute_batch(
         "DROP TABLE policy; DROP TABLE halt; DROP TABLE validated_commit; DROP TABLE job; DROP TABLE packet; DROP TABLE check_record; DROP TABLE project; \
-         ALTER TABLE run DROP COLUMN native_session_ids; ALTER TABLE run DROP COLUMN vendor_pid; \
+         ALTER TABLE run DROP COLUMN boot_id; ALTER TABLE run DROP COLUMN native_session_ids; ALTER TABLE run DROP COLUMN vendor_pid; \
          ALTER TABLE run DROP COLUMN interruption; ALTER TABLE run DROP COLUMN parent; ALTER TABLE run DROP COLUMN job; \
          ALTER TABLE run DROP COLUMN packet; ALTER TABLE run DROP COLUMN tokens_from; \
          ALTER TABLE run DROP COLUMN skills_read; ALTER TABLE run DROP COLUMN step; \
@@ -192,7 +192,7 @@ fn sqlite_upgrades_v2_without_losing_history_and_refuses_unknown_versions() {
     assert_eq!(fake.stdout_of(&["halt", "show"]), "");
     fake.stdout_of(&CLAUDE);
     assert_eq!(fake.record("2")["step"], Value::Null);
-    assert_eq!(fake.query::<i64>("PRAGMA user_version"), [17]);
+    assert_eq!(fake.query::<i64>("PRAGMA user_version"), [20]);
     let obsolete =
         "SELECT count(*) FROM pragma_table_info('clean_step') WHERE name = 'commit_hash'";
     assert_eq!(fake.query::<i64>(obsolete), [0]);
@@ -205,6 +205,34 @@ fn sqlite_upgrades_v2_without_losing_history_and_refuses_unknown_versions() {
         other.rejects(&["show"], reason);
         assert_eq!(other.query::<i64>("PRAGMA user_version"), [version]);
     }
+}
+
+#[test]
+fn sqlite_preserves_mail_and_receipts_when_jobs_gain_an_inbox() {
+    let fake = tools("claude");
+    fake.stdout_of(&CLAUDE);
+    database(&fake)
+        .execute_batch(
+            "DROP TABLE agent_message;
+             CREATE TABLE agent_message (
+                id INTEGER PRIMARY KEY, recipient INTEGER NOT NULL REFERENCES run(id),
+                sender INTEGER REFERENCES run(id), body TEXT NOT NULL,
+                sent_at TEXT NOT NULL, read_at TEXT
+             );
+             CREATE INDEX inbox ON agent_message(recipient, read_at, id);
+             INSERT INTO agent_message VALUES(12, 1, NULL, 'kept', 'then', 'later'),
+                                             (13, 1, NULL, 'pending', 'now', NULL);
+             PRAGMA user_version = 17;",
+        )
+        .unwrap();
+    let pending = events(&fake.stdout_of(&["inbox", "--peek", "1"]));
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["id"], 13);
+    assert_eq!(pending[0]["body"], "pending");
+    let history = events(&fake.stdout_of(&["inbox", "--peek", "1", "--all"]));
+    assert_eq!(history[0]["read_at"], "later");
+    assert_eq!(history[1], pending[0]);
+    assert_eq!(fake.query::<i64>("PRAGMA user_version"), [20]);
 }
 
 #[test]

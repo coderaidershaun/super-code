@@ -128,6 +128,7 @@ pub(super) fn sample(done: usize) -> WatchData {
                 effort: Some("high".into()),
                 skills: vec!["agent-prompt-validation".into()],
             }),
+            ..Details::default()
         },
     );
     data

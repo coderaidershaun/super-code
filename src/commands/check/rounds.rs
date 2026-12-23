@@ -12,7 +12,7 @@ use crate::config::orchestration::{OnBlock, Rounds, Table};
 use crate::error::Error;
 use crate::packets::project_of_packet;
 use crate::packets::validation::Level;
-use crate::store::{CheckRecord, JobField, PacketField};
+use crate::store::CheckRecord;
 
 /// The loop's limits, from the project's table; the built-in one when the
 /// project's cannot be read, so a broken table never lifts a limit.
@@ -192,22 +192,16 @@ pub(super) fn block(
     by: &str,
 ) -> Result<String, Error> {
     let source = if by == "super-code" { "cli" } else { "agent" };
-    place.record(
-        id,
-        "blocked",
-        &format!("blocked by {by}: {reason}"),
-        source,
-        "work",
-    )?;
-    place.set_status("blocked")?;
+    let evidence = format!("blocked by {by}: {reason}");
+    let record = place.new_check(id, "blocked", &evidence, source, "work")?;
     // A job-wide stop reason makes `packets wait` report that the request
     // stopped. Keep a packet-only block in that packet's check records.
     if limits(place).on_block == OnBlock::Packet {
+        place.store.block_packet(&place.packet, &record, None)?;
         return Ok(format!(
             "{id} is blocked. Only this packet stops. Stop now, and end with the reason."
         ));
     }
-    let job = &place.packet.job;
     let check = place
         .validation
         .find(id)
@@ -223,16 +217,7 @@ pub(super) fn block(
     });
     place
         .store
-        .set_job(job, JobField::StopReason, &stop.to_string())?;
-    place.store.set_job(job, JobField::Status, &"stopped")?;
-    for other in place.store.packets(job)? {
-        if other.id != place.packet.id && ["confirmed", "running"].contains(&other.status.as_str())
-        {
-            place
-                .store
-                .set_packet(job, &other.id, PacketField::Status, &"stopped")?;
-        }
-    }
+        .block_packet(&place.packet, &record, Some(&stop))?;
     Ok(format!(
         "{id} is blocked. The request stops. Stop now, and end with the reason."
     ))

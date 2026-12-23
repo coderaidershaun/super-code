@@ -31,6 +31,12 @@ static FACTS: Facts = Facts {
             "\n",
             include_str!("entry/steps.md")
         ),
+        master_path: ".claude/commands/super-master.md",
+        master_text: concat!(
+            include_str!("entry/claude-master.md"),
+            "\n",
+            include_str!("entry/master-steps.md")
+        ),
     }),
     subagent_tools: &["Agent", "Task"],
     subagent_switch: "--disallowedTools Agent,Task (Agent in current builds, Task in older ones)",

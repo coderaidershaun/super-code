@@ -3,4 +3,5 @@
 
 pub mod halt;
 pub mod messages;
+mod routing;
 pub mod show;

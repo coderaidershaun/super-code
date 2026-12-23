@@ -10,27 +10,37 @@ use crate::store::records::stored_count;
 use crate::vendors::event::Usage;
 
 impl Postgres {
-    pub(in crate::store) fn note_vendor(&self, run: i64, pid: i64) -> Result<(), Error> {
+    pub(in crate::store) fn note_vendor(&self, run: i64, pid: i64) -> Result<bool, Error> {
         self.execute(
             "UPDATE run SET vendor_pid = $3 WHERE project = $1 AND id = $2 AND status = 'running'",
             &[self.project(), &run, &pid],
         )
-        .map(|_| ())
+        .map(|rows| rows == 1)
     }
 
     /// A disconnect during commit can leave the client uncertain whether
     /// the transaction landed. Replaying the same note is harmless.
-    pub(in crate::store) fn record_losses(
-        &self,
-        losses: &[Loss],
-        reason: &str,
-    ) -> Result<(), Error> {
+    pub(in crate::store) fn record_losses(&self, losses: &[Loss]) -> Result<(), Error> {
         self.call(|client| {
             let mut tx = client.transaction()?;
+            let mut stopped = Vec::new();
+            let mut cause = None;
             for loss in losses {
+                // The server may have committed both outcome and result
+                // just before its acknowledgement was lost.
+                let active: bool = tx.query_one(
+                    "SELECT status = 'running' OR (status = 'killed' AND ended_at IS NULL) \
+                     FROM run WHERE project = $1 AND id = $2 FOR UPDATE",
+                    &[self.project(), &loss.run],
+                )?.try_get(0)?;
+                if !active {
+                    continue;
+                }
+                stopped.push(loss.run.to_string());
+                cause = Some(loss.cause.as_str());
                 tx.execute(
                     "UPDATE run SET status = 'killed', ended_at = to_timestamp($3) \
-                     WHERE project = $1 AND id = $2 AND status = 'running'",
+                     WHERE project = $1 AND id = $2",
                     &[self.project(), &loss.run, &loss.seconds],
                 )?;
                 tx.execute(
@@ -41,6 +51,10 @@ impl Postgres {
                     &[self.project(), &loss.run, &loss.event],
                 )?;
             }
+            let Some(cause) = cause else {
+                return tx.commit();
+            };
+            let reason = crate::store::lost::reason(&stopped, cause);
             tx.execute(
                 "INSERT INTO halt (project, code, message) SELECT $1, $2, $3 \
                  WHERE NOT EXISTS (SELECT 1 FROM halt WHERE project = $1 AND code = $2 AND message = $3)",
