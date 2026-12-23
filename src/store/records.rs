@@ -1,8 +1,9 @@
 //! Provides the shapes of what the store records and returns, to support two back
 //! ends behind one store so that callers record and read alike whichever holds them.
 
-use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
+use crate::vendors::Interruption;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -13,6 +14,8 @@ pub struct RunRecord {
     pub purpose: String,
     pub label: Option<String>,
     pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interruption: Option<Interruption>,
     pub vendor: String,
     pub model: String,
     pub effort: String,
@@ -25,6 +28,8 @@ pub struct RunRecord {
     pub inexact: Option<String>,
     pub model_reported: Option<String>,
     pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_session_ids: Vec<String>,
     pub resumed_from: Option<i64>,
     pub exit_code: Option<i32>,
     pub started_at: String,
@@ -130,6 +135,9 @@ pub struct JobRecord {
     pub table_hash: Option<String>,
     /// The delivery choice on the ready screen, before any worker starts.
     pub apply_mode: Option<String>,
+    /// The interactive host's session and assignments, when recorded at start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lead: Option<Value>,
 }
 
 /// One orchestrator's packet.
@@ -359,14 +367,69 @@ pub(super) fn stored_count(count: Option<u64>) -> Option<i64> {
     count.map(|count| i64::try_from(count).unwrap_or(i64::MAX))
 }
 
-/// True while process `pid` exists. `kill -0` sends no signal; it only asks.
-pub(super) fn is_alive(pid: i64) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+/// Consult both processes before releasing a checkout. These PIDs are
+/// only used for liveness checks, never for signalling an old vendor.
+pub(super) struct Processes {
+    pub(super) run: i64,
+    pub(super) recorder: i64,
+    pub(super) vendor: Option<i64>,
+}
+
+impl Processes {
+    pub(super) fn abandoned(&self) -> bool {
+        !crate::process::alive(self.recorder) && !self.vendor.is_some_and(crate::process::alive)
+    }
+}
+
+impl PacketRecord {
+    /// Serialize writer admission with judging, settling and merging a packet.
+    /// The caller must reload mutable state after acquiring the lock.
+    pub(crate) fn try_lock(&self) -> Result<Option<std::fs::File>, crate::error::Error> {
+        super::place::try_lock_folder(self.dir.as_ref())
+    }
+
+    /// Give simultaneous registrations time to finish. A validation command
+    /// may try to launch a writer while its parent holds the same lock.
+    fn lock(&self) -> Result<std::fs::File, crate::error::Error> {
+        let started = Instant::now();
+        loop {
+            if let Some(file) = self.try_lock()? {
+                return Ok(file);
+            }
+            if started.elapsed() >= Duration::from_secs(2) {
+                return Err(crate::error::Error::CheckRefused {
+                    reason: format!(
+                        "packet {} is busy. Retry after the current operation ends",
+                        self.id
+                    ),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    pub(crate) fn changed(&self) -> crate::error::Error {
+        crate::error::Error::CheckRefused {
+            reason: format!(
+                "packet {} of job {} changed during this operation. Check its status before retrying",
+                self.id, self.job
+            ),
+        }
+    }
+
+    pub(crate) fn lock_current(
+        &self,
+        store: &super::Store,
+    ) -> Result<std::fs::File, crate::error::Error> {
+        let lock = self.lock()?;
+        if store
+            .packet_by_dir(&self.dir)?
+            .is_some_and(|now| now.status == self.status && now.run_id == self.run_id)
+        {
+            return Ok(lock);
+        }
+        Err(self.changed())
+    }
 }
 
 /// Two turns on one vendor session can overwrite each other's work.
@@ -390,6 +453,12 @@ pub struct Session {
     pub model: String,
     pub effort: String,
     pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_session_ids: Vec<String>,
+    pub cwd: String,
+    pub step: Option<String>,
+    pub role: Option<String>,
+    pub interruption: Option<Interruption>,
     pub unread: i64,
 }
 

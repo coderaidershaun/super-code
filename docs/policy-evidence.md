@@ -1,6 +1,6 @@
 # Delegation and prompt policy audit
 
-Reviewed 12 December 2026. The [runtime policy](../src/config/policy.md) tells an orchestrator how to act. This audit explains the decisions, what the CLI enforces and what still depends on the agent. The [earlier delegation research](policy-research.md) and [prompt experiments](prompt-research.md) remain available for comparison.
+Evidence reviewed 12 December 2026. Routing and recovery updated 18 December 2026. The [runtime policy](../src/config/policy.md) tells an orchestrator how to act. This audit explains the decisions, what the CLI enforces and what still depends on the agent. The [earlier delegation research](policy-research.md) and [prompt experiments](prompt-research.md) remain available for comparison.
 
 ## Use Codex and Antigravity with limited Claude credits
 
@@ -13,13 +13,15 @@ super-code init --profile codex-agy
 super-code config check
 ```
 
-On a fresh project this installs the [mixed profile](../src/config/codex-agy.yaml) as the default. If an existing default differs, initialization preserves it and supplies a named profile. In that case launch the job from a Codex lead with `super-code start --vendor codex --config codex-agy '<request>'`. For a fresh default use `super-code start --vendor codex '<request>'`. The lead is the session already in front of the user. Starting from a Claude session still consumes that session's credits.
+This installs the [Codex and Antigravity profile](../src/config/codex-agy.yaml) as the default in a new project. If an existing default differs, init preserves it and selects a named profile locally. Start from a Codex lead with `super-code start --vendor codex '<request>'`. Starting from a Claude session still consumes that session's credits.
 
-**Check the routes on the ready screen.** A named config inherits missing purposes from the project's default, then from built-in defaults. The mixed profile specifies every shipped purpose, including the two prompt decisions, the commit decision, cleanup and an explicit challenger. No configured route requires Claude. A [contract test](../tests/contract/configs.rs) detects a future purpose that would reintroduce a fallback. Explicit overrides, a different lead or local edits can still change the provider. A catalog entry alone does not establish authentication, balance or entitlement.
+Bare `init` on a fresh project uses the [three-provider default](../src/config/default.yaml). Use `init --codex`, `init --agy` or `init --claude` for [one provider](../src/config/providers) on every route.
+
+**Check the routes on the ready screen.** A named config inherits missing purposes from the project's default, then from built-in defaults. The Codex and Antigravity profile specifies every shipped purpose, including the two prompt decisions, the commit decision, cleanup and an explicit challenger. No configured route requires Claude. A [contract test](../tests/contract/configs.rs) detects a future purpose that would reintroduce a fallback. Explicit overrides, a different lead or local edits can still change the provider. A catalog entry alone does not establish authentication, balance or entitlement.
 
 ## How to choose a model
 
-These are starting points by task. The [default profile](../src/config/default.yaml) keeps the Claude aliases. The [mixed profile](../src/config/codex-agy.yaml) selects the exact IDs below. Each cell gives the model and effort.
+These are starting points by task. The [Claude profile](../src/config/providers/claude.yaml) uses Claude aliases. The [two-provider profile](../src/config/codex-agy.yaml) uses model IDs. Each cell gives the model and effort.
 
 | Purpose | Work assigned | Claude | Codex and Antigravity |
 | --- | --- | --- | --- |
@@ -30,7 +32,7 @@ These are starting points by task. The [default profile](../src/config/default.y
 | `tier-standard` | Build a bounded feature, fix or test with known acceptance criteria | sonnet medium | gemini-4-hydrogen medium |
 | `tier-strong` | Diagnose subtle failures across files or choose among competing designs | opus medium | gemini-4-neon high |
 | `tier-frontier` | Resolve difficult cross-service defects or large, coupled migrations | fable high | gpt-6.3-astra medium |
-| `tier-challenger` | Independently challenge a costly decision or result | falls back to frontier | gemini-4-carbon high |
+| `tier-challenger` | Independently challenge a costly decision or result | opus high | gemini-4-carbon high |
 | `system-1` | Classify a prompt or answer a bounded JSON question | haiku high | gpt-6-luna high |
 | `prompt-improve` | Correct major prompt defects without changing requirements | sonnet medium | gpt-6.2-sol medium |
 | `git-commit` | Propose a subject under the configured commit skill | haiku medium | gpt-6-luna high |
@@ -65,7 +67,7 @@ A failed must on changed work triggers a recorded escalation. First resume once 
 1. Resolve the active profile and receiving vendor, model, effort and attended state. Use the [prompt notes](../src/config/prompt.yaml) to combine common checks, family guidance, vendor defaults, model overrides and effort rules. A model's family can follow it across CLIs. An unknown vendor uses the default checks without fixed text.
 2. Check the incoming request, packet briefs and delegated prompts, including follow-ups. The `system-1` decision sees the prompt as data and returns known check IDs. Super Code derives the rewrite decision from each ID's configured severity. A contradictory yes/no field cannot force or suppress rewriting. The dedicated decision calls do not recursively check themselves. The internal classification, planning and rewrite calls allow three minutes per attempt to keep a stalled vendor from blocking a job indefinitely. If a custom notes file has no major checks, the CLI skips the classifier.
 3. Only a major finding triggers `prompt-improve`. Missing outcome, vague edit scope, unclear read-only mode, ambiguous acceptance evidence and off-channel delegation are examples. Minor wording issues can accompany an existing rewrite. Advice alone never triggers one. A correction must preserve permissions, prohibited actions, scope, commands, paths, numbers and budgets. If information is missing, report it as unresolved.
-4. The [rewrite guard](../src/commands/fit/guard.rs) checks concrete tokens, protected instructions, added permission or publication language, growth and duplicate fixed instructions. A rejected rewrite keeps the original. Structured output and text checks cannot prove semantic equivalence. Keep the original requirements and runnable checks authoritative. A failed packet fit halts preparation. If the configured classifier or improver fails during delegation, the worker does not start. The caller receives the error and can retry. Initial requests preserve the original with a warning. Inspect the recorded prompt decision when a model or check was unavailable.
+4. The [rewrite guard](../src/commands/fit/guard.rs) checks concrete tokens, protected instructions, added permission or publication language, growth and duplicate fixed instructions. A rejected rewrite keeps the original. Structured output and text checks cannot prove semantic equivalence. Keep the original requirements and runnable checks authoritative. A failed packet fit halts preparation. A recognized provider limit pauses preparation until the lead retries `packets ready`. If the configured classifier or improver fails during delegation, the worker does not start. The caller receives the error and can retry. Initial requests preserve the original with a warning. Inspect the recorded prompt decision when a model or check was unavailable.
 5. Add receiver-specific reminders for unattended work. Read-only reviews remain read-only. A worker can make small reversible assumptions inside its scope. It must report any missing authority. The lead can ask a focused question when a user choice is genuinely required. `agent-prompt-validation` is the standard lead skill. Add `design-grill-me` explicitly for an interview when that interaction is wanted.
 
 The shared brief format follows [OpenAI's Codex prompting guidance](https://learn.chatgpt.com/docs/prompting), [Google's file and verification guidance](https://antigravity.google/docs/learn/prompting/) and [Anthropic's prompt guidance](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices). The two-model check and rewrite process is a local design. No vendor requires this extra call or guarantees that it improves results.
@@ -95,7 +97,8 @@ Ordinary coding workers have broad host permissions. Worktrees isolate files for
 - Run `super-code sessions <JOB>` to find the run, parent, state, vendor and provider session when available. A provider ID may not arrive until the stream starts. The local run number is the address for Super Code.
 - Run `super-code message <RUN> "<specific correction>"` for an active worker. Recorded agents can address their own descendants in the same job. The worker checks `super-code inbox` before starting, after a long command and before returning.
 - To inspect a worker's unread messages without acknowledging them use `super-code inbox --peek <RUN>`. Add `--all` to include read messages. Verify the change from evidence. A read receipt only proves retrieval.
-- Inspect the record with `super-code show <RUN> --json` or its events with `--events`. Continue a completed session using `super-code run --resume <RUN> "<follow-up>"` while its work is still eligible. Use a fresh run with a concise handoff if the vendor can no longer resume it.
+- Inspect the record with `super-code show <RUN> --json` or its events with `--events`. Continue a completed session using `super-code run --resume <RUN> "<follow-up>"` while its work is still eligible. Add `--fresh` with a concise handoff if the vendor can no longer resume it.
+- A capacity limit preserves the attempt for an explicit retry after the quota resets. Context exhaustion starts a new session on retry. Inspect the earlier run and its checkout. Follow the [stage recovery commands](../README.md#recover-interrupted-work) to avoid repeating completed work.
 - For an urgent correction that cannot wait, use `super-code packets stop <JOB>` to stop the job. This is job-wide. The shared inbox does not interrupt model generation or a running shell command.
 
 Some vendor-specific transports support additional turns, such as [Antigravity's streamed input](https://antigravity.google/docs/cli/headless/) and [Claude's background sessions](https://code.claude.com/docs/en/cli-reference). Those transports differ across products. Super Code uses the same cooperative protocol for all three providers.
@@ -133,7 +136,7 @@ The [offline walkthrough test](../tests/integration/walkthrough.rs) exercises th
 
 Use `super-code watch --demo` to walk through a shorter illustrative run with no vendor calls. The example data is synthetic and does not include private run logs.
 
-The [vendor contracts](../tests/contract/vendor_others.rs), [decision contracts](../tests/contract/decision.rs), [prompt rules](../tests/contract/notes.rs) and [packet integration tests](../tests/integration/policy.rs) cover invalid effort, structured answers, native delegation, stale fits, skill preflight and packet-only blocking. Re-run after changing profiles or upgrading a CLI.
+The [vendor contracts](../tests/contract/vendors.rs), [failure contracts](../tests/contract/vendor_failures.rs), [decision contracts](../tests/contract/decision.rs), [prompt rules](../tests/contract/notes.rs) and [packet integration tests](../tests/integration/policy.rs) cover invalid effort, structured answers, native delegation, stale fits, skill preflight and packet-only blocking. See [reliability checks](reliability.md) for the failure cases and the full test command. Re-run after changing profiles or upgrading a CLI.
 
 ```sh
 cargo test --test contract

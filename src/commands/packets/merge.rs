@@ -1,6 +1,5 @@
-//! Provides `super-code packets merge` and `remove`: the merge of every finished
-//! orchestrator's branch into one tree and the removal of the job's worktrees, to support
-//! a request that ends in one tested result so that no work is lost or left behind.
+//! Provides packet merging and worktree removal, to support delivery so that the lead can
+//! validate a combined result before retiring its branches.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,14 +47,15 @@ fn refuse_while_working(
     packets: &[PacketRecord],
 ) -> Result<(), Error> {
     store.close_abandoned_runs()?;
+    let sessions = store.sessions(&place.job)?;
     let mut working = Vec::new();
     for packet in packets {
-        if super::wait::is_working(store, packet)? {
+        if super::launch::is_working(&sessions, packet) {
             working.push(packet.id.as_str());
         }
     }
     if working.is_empty() {
-        return Ok(());
+        return super::super::run::require_idle(store, &place.job);
     }
     Err(job_error(
         &place.job,
@@ -79,13 +79,55 @@ fn marked_files(tree: &Path) -> Vec<String> {
         .collect()
 }
 
+/// An interrupted agent can still own unstaged changes or a conflict
+/// index. Reopening its workflow is the only safe default.
+fn refuse_pending(place: &JobPlace) -> Result<(), Error> {
+    for (folder, command) in [("verify", "packets verify"), ("clean", "clean")] {
+        if crate::commands::run::Checkpoint::read(&place.dir.join(folder))?.is_some()
+            || place.dir.join(folder).join(super::clean::REPLAY).exists()
+        {
+            return Err(job_error(
+                &place.job,
+                &format!(
+                    "an interrupted step still owns its checkout. Continue with `super-code {command} {}`",
+                    place.job
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// # Errors
 /// [`Error::Job`] while a packet works or a conflict is open, the halt
 /// `worktree-failed`, and the errors of the store and of stdout.
 pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(), Error> {
     let _lock = place.lock()?;
+    halt::refuse_if_open(store)?;
+    refuse_pending(place)?;
+    if store
+        .job(&place.job)?
+        .is_some_and(|j| j.status == "stopped")
+    {
+        return Err(job_error(
+            &place.job,
+            "the job was stopped. Its work is kept",
+        ));
+    }
     let packets = packets_of(place, store)?;
     refuse_while_working(place, store, &packets)?;
+    if let Some(packet) = packets
+        .iter()
+        .find(|p| matches!(p.status.as_str(), "paused" | "stopped" | "blocked"))
+    {
+        return Err(job_error(
+            &place.job,
+            &format!(
+                "{} is {}. Run `super-code packets wait {}` for its status and recovery instructions",
+                packet.id, packet.status, place.job
+            ),
+        ));
+    }
     if store.validated_commit(&place.job)?.is_some() {
         // The job's branch now holds the validated commit and the clean-up:
         // the orchestrators' branches merged on top would be work nobody
@@ -138,7 +180,10 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
         .filter(|packet| FINISHED.contains(&packet.status.as_str()))
     {
         let (Some(tree), Some(packet_branch)) = (&packet.tree, &packet.branch) else {
-            continue;
+            return Err(job_error(
+                &place.job,
+                &format!("{} has no recorded worktree or branch", packet.id),
+            ));
         };
         let root = git::top(Path::new(tree)).map_err(failed)?;
         super::artefacts::require(place, &top, &root, &packet.id)?;
@@ -172,7 +217,12 @@ pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(),
     }
     let merged_text = merged.display().to_string();
     store.set_job(&place.job, JobField::MergedTree, &merged_text)?;
-    store.set_job(&place.job, JobField::Status, &"merged")?;
+    if !store.transition_job(&place.job, &job.status, "merged")? {
+        return Err(job_error(
+            &place.job,
+            "the job changed during merge. Inspect its status",
+        ));
+    }
     let taken = if taken.is_empty() {
         "-".to_owned()
     } else {
@@ -216,6 +266,9 @@ fn only_copy(place: &JobPlace, store: &Store, top: &Path) -> Option<String> {
 /// without `force`, and the errors of git, the store and stdout.
 pub(super) fn remove(place: &JobPlace, store: &Store, force: bool) -> Result<(), Error> {
     let _lock = place.lock()?;
+    if !force {
+        refuse_pending(place)?;
+    }
     // The old branch name is free after a completed merge. Even --force
     // may not delete a new branch that someone else created there.
     let status = store.job(&place.job)?.map(|job| job.status);

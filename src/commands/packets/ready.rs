@@ -1,6 +1,5 @@
-//! Provides `super-code packets ready` and `confirm`: the check of every packet, the
-//! fitting of its prompt, and the record of what may start, to support starting only
-//! what the screen showed so that a file changed since needs a new screen.
+//! Provides packet preparation and confirmation, to support review so that changed files
+//! require a new confirmation before launch.
 
 use std::fs;
 use std::path::Path;
@@ -183,11 +182,23 @@ fn fit_packet(
     {
         return Ok(());
     }
-    let mut fitted = fit::improve(calls, &setup.receiver, job.trim_end());
-    if fitted.record["how"] == "failed" {
-        let message = format!("{}: {}", packet.id, fitted.note);
-        return Err(halt::raise(store, "prompt-fit-failed", &message));
-    }
+    let mut fitted = match fit::try_improve(calls, &setup.receiver, job.trim_end()) {
+        Ok(fitted) => fitted,
+        Err(error) => {
+            if let Error::NoDecision { run, .. } = &error
+                && let Some(reason) = store.run(Some(*run))?.interruption
+            {
+                return Err(Error::Paused {
+                    job: packet.job.clone(),
+                    run: *run,
+                    reason: reason.as_str(),
+                    command: "packets ready",
+                });
+            }
+            let message = format!("{}: {:#}", packet.id, anyhow::Error::new(error));
+            return Err(halt::raise(store, "prompt-fit-failed", &message));
+        }
+    };
     let text = format!("{}\n", fitted.prompt.trim_end());
     fitted.record["fit_context"] = setup.fit_context.clone();
     fitted.record["fitted_hash"] = sha256(text.as_bytes()).into();

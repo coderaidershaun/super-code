@@ -87,12 +87,14 @@ esac
 "#;
 
 // Test jobs never inherit another job's SUPER_CODE_* settings or vendor session.
-const VENDOR_SESSION: [&str; 5] = [
+const VENDOR_SESSION: [&str; 7] = [
     "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_EFFORT",
     "CLAUDE_CODE_SESSION_ATTENDED",
     "CODEX_THREAD_ID",
     "ANTIGRAVITY_AGENT",
+    "ANTIGRAVITY_CONVERSATION_ID",
 ];
 
 fn executable(path: &Path, script: &str) {

@@ -100,16 +100,28 @@ fn a_database_loss_kills_the_run_and_records_the_halt_on_reconnection() {
     assert!(stderr_of(&output).starts_with("super-code HALT: store-unreachable:"));
     assert!(started.elapsed().as_secs() < 30);
 
+    // A different database can have the same project and run numbers.
+    let alternate = server.new_database("other_after_loss");
+    fake.write(SETTINGS, format!("project: lost\nurl: {alternate}\n"));
+    assert_eq!(fake.stdout_of(&["halt", "show"]), "");
+    fake.write(SETTINGS, format!("project: lost\nurl: {url}\n"));
     sql("ALTER DATABASE lost_mid_run ALLOW_CONNECTIONS true");
+    // A second outage while recording the halt must not consume the note.
+    let mut db = server.client("lost_mid_run");
+    db.batch_execute("ALTER TABLE halt RENAME TO unavailable_halt")
+        .unwrap();
+    fake.rejects(&["halt", "show"], "the server refused");
+    db.batch_execute("ALTER TABLE unavailable_halt RENAME TO halt")
+        .unwrap();
     let halt = fake.stdout_of(&["halt", "show"]);
     assert!(halt.starts_with("halt=store-lost "), "{halt}");
     assert_eq!(fake.record("1")["status"], "killed");
     let events = fake.stdout_of(&["show", "1", "--events"]);
     let last = events.lines().last().unwrap();
     assert!(last.contains("could not be reached"), "{last}");
+    assert_eq!(events.matches("could not be reached").count(), 1);
 
     // A server that rejects a query is still reachable.
-    let mut db = server.client("lost_mid_run");
     let rename = "ALTER TABLE run RENAME TO unavailable";
     db.batch_execute(rename).unwrap();
     fake.rejects(&["show"], "the server refused");

@@ -1,6 +1,5 @@
-//! Provides the block that `super-code init` writes into a project's AGENTS.md — the code's
-//! precedence over instructions and the codebase map — to support every agent that works
-//! there so that it follows the code and asks `codebase` and `smells` before it searches.
+//! Provides project instructions for agents, to support code discovery so that agents consult
+//! the map and follow the implementation.
 
 use std::fs;
 use std::path::Path;
@@ -85,6 +84,23 @@ Every source file opens with a comment of one or two lines that says what the fi
 /// # Errors
 /// [`Error::Io`] and [`Error::Stdout`].
 pub fn write(cwd: &Path) -> Result<(), Error> {
+    write_agents(cwd)?;
+    let agents = cwd.join(AGENTS_FILE);
+    let claude = cwd.join(CLAUDE_FILE);
+    let same_file =
+        fs::canonicalize(&claude).ok() == fs::canonicalize(&agents).ok() && claude.exists();
+    let old = read(&claude)?;
+    let new = match &old {
+        _ if same_file => return Ok(()),
+        None => format!("{IMPORT}\n"),
+        Some(text) if text.lines().any(|line| line.trim() == IMPORT) => text.clone(),
+        Some(text) if text.is_empty() || text.ends_with('\n') => format!("{text}\n{IMPORT}\n"),
+        Some(text) => format!("{text}\n\n{IMPORT}\n"),
+    };
+    report(&claude, old.as_deref(), &new, false)
+}
+
+pub(in crate::commands) fn write_agents(cwd: &Path) -> Result<(), Error> {
     let agents = cwd.join(AGENTS_FILE);
     let block = block();
     let old = read(&agents)?;
@@ -110,20 +126,7 @@ pub fn write(cwd: &Path) -> Result<(), Error> {
         old.as_deref(),
         &new,
         old.as_deref().is_some_and(|text| text.contains(START)),
-    )?;
-
-    let claude = cwd.join(CLAUDE_FILE);
-    let same_file =
-        fs::canonicalize(&claude).ok() == fs::canonicalize(&agents).ok() && claude.exists();
-    let old = read(&claude)?;
-    let new = match &old {
-        _ if same_file => return Ok(()),
-        None => format!("{IMPORT}\n"),
-        Some(text) if text.lines().any(|line| line.trim() == IMPORT) => text.clone(),
-        Some(text) if text.is_empty() || text.ends_with('\n') => format!("{text}\n{IMPORT}\n"),
-        Some(text) => format!("{text}\n\n{IMPORT}\n"),
-    };
-    report(&claude, old.as_deref(), &new, false)
+    )
 }
 
 fn read(path: &Path) -> Result<Option<String>, Error> {
@@ -143,6 +146,11 @@ fn report(path: &Path, old: Option<&str>, new: &str, replacing: bool) -> Result<
     let outcome = match old {
         Some(old) if old == new => "unchanged",
         _ => {
+            if crate::commands::links::is_symlink(path) {
+                return Err(Error::SymbolicLink {
+                    path: path.to_path_buf(),
+                });
+            }
             fs::write(path, new).map_err(|source| Error::Io {
                 path: path.to_path_buf(),
                 source,

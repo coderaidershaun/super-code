@@ -37,7 +37,7 @@ Use these `super-code` commands with the job's local run IDs.
 
 | Command | When to use it |
 | --- | --- |
-| `sessions <JOB>` | Find the parent, run ID, CLI, status and vendor session ID when available. |
+| `sessions <JOB>` | Find every run, its parent, `resumed_from` link, checkout, status, unread count and available vendor session ID. |
 | `message <RUN> "<text>"` | Give an active descendant a correction, dependency update or request for evidence. |
 | `inbox` | Read pending messages before starting, after long commands and before handoff. |
 | `inbox --peek <RUN> --all` | Inspect a worker's messages and read status without acknowledging anything. |
@@ -45,6 +45,14 @@ Use these `super-code` commands with the job's local run IDs.
 | `run --resume <RUN> --summary "<follow-up>"` | Continue an ended session on the original CLI when supported. |
 
 Messages are cooperative. Check that the worker acted on a correction. If an urgent change cannot wait for a poll, the lead can stop the job with `super-code packets stop <JOB>`. Keep secrets out of prompts and messages. Use small reversible assumptions within scope. Report missing authority or an unresolved material choice to the lead. Honor explicit user decisions.
+
+## Recover work
+
+Before relaunching, read `super-code sessions <JOB>`. Inspect finished workers with `super-code show <RUN>` and partial results with `super-code show <RUN> --events`. Check unread messages, `git status` and each separate tree. Merge selected results with `super-code tree merge <PATH>`. Wait for writers before `super-code check done`.
+
+If a worker hits a provider limit, report its run number, paths and pending check. Stop that attempt. Keep the tree. A quota needs time to reset. Once available, the lead runs `super-code packets start <JOB>` then `super-code packets wait <JOB>`. Resume only outstanding work. A full context starts fresh. For an expired session add `--fresh` to `run --resume` and pass the evidence and next action.
+
+For interruptions during preparation, repair or cleanup, rerun `super-code packets ready <JOB>`, `super-code packets verify <JOB>` or `super-code clean <JOB>` respectively. Preserve pending edits and checkpoints.
 
 ## Briefs
 

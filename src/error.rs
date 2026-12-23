@@ -1,6 +1,5 @@
-//! Provides the error of the commands and the helpers they share, to support a
-//! failure a person can act on so that one that involves a file carries its path,
-//! and the user learns where it happened, not just what went wrong.
+//! Provides command errors with context, to support recovery so that people can identify the
+//! failed operation and any affected file.
 
 use std::path::PathBuf;
 
@@ -71,7 +70,7 @@ pub enum Error {
     #[error("the database at {endpoint} failed: {cause}")]
     Database { endpoint: String, cause: String },
 
-    #[error("{} was made by another version of super-code; move or delete it", path.display())]
+    #[error("{} uses an unsupported store version. Keep the database and open it with a compatible version of super-code", path.display())]
     StoreOutdated { path: PathBuf },
 
     #[error("the store at {endpoint} cannot be set up: {problem}")]
@@ -130,6 +129,19 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[error("failed to stop process {pid}")]
+    StopProcess {
+        pid: i64,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("failed to read the vendor's output")]
+    VendorOutput {
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("no prompt: pass it as an argument, with --prompt-file, or on stdin")]
     NoPrompt,
 
@@ -175,6 +187,16 @@ pub enum Error {
 
     #[error("no decision: {reason}; `super-code show {run}` gives the record of the last attempt")]
     NoDecision { run: i64, reason: String },
+
+    #[error(
+        "job {job} paused after run {run} ({reason}). Work is kept. Inspect `super-code sessions {job}` and `super-code show {run}`. When ready, resume with `super-code {command} {job}`"
+    )]
+    Paused {
+        job: String,
+        run: i64,
+        reason: &'static str,
+        command: &'static str,
+    },
 
     #[error(
         "no vendor session found in the environment; pass --vendor claude, codex or agy for the orchestrator"

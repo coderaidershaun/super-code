@@ -110,3 +110,40 @@ fn commit_skills_follow_config_order_and_cannot_replace_recorded_validation() {
     let log = fake.git("log --all --format=%B");
     assert!(log.contains("Write a short greeting\n\nValidated by super-code, job 1"));
 }
+
+#[test]
+fn decisions_inherit_the_packet_and_end_when_the_lead_stops_the_job() {
+    let (fake, packets) = crate::support::job::started(VALIDATION, &[]);
+    let packet = fake.job_file("o1");
+    let owner = packets[0].0.to_string();
+    let env = [
+        ("SUPER_CODE_PACKET", packet.to_str().unwrap()),
+        ("SUPER_CODE_RUN", owner.as_str()),
+        ("SUPER_CODE_JOB", "1"),
+    ];
+    fake.set("hold", "");
+    let args = [
+        "decision",
+        "--prompt",
+        "Decide",
+        "--format",
+        "{}",
+        "--timeout",
+        "6",
+    ];
+    let mut worker = fake.spawn_with(&args, &env);
+    crate::support::wait_until("decision is registered", || {
+        events(&fake.stdout_of(&["sessions", "1"])).len() == 3
+    });
+    fake.packets("stop");
+    assert!(!worker.wait().unwrap().success());
+    fake.release();
+    assert_eq!(fake.record("3")["packet"], "o1");
+    assert_eq!(fake.record("3")["status"], "killed");
+    let trace = fake.stdout_of(&["show", "3", "--events"]);
+    assert!(trace.contains("stopped by super-code"), "{trace}");
+    let mut late = fake.super_code(&args);
+    late.envs(env);
+    crate::support::rejected(late, "stopped");
+    assert_eq!(fake.calls(), 3);
+}

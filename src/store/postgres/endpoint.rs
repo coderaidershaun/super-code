@@ -1,6 +1,5 @@
-//! Provides the connection to the Postgres database a person names by URL, to support
-//! a store on any server, local or hosted, so that a dead or wrong endpoint is said
-//! plainly, never hangs a command and never shows its password.
+//! Provides bounded PostgreSQL connections, to support remote recording so that endpoint
+//! failures give useful errors without showing passwords.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -108,7 +107,7 @@ impl Endpoint {
     /// Opens a connection whose statements end after a bounded time.
     ///
     /// # Errors
-    /// Why it could not connect, in words, as [`Unreachable`].
+    /// Why it could not connect, in words, as `Unreachable`.
     pub fn connect(&self) -> Result<Client, Unreachable> {
         let tls = self.tls().map_err(|cause| Unreachable { cause })?;
         let mut client = self
@@ -274,7 +273,7 @@ fn shown(config: &Config) -> String {
 
 /// The cause of a failed connection or statement, in plain words: what is
 /// wrong first, the client's own text after it.
-pub fn cause_of(error: &postgres::Error) -> String {
+pub(super) fn cause_of(error: &postgres::Error) -> String {
     if let Some(db) = error.as_db_error() {
         let what = match db.code().code() {
             "28P01" | "28000" => "authentication failed",
@@ -314,7 +313,7 @@ pub fn cause_of(error: &postgres::Error) -> String {
 }
 
 /// Whether an error means the connection is gone, so a new one may succeed.
-pub fn is_lost(error: &postgres::Error, client: &Client) -> bool {
+pub(super) fn is_lost(error: &postgres::Error, client: &Client) -> bool {
     if client.is_closed() || error.is_closed() {
         return true;
     }

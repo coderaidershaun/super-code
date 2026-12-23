@@ -17,6 +17,21 @@ fn codex() -> Fake {
     Fake::replaying("codex", "codex_tool.jsonl")
 }
 
+#[test]
+fn closing_both_output_pipes_does_not_cancel_the_deadline() {
+    let fake = codex();
+    fake.install_script(
+        "codex",
+        "#!/bin/sh\ncat >/dev/null\nexec >/dev/null 2>&1\nsleep 4\n",
+    );
+    fake.refused(
+        &["run", "--purpose", "ask-codex", "--timeout", "1", "task"],
+        1,
+    );
+    assert_eq!(fake.record("1")["status"], "killed");
+    assert!(fake.stdout_of(EVENTS).contains("passed its timeout"));
+}
+
 fn signal(pid: &str, flag: &str) -> bool {
     let mut kill = Command::new("kill");
     kill.args([flag, pid]).stderr(Stdio::null());
@@ -82,7 +97,12 @@ fn a_signal_a_kill_and_a_halt_leave_distinct_records() {
     wait_until("whole stream", || stream().contains("\"done\""));
     recorder.kill().unwrap();
     recorder.wait().unwrap();
+    assert_eq!(fake.record("1")["status"], "running");
+    fake.rejects(&["run", "--resume", "1", "do not race"], "is active");
     fake.release();
+    wait_until("orphaned vendor exits", || {
+        fake.record("1")["status"] == "killed"
+    });
     let record = fake.record("1");
     assert_eq!(record["status"], "killed");
     assert_eq!(record["session_id"], SESSION);
@@ -98,6 +118,65 @@ fn a_signal_a_kill_and_a_halt_leave_distinct_records() {
     assert_eq!(fake.record("1")["status"], "killed");
     let stream = fake.stdout_of(EVENTS);
     assert!(stream.contains("stopped by the halt config-broken"));
+}
+
+#[test]
+fn losing_a_worker_recorder_does_not_reopen_the_tree_under_a_live_vendor() {
+    for database in [
+        None,
+        crate::support::database::server().map(|s| s.new_database("orphan")),
+    ] {
+        crate::support::database::record_new_fakes_in(database.as_deref());
+        let fake = crate::support::job::ready(crate::support::job::VALIDATION);
+        crate::support::database::record_new_fakes_in(None);
+        crate::support::job::commit_base(&fake);
+        let work = fake.start_job();
+        let (owner, tree) = &work[0];
+        let packet = fake.job_file("o1");
+        let env = [
+            ("SUPER_CODE_PACKET", packet.to_str().unwrap()),
+            ("SUPER_CODE_RUN", &owner.to_string()),
+        ];
+        fake.set("hold", "");
+        fake.set("act", "echo draft > progress");
+        fake.set(
+            "stdout-3",
+            r#"{"type":"result","session_id":"still-writing","result":"draft"}
+"#,
+        );
+        let command = [
+            "run",
+            "--tier",
+            "standard",
+            "--cwd",
+            tree.to_str().unwrap(),
+            "work",
+        ];
+        let mut recorder = fake.spawn_with(&command, &env);
+        let sessions = || fake.stdout_of(&["sessions", "1"]);
+        wait_until("worker session opens", || {
+            sessions().contains("still-writing")
+        });
+        recorder.kill().unwrap();
+        recorder.wait().unwrap();
+        fake.rejects(&["packets", "wait", "1", "--timeout", "0"], "still at work");
+        let mut rival = fake.super_code(&command);
+        rival.envs(env);
+        crate::support::rejected(rival, "writes in");
+        fake.release();
+        let waited = fake.stdout_of(&["packets", "wait", "1", "--timeout", "30"]);
+        assert!(
+            waited.contains("still-writing") && waited.contains("killed"),
+            "{waited}"
+        );
+        let next = fake.start_job();
+        assert_eq!(next[0].1, *tree);
+        assert!(fake.read_job("o1/prompt.md").contains("still-writing"));
+        assert_eq!(
+            std::fs::read_to_string(tree.join("progress")).unwrap(),
+            "draft\n"
+        );
+    }
 }
 
 #[test]
@@ -123,6 +202,99 @@ fn the_vendor_status_wins_even_if_a_tool_keeps_stdout_open() {
     assert_eq!(only(&stream, "result")["status"], "completed");
     let env = fake.environment();
     assert!(!env.contains("GIT_DIR=") && !env.contains("GIT_WORK_TREE="));
+}
+
+#[test]
+fn a_missing_kill_utility_cannot_make_a_live_vendor_look_abandoned() {
+    let fake = codex();
+    fake.set("hold", "");
+    let mut child = fake.spawn_super_code(RUN);
+    wait_until("vendor starts", || fake.path("state/pids").exists());
+    fake.install_script("kill", "#!/bin/sh\nexit 127\n");
+    let status = fake.record("1")["status"].clone();
+    fake.release();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(status, "running");
+    assert_eq!(fake.record("1")["status"], "completed");
+}
+
+#[test]
+fn a_terminating_vendor_can_flush_more_than_one_pipe_before_it_stops() {
+    let fake = codex();
+    let last = fake.read_state("stdout");
+    fake.set(
+        "flush",
+        &format!("{}\n{}", "x".repeat(300_000), last.trim_end()),
+    );
+    fake.install_script(
+        "codex",
+        r#"#!/bin/sh
+cat >/dev/null
+trap 'cat "$FAKE_STATE/flush"; exit 143' TERM
+while :; do sleep 0.05; done
+"#,
+    );
+    fake.refused(
+        &["run", "--purpose", "ask-codex", "--timeout", "1", "task"],
+        1,
+    );
+    let run = fake.record("1");
+    assert_eq!(run["status"], "killed");
+    assert_eq!(run["session_id"], SESSION);
+    assert_eq!(run["final_message"], "done");
+    assert_eq!(run["tokens_output"], 100);
+}
+
+#[test]
+fn a_slow_reader_cannot_erase_buffered_lines_after_the_agent_exits() {
+    let fake = codex();
+    let progress = serde_json::json!({
+        "type":"item.completed",
+        "item":{"id":"long","type":"agent_message","text":"x".repeat(1_200_000)}
+    });
+    let last = fake.read_state("stdout");
+    fake.set(
+        "stdout",
+        &format!(
+            "{}{progress}\n{}{last}",
+            "\n".repeat(480),
+            "\n".repeat(1200)
+        ),
+    );
+    let child = fake.command(RUN).stdout(Stdio::piped()).spawn().unwrap();
+    wait_until("vendor starts", || fake.path("state/pids").exists());
+    let pid = fake.read_state("pids");
+    let start = Instant::now();
+    while signal(pid.trim(), "-0") && start.elapsed().as_secs() < 3 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // The consumer holds up the recorder for longer than the drain
+    // interval for a tool which inherited the vendor's pipe.
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let run = fake.record("1");
+    assert_eq!(run["session_id"], SESSION);
+    assert_eq!(run["final_message"], "done");
+    assert_eq!(run["tokens_output"], 100);
+}
+
+#[test]
+fn a_chatty_inherited_pipe_cannot_outlive_the_vendor_or_erase_its_report() {
+    let fake = codex();
+    fake.set(
+        "act",
+        r#"(while true; do echo 'background' >&2; sleep 0.01; done) &
+echo $! > "$FAKE_STATE/tool""#,
+    );
+    let mut command = fake.super_code(RUN);
+    command.args(["--timeout", "6"]);
+    let output = command.output().unwrap();
+    signal(fake.read_state("tool").trim(), "-9");
+    let run = fake.record("1");
+    assert_eq!(run["status"], "completed", "{output:?}");
+    assert_eq!(run["session_id"], SESSION);
+    assert_eq!(run["final_message"], "done");
 }
 
 #[test]

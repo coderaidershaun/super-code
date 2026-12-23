@@ -1,28 +1,21 @@
-//! Provides one module per `super-code` command, plus the helpers they share, to
-//! support a command line where each command is found by its name so that a
-//! change to one command stays in its own module.
+//! Provides entry points for CLI commands, to support independent changes so that each command
+//! keeps its own implementation.
 
 pub mod check;
-mod chosen;
 pub mod codebase;
-pub mod config;
+mod console;
 pub mod decision;
-mod fields;
 mod fit;
-pub mod halt;
-pub mod init;
-mod install;
-mod links;
-pub mod messages;
-mod orchestration;
-pub mod orchestrators;
+mod history;
+mod intake;
 pub mod packets;
-mod profile;
+mod project;
 pub mod run;
-pub mod show;
-pub mod start;
-mod stdout;
-mod store_options;
 pub mod tree;
-pub mod vendors;
 pub mod watch;
+
+use console::{fields, links, stdout, store_options};
+pub use history::{halt, messages, show};
+pub use intake::{orchestrators, start};
+use project::{chosen, orchestration, profile};
+pub use project::{config, init, vendors};

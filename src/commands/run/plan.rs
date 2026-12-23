@@ -10,7 +10,7 @@ use super::super::config::configs_of;
 use super::RunOptions;
 use crate::commands::profile;
 use crate::error::Error;
-use crate::store::Store;
+use crate::store::{PacketRecord, Store};
 use crate::vendors::{Effort, Vendor, VendorName};
 
 /// What one run is to do.
@@ -41,7 +41,9 @@ pub(in crate::commands) struct Plan {
     /// environment or, for a resumed run, from its record; the store names
     /// the packet by its id.
     pub(in crate::commands) job: Option<String>,
-    pub(in crate::commands) packet: Option<String>,
+    pub(in crate::commands) packet: Option<PacketRecord>,
+    pub(in crate::commands) packet_owner: Option<i64>,
+    pub(in crate::commands) checkpoint_after: Option<i64>,
 }
 
 /// The three fields a config gives and a caller may override.
@@ -79,10 +81,39 @@ fn with_overrides(given: Chosen, options: &RunOptions) -> (Chosen, Option<Value>
 /// The errors of the config, [`Error::RunNotFound`], [`Error::NoSession`],
 /// [`Error::VendorMismatch`], and [`Error::Io`] for a directory that is missing.
 pub(super) fn plan(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, Error> {
-    match options.resume {
-        Some(run) => resumed(run, options, store),
-        None => from_config(cwd, options, store),
+    let mut plan = match options.resume {
+        Some(run) => resumed(run, options, store)?,
+        None => from_config(cwd, options, store)?,
+    };
+    if options.resume.is_some()
+        && let Some(dir) = from_environment(PACKET_VARIABLE)
+        && plan.packet.as_ref().map(|p| &p.dir) != Some(&real_path(&dir))
+    {
+        return Err(Error::CheckRefused {
+            reason: "cannot resume a session outside this packet".to_owned(),
+        });
     }
+    if let Some(packet) = &plan.packet {
+        if plan.job.as_ref().is_some_and(|job| *job != packet.job) {
+            return Err(Error::CheckRefused {
+                reason: "the packet belongs to another job".to_owned(),
+            });
+        }
+        plan.job = Some(packet.job.clone());
+    } else if options.packet_owner.is_some() {
+        return Err(Error::CheckRefused {
+            reason: "a packet owner needs a registered packet".to_owned(),
+        });
+    }
+    if let Some(job) = &plan.job
+        && plan.checkpoint_after.is_none()
+        && (plan.purpose == super::CLEAN_ORCHESTRATION
+            || matches!(plan.step.as_deref(), Some(MEND | RESOLVE)))
+        && store.job(job)?.is_some()
+    {
+        return Err(super::Checkpoint::managed_only(job, &plan));
+    }
+    Ok(plan)
 }
 
 /// The steps of the agents super-code starts itself at a job's end: the fix
@@ -121,7 +152,7 @@ fn skills_source(cwd: &Path, given: &[String], store: &Store) -> Result<String, 
 
 fn from_config(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, Error> {
     let configs = configs_of(cwd)?;
-    let config = &profile::inherited(options.config.as_deref());
+    let config = &profile::inherited(cwd, options.config.as_deref())?;
     let resolved = match (&options.purpose, &options.tier) {
         (Some(purpose), _) => configs.resolve(config, purpose)?,
         (None, Some(tier)) => configs.resolve_tier(config, tier)?,
@@ -157,8 +188,29 @@ fn from_config(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, 
         cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(".")))?,
         session: None,
         job: from_environment(JOB_VARIABLE),
-        packet: from_environment(PACKET_VARIABLE).map(|dir| real_path(&dir)),
+        packet: inherited_packet(store)?,
+        packet_owner: options.packet_owner,
+        checkpoint_after: options.checkpoint_after,
     })
+}
+
+/// An explicitly separate store can receive the outer job environment
+/// without having its records. Never ignore a missing packet of a local job.
+pub(in crate::commands) fn inherited_packet(store: &Store) -> Result<Option<PacketRecord>, Error> {
+    let Some(dir) = from_environment(PACKET_VARIABLE) else {
+        return Ok(None);
+    };
+    let dir = real_path(&dir);
+    if let Some(packet) = store.packet_by_dir(&dir)? {
+        return Ok(Some(packet));
+    }
+    if crate::halt::calling_run().is_some()
+        && let Some(job) = from_environment(JOB_VARIABLE)
+        && store.job(&job)?.is_none()
+    {
+        return Ok(None);
+    }
+    Err(Error::PacketUnknown { dir: dir.into() })
 }
 
 /// The real path of a folder, as the store records packets; the text itself
@@ -186,6 +238,11 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
             ),
         });
     }
+    if recorded.packet.is_none()
+        && let (Some(job), Some(parent)) = (&recorded.job, recorded.parent)
+    {
+        super::limits::require_cleanup_owner(store, job, parent)?;
+    }
     let unknown_vendor = || Error::UnknownVendor {
         run,
         vendor: recorded.vendor.clone(),
@@ -200,7 +257,14 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
             requested: requested.as_str(),
         });
     }
-    let session = recorded.session_id.ok_or(Error::NoSession { run })?;
+    let session = if options.fresh
+        || recorded.interruption == Some(crate::vendors::Interruption::Context)
+        || (recorded.interruption.is_some() && recorded.session_id.is_none())
+    {
+        None
+    } else {
+        Some(recorded.session_id.ok_or(Error::NoSession { run })?)
+    };
     let effort = Effort::from_stored(&recorded.effort).ok_or_else(unknown_vendor)?;
     let given = Chosen {
         vendor,
@@ -226,13 +290,19 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
         skills_version: recorded.skills_version,
         // A vendor finds a session by the directory it ran in.
         cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(&recorded.cwd)))?,
-        session: Some(session),
+        session,
+        packet_owner: options.packet_owner,
+        checkpoint_after: options.checkpoint_after,
         packet: match (&recorded.job, &recorded.packet) {
-            (Some(job), Some(id)) => store
-                .packets(job)?
-                .into_iter()
-                .find(|packet| packet.id == *id)
-                .map(|packet| packet.dir),
+            (Some(job), Some(id)) => Some(
+                store
+                    .packets(job)?
+                    .into_iter()
+                    .find(|packet| packet.id == *id)
+                    .ok_or_else(|| Error::CheckRefused {
+                        reason: format!("packet {id} of job {job} is missing"),
+                    })?,
+            ),
             _ => None,
         },
         job: recorded.job,

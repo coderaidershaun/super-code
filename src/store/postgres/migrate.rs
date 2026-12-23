@@ -1,6 +1,5 @@
-//! Provides the ordered list of changes to the store's tables, to support a
-//! database that many processes open at once so that each change is made once,
-//! whole, and recorded.
+//! Provides ordered database migrations, to support concurrent startup so that each change is
+//! applied and recorded once.
 
 use postgres::Client;
 
@@ -20,6 +19,13 @@ const MIGRATIONS: &[&str] = &[
     include_str!("messages.sql"),
     // Delivery cannot switch from a question to auto-apply mid-build.
     "ALTER TABLE job ADD COLUMN apply_mode text;",
+    "ALTER TABLE run ADD COLUMN interruption text, ADD COLUMN vendor_pid bigint; \
+     CREATE OR REPLACE VIEW runs AS SELECT project.repo, project.host, run.* \
+     FROM run JOIN project ON project.id = run.project;",
+    "ALTER TABLE run ADD COLUMN native_session_ids jsonb NOT NULL DEFAULT '[]'::jsonb; \
+     CREATE OR REPLACE VIEW runs AS SELECT project.repo, project.host, run.* \
+     FROM run JOIN project ON project.id = run.project;",
+    "ALTER TABLE job ADD COLUMN lead jsonb;",
 ];
 
 /// Any number that no other program takes the lock of: the store's changes

@@ -1,8 +1,5 @@
-//! Provides the fix of a must that fails only on the merged tree, or of a commit the
-//! repository's hooks refuse: one agent on that tree with what failed and what it printed,
-//! a tier higher from the third try, and fewer tries than the table's block count, to
-//! support work that each orchestrator finished so that what fails only together is
-//! fixed by an agent, not lost at the last step.
+//! Provides repairs on the merged checkout, to support final verification so that an agent can
+//! fix a failed check or rejected commit in place.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,6 +8,7 @@ use super::super::orchestration::checked_table;
 use super::JobPlace;
 use super::clean::{Setting, minutes, run_in, spend};
 use super::merge::worktree_failed;
+use crate::commands::run::{Checkpoint, require_idle};
 use crate::config::orchestration::Rounds;
 use crate::error::Error;
 use crate::packets::git;
@@ -95,6 +93,25 @@ impl<'a> Mending<'a> {
             && tried + 1 < self.rounds.block_after as usize
     }
 
+    /// Resume before a command can change the checkout or accept half a fix.
+    pub(super) fn pending(&self) -> Result<Option<usize>, Error> {
+        let Some(saved) = Checkpoint::read(&self.folder)? else {
+            return Ok(None);
+        };
+        let number = saved
+            .name
+            .strip_prefix("fix-")
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| *n > 0 && *n < self.rounds.block_after as usize)
+            .ok_or_else(|| {
+                super::job_error(
+                    &self.place.job,
+                    "the saved fix number is outside the reviewed rounds",
+                )
+            })?;
+        Ok(Some(number))
+    }
+
     /// One agent run on the merged tree with `failures`; its change is
     /// committed on the job's branch, and the next pass of the checks judges
     /// it. Returns the line of the report.
@@ -111,13 +128,19 @@ impl<'a> Mending<'a> {
             false => "tier-frontier",
         };
         let names: Vec<String> = failures.iter().map(Failure::name).collect();
-        let names = names.join(", ");
+        let names = if failures.is_empty() {
+            "the interrupted checks".to_owned()
+        } else {
+            names.join(", ")
+        };
         fs::create_dir_all(&self.folder).map_err(|source| Error::Io {
             path: self.folder.clone(),
             source,
         })?;
         // What a check command left in the tree is not the work.
-        git::discard(self.merged).map_err(failed)?;
+        if self.pending()?.is_none() {
+            git::discard(self.merged).map_err(failed)?;
+        }
         let setting = Setting {
             place: self.place,
             store: self.store,
@@ -138,21 +161,21 @@ impl<'a> Mending<'a> {
             &prompt,
             self.seconds,
         )?;
-        if ran.completed {
-            let message =
-                format!("super-code: fix {number} of job {job} on the merged tree, for {names}");
-            git::commit_all(self.merged, &message, &self.never).map_err(failed)?;
-        } else {
-            // Half a change from a run that did not end is nobody's work.
-            git::discard(self.merged).map_err(failed)?;
-        }
-        let recorded = vec![self.store.run(Some(ran.run))?];
-        let time = recorded[0].elapsed_ms;
+        require_idle(self.store, job)?;
+        let message =
+            format!("super-code: fix {number} of job {job} on the merged tree, for {names}");
+        git::commit_all(self.merged, &message, &self.never).map_err(failed)?;
+        Checkpoint::complete(&self.folder)?;
+        let recorded = ran
+            .attempts
+            .iter()
+            .map(|id| self.store.run(Some(*id)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let time = recorded.iter().map(|run| run.elapsed_ms).sum();
         Ok(format!(
-            "Fix {number} on the merged tree: run {} ({purpose}) was given {names}; it ended {} \
+            "Fix {number} on the merged tree: run {} ({purpose}) was given {names}; it ended completed \
              ({}, {}).\n",
             ran.run,
-            ran.status,
             minutes(time),
             spend(&recorded)
         ))

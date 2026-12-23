@@ -1,6 +1,5 @@
-//! Provides the record of every run, in a SQLite file of the project or in any
-//! Postgres database a URL names, to support watching, resuming and validating
-//! work so that every caller records and reads alike whichever back end holds it.
+//! Provides a common run store, to support monitoring and recovery so that SQLite and
+//! PostgreSQL expose the same job and session records.
 
 mod lost;
 pub mod place;
@@ -86,8 +85,6 @@ operations! {
     fn messages(&self, recipient: i64, all: bool) -> Result<Vec<Message>, Error>;
     /// Acknowledges a message the recipient has printed.
     fn acknowledge(&self, recipient: i64, id: i64) -> Result<(), Error>;
-    /// Records a run that is about to start and returns its number, the next of the project.
-    fn start_run(&self, run: &NewRun<'_>) -> Result<i64, Error>;
     /// Appends one normalised event, already encoded as a JSON line.
     fn add_event(&self, run: i64, body: &str) -> Result<(), Error>;
     /// Appends one line exactly as the vendor wrote it.
@@ -103,13 +100,10 @@ operations! {
     fn note_turns(&self, run: i64, usage: &Usage) -> Result<(), Error>;
     /// Records the skill files a run's agent named.
     fn note_skills_read(&self, run: i64, files: &[String]) -> Result<(), Error>;
-    /// Marks as killed each run still 'running' whose recorder process is gone.
+    /// Marks a running row killed once both the recorder and vendor are gone.
     fn close_abandoned_runs(&self) -> Result<(), Error>;
     /// The newest runs first, at most `limit`, only those of `status` when given.
     fn runs(&self, status: Option<&str>, limit: u32) -> Result<Vec<RunRecord>, Error>;
-    /// The newest runs first, at most `limit`, each without its prompt and with
-    /// only the start of its final message: what a view that reads often needs.
-    fn newest_runs_in_brief(&self, limit: u32) -> Result<Vec<RunRecord>, Error>;
     /// Every run recorded for packet `packet` of job `job`, oldest first.
     fn runs_of_packet(&self, job: &str, packet: &str) -> Result<Vec<RunRecord>, Error>;
     /// The events of `run` after sequence number `after`, each with its number.
@@ -174,6 +168,95 @@ operations! {
 }
 
 impl Store {
+    /// The most recent runs, without prompts and with truncated final messages.
+    ///
+    /// # Errors
+    /// The errors of the store.
+    pub fn newest_runs_in_brief(&self, limit: u32) -> Result<Vec<RunRecord>, Error> {
+        self.runs_in_brief(limit, false)
+    }
+
+    /// Watch also needs every running agent and the chain of parents that
+    /// connects it to the job, even if they predate the recent history.
+    pub(crate) fn runs_in_brief(
+        &self,
+        limit: u32,
+        include_live: bool,
+    ) -> Result<Vec<RunRecord>, Error> {
+        match &self.backend {
+            Backend::Sqlite(records) => records.runs_in_brief(limit, include_live),
+            Backend::Postgres(records) => records.runs_in_brief(limit, include_live),
+        }
+    }
+
+    /// Records a standalone run and returns its number in this project.
+    ///
+    /// # Errors
+    /// The errors of the store, or a refusal if the session is already active.
+    pub fn start_run(&self, run: &NewRun<'_>) -> Result<i64, Error> {
+        self.register_run(run, None)
+    }
+
+    /// Claim a new job before fitting its request. Two workspaces sharing
+    /// a store must not reuse a number or replace the original host session.
+    pub(crate) fn claim_job(
+        &self,
+        id: &str,
+        dir: &str,
+        lead: &serde_json::Value,
+    ) -> Result<bool, Error> {
+        match &self.backend {
+            Backend::Sqlite(records) => records.claim_job(id, dir, lead),
+            Backend::Postgres(records) => records.claim_job(id, dir, lead),
+        }
+    }
+
+    /// Publish the owner and its checkout in the same transaction as the
+    /// run. No vendor process can start before this transaction commits.
+    pub(crate) fn register_run(
+        &self,
+        run: &NewRun<'_>,
+        owner: Option<&PacketRecord>,
+    ) -> Result<i64, Error> {
+        match &self.backend {
+            Backend::Sqlite(records) => records.register_run(run, owner),
+            Backend::Postgres(records) => records.register_run(run, owner),
+        }
+    }
+
+    /// Even a hard kill of the recorder need not end the vendor. Remember
+    /// the process to avoid admitting another writer into its checkout.
+    pub(crate) fn note_vendor(&self, run: i64, pid: u32) -> Result<(), Error> {
+        match &self.backend {
+            Backend::Sqlite(records) => records.note_vendor(run, i64::from(pid)),
+            Backend::Postgres(records) => records.note_vendor(run, i64::from(pid)),
+        }
+    }
+
+    /// A waiter may only settle the attempt it actually inspected.
+    pub(crate) fn transition_packet(
+        &self,
+        packet: &PacketRecord,
+        next: &str,
+    ) -> Result<bool, Error> {
+        match &self.backend {
+            Backend::Sqlite(records) => records.transition_packet(packet, next),
+            Backend::Postgres(records) => records.transition_packet(packet, next),
+        }
+    }
+
+    pub(crate) fn transition_job(
+        &self,
+        job: &str,
+        previous: &str,
+        next: &str,
+    ) -> Result<bool, Error> {
+        match &self.backend {
+            Backend::Sqlite(records) => records.transition_job(job, previous, next),
+            Backend::Postgres(records) => records.transition_job(job, previous, next),
+        }
+    }
+
     /// Opens the records `place` names, makes what is missing, and records
     /// which repository and host the project is.
     ///

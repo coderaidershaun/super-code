@@ -9,6 +9,65 @@ use super_code::commands::watch::{Node, data::WatchData};
 use super_code::store::{Store, place};
 
 #[test]
+fn recent_history_never_hides_a_live_worker_or_its_finished_parent() {
+    busy_project(None);
+    if let Some(server) = crate::support::database::server() {
+        busy_project(Some(server));
+    }
+}
+
+fn busy_project(server: Option<&crate::support::database::Server>) {
+    let url = server.map(|db| db.new_database("busy_monitor"));
+    crate::support::database::record_new_fakes_in(url.as_deref());
+    let fake = Fake::replaying("codex", "codex_tool.jsonl");
+    crate::support::database::record_new_fakes_in(None);
+    let args = ["run", "--purpose", "ask-codex", "task"];
+    fake.super_code(&args)
+        .env("SUPER_CODE_JOB", "7")
+        .assert()
+        .success();
+    fake.set("hold", "");
+    let mut worker = fake.spawn_with(&args, &[("SUPER_CODE_JOB", "7"), ("SUPER_CODE_RUN", "1")]);
+    crate::support::wait_until("second session", || {
+        crate::support::events(&fake.stdout_of(&["sessions", "7"])).len() == 2
+    });
+    if let Some(db) = server {
+        db.client("busy_monitor").batch_execute(
+            "INSERT INTO run (project,id,purpose,config,config_file,skills,vendor,model,effort,prompt,
+                              cwd,command,job,recorder_pid,status)
+             SELECT project,n,purpose,config,config_file,skills,vendor,model,effort,prompt,
+                    cwd,command,job,recorder_pid,status FROM run,generate_series(3,2003) n WHERE run.id=1"
+        ).unwrap();
+    } else {
+        fake.query::<i64>(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2001)
+         INSERT INTO run (purpose,config,config_file,skills,vendor,model,effort,prompt,cwd,command,
+                          job,recorder_pid,started_at,status)
+         SELECT purpose,config,config_file,skills,vendor,model,effort,prompt,cwd,command,
+                job,recorder_pid,started_at,status FROM run,n WHERE run.id=1 RETURNING id",
+        );
+    }
+    let place = place::locate(
+        &fake.project_file(".super-code"),
+        None,
+        Some(&fake.path("store")),
+    )
+    .unwrap();
+    let store = Store::open(place).unwrap();
+    let data = WatchData::load(&store).unwrap();
+    let directory = crate::support::events(&fake.stdout_of(&["sessions", "7"]));
+    fake.release();
+    assert!(worker.wait().unwrap().success());
+    assert_eq!(directory.len(), 2003);
+    assert_eq!(directory[1]["status"], "running");
+    assert_eq!(data.running_count(), 1);
+    assert_eq!(data.run(1).unwrap().status, "completed");
+    assert_eq!(data.run(2).unwrap().parent, Some(1));
+    assert_eq!(store.newest_runs_in_brief(1).unwrap().len(), 1);
+    assert!(data.runs.iter().all(|run| run.prompt.is_empty()));
+}
+
+#[test]
 fn watch_connects_the_job_packets_workers_and_halt() {
     let fake = merged(VALIDATION, &[]);
     fake.write_job("prompt.md", "\nSay hello.\nAnd more.\n");

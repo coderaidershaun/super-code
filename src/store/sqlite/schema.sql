@@ -38,11 +38,14 @@ CREATE TABLE IF NOT EXISTS run (
     -- The `super-code run` process. A run still 'running' whose recorder is
     -- gone was killed too hard to say so.
     recorder_pid   INTEGER NOT NULL,
+    vendor_pid     INTEGER,
     started_at     TEXT    NOT NULL,
     ended_at       TEXT,
     status         TEXT    NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'killed')),
+    interruption   TEXT,
     exit_code      INTEGER,
     session_id     TEXT,
+    native_session_ids TEXT NOT NULL DEFAULT '[]',
     -- The model the vendor itself reported.
     model_reported TEXT,
     tokens_input       INTEGER,
@@ -128,7 +131,8 @@ CREATE TABLE IF NOT EXISTS job (
     -- orchestrators started: what the job was orchestrated by.
     policy_hash    TEXT,
     table_hash     TEXT,
-    apply_mode     TEXT
+    apply_mode     TEXT,
+    lead           TEXT
 );
 
 -- Each policy text a job started under, kept once by its sha256, so a job can

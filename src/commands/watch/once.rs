@@ -10,17 +10,14 @@ use super::view::{OPENED, skills_of};
 use crate::error::Error;
 use crate::store::{RunRecord, Store};
 
-/// More runs than this are never in progress at once in one project.
-const NEWEST_RUNS: u32 = 500;
-
 /// An open halt first, then one line for each run in progress, oldest first,
 /// then one for each stopped request.
 ///
 /// # Errors
 /// The errors of the store.
-pub fn lines(store: &Store) -> Result<String, Error> {
+pub(super) fn lines(store: &Store) -> Result<String, Error> {
     store.close_abandoned_runs()?;
-    let mut runs = store.runs(Some("running"), NEWEST_RUNS)?;
+    let mut runs = store.runs(Some("running"), u32::MAX)?;
     runs.reverse();
     // An open halt is the first thing a reader must see: no work goes on.
     let mut lines: String = store
@@ -141,8 +138,15 @@ fn run_line(store: &Store, run: &RunRecord) -> Result<String, Error> {
     let elapsed_s = run.elapsed_ms / 1000;
     let mut fields = vec![identity_fields(run)];
     fields.extend(packet_fields(store, run)?);
+    fields.push(format!("elapsed_s={elapsed_s}"));
+    fields.push(optional_field("session_id", run.session_id.as_ref()));
+    if !run.native_session_ids.is_empty() {
+        fields.push(field(
+            "native_session_ids",
+            &run.native_session_ids.join(","),
+        ));
+    }
     fields.extend([
-        format!("elapsed_s={elapsed_s}"),
         optional_field("parent", run.parent.as_ref()),
         field("skills", &list_or_dash(&marked_skills(run))),
         optional_field("tokens_from", run.tokens_from.as_ref()),

@@ -1,6 +1,5 @@
-//! Provides the record of jobs, packets and check results in the run store, to
-//! support validation that the CLI enforces so that what passed, failed or was
-//! confirmed is never only an agent's memory.
+//! Provides job, packet and check records, to support verification so that the CLI can enforce
+//! confirmed requirements across sessions.
 
 use serde_json::Value;
 
@@ -12,27 +11,71 @@ use crate::store::records::{
 use crate::store::rows;
 
 const JOB_COLUMNS: &str = "id, dir, status, confirmed_hash, said, base, merged_tree, \
-                           stop_reason::text AS stop_reason, policy_hash, table_hash, apply_mode";
+                           stop_reason::text AS stop_reason, policy_hash, table_hash, apply_mode, lead";
 const PACKET_COLUMNS: &str = "job, id, label, dir, status, job_hash, fit, decision, \
                               validation_hash, run_id, tree, branch";
 
 impl Postgres {
+    pub(in crate::store) fn transition_packet(
+        &self,
+        packet: &PacketRecord,
+        next: &str,
+    ) -> Result<bool, Error> {
+        let sql = "UPDATE packet SET status = $2 WHERE project = $1 AND job = $3 AND id = $4 \
+                   AND status = $5 AND run_id IS NOT DISTINCT FROM $6";
+        Ok(self.execute(
+            sql,
+            &[
+                self.project(),
+                &next,
+                &packet.job,
+                &packet.id,
+                &packet.status,
+                &packet.run_id,
+            ],
+        )? == 1)
+    }
+
+    pub(in crate::store) fn transition_job(
+        &self,
+        job: &str,
+        previous: &str,
+        next: &str,
+    ) -> Result<bool, Error> {
+        let sql = "UPDATE job SET status = $2 WHERE project = $1 AND id = $3 AND status = $4";
+        Ok(self.execute(sql, &[self.project(), &next, &job, &previous])? == 1)
+    }
+
     /// Keeps a policy's text once, under its sha256.
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn keep_policy(&self, hash: &str, text: &str) -> Result<(), Error> {
+    pub(in crate::store) fn keep_policy(&self, hash: &str, text: &str) -> Result<(), Error> {
         let sql = "INSERT INTO policy (project, hash, text) VALUES ($1, $2, $3) \
                    ON CONFLICT (project, hash) DO NOTHING";
         self.execute(sql, &[self.project(), &hash, &text])
             .map(|_| ())
     }
 
+    pub(in crate::store) fn claim_job(
+        &self,
+        id: &str,
+        dir: &str,
+        lead: &serde_json::Value,
+    ) -> Result<bool, Error> {
+        let sql = "INSERT INTO job (project, id, dir, status, lead) \
+                   SELECT $1, $2, $3, 'written', $4 WHERE NOT EXISTS \
+                   (SELECT 1 FROM run WHERE project = $1 AND job = $2) \
+                   ON CONFLICT (project, id) DO NOTHING";
+        self.execute(sql, &[self.project(), &id, &dir, lead])
+            .map(|changed| changed == 1)
+    }
+
     /// Records a job unless it is recorded already.
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn ensure_job(&self, id: &str, dir: &str) -> Result<(), Error> {
+    pub(in crate::store) fn ensure_job(&self, id: &str, dir: &str) -> Result<(), Error> {
         let sql = "INSERT INTO job (project, id, dir, status) VALUES ($1, $2, $3, 'written') \
                    ON CONFLICT (project, id) DO NOTHING";
         self.execute(sql, &[self.project(), &id, &dir]).map(|_| ())
@@ -40,21 +83,26 @@ impl Postgres {
 
     /// # Errors
     /// The errors of the store.
-    pub fn job(&self, id: &str) -> Result<Option<JobRecord>, Error> {
+    pub(in crate::store) fn job(&self, id: &str) -> Result<Option<JobRecord>, Error> {
         let sql = format!("SELECT {JOB_COLUMNS} FROM job WHERE project = $1 AND id = $2");
         self.optional(&sql, &[self.project(), &id], rows::job)
     }
 
     /// # Errors
     /// The errors of the store.
-    pub fn jobs(&self) -> Result<Vec<JobRecord>, Error> {
+    pub(in crate::store) fn jobs(&self) -> Result<Vec<JobRecord>, Error> {
         let sql = format!("SELECT {JOB_COLUMNS} FROM job WHERE project = $1 ORDER BY made_at, id");
         self.rows(&sql, &[self.project()], rows::job)
     }
 
     /// # Errors
     /// The errors of the store.
-    pub fn set_job(&self, id: &str, field: JobField, value: &dyn FieldValue) -> Result<(), Error> {
+    pub(in crate::store) fn set_job(
+        &self,
+        id: &str,
+        field: JobField,
+        value: &dyn FieldValue,
+    ) -> Result<(), Error> {
         let binding = match field {
             JobField::StopReason => "$3::text::jsonb",
             _ => "$3",
@@ -71,7 +119,12 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn set_validated_commit(&self, job: &str, hash: &str, branch: &str) -> Result<(), Error> {
+    pub(in crate::store) fn set_validated_commit(
+        &self,
+        job: &str,
+        hash: &str,
+        branch: &str,
+    ) -> Result<(), Error> {
         let sql = "INSERT INTO validated_commit (project, job, hash, branch) \
                    VALUES ($1, $2, $3, $4) ON CONFLICT (project, job) \
                    DO UPDATE SET hash = EXCLUDED.hash, branch = EXCLUDED.branch, at = now()";
@@ -83,7 +136,7 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn validated_commit(&self, job: &str) -> Result<Option<String>, Error> {
+    pub(in crate::store) fn validated_commit(&self, job: &str) -> Result<Option<String>, Error> {
         self.optional(
             "SELECT hash FROM validated_commit WHERE project = $1 AND job = $2",
             &[self.project(), &job],
@@ -95,7 +148,12 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn confirm_job(&self, id: &str, hash: &str, said: &str) -> Result<(), Error> {
+    pub(in crate::store) fn confirm_job(
+        &self,
+        id: &str,
+        hash: &str,
+        said: &str,
+    ) -> Result<(), Error> {
         let sql = "UPDATE job SET status = 'confirmed', confirmed_hash = $3, said = $4 \
                    WHERE project = $1 AND id = $2";
         self.execute(sql, &[self.project(), &id, &hash, &said])
@@ -104,7 +162,13 @@ impl Postgres {
 
     /// # Errors
     /// The errors of the store.
-    pub fn add_packet(&self, job: &str, id: &str, label: &str, dir: &str) -> Result<(), Error> {
+    pub(in crate::store) fn add_packet(
+        &self,
+        job: &str,
+        id: &str,
+        label: &str,
+        dir: &str,
+    ) -> Result<(), Error> {
         let sql = "INSERT INTO packet (project, job, id, label, dir, status) \
                    VALUES ($1, $2, $3, $4, $5, 'written')";
         let values: [Param<'_>; 5] = [self.project(), &job, &id, &label, &dir];
@@ -115,7 +179,7 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn packets(&self, job: &str) -> Result<Vec<PacketRecord>, Error> {
+    pub(in crate::store) fn packets(&self, job: &str) -> Result<Vec<PacketRecord>, Error> {
         let sql = format!(
             "SELECT {PACKET_COLUMNS} FROM packet WHERE project = $1 AND job = $2 \
              ORDER BY length(id), id"
@@ -127,14 +191,14 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn packet_by_dir(&self, dir: &str) -> Result<Option<PacketRecord>, Error> {
+    pub(in crate::store) fn packet_by_dir(&self, dir: &str) -> Result<Option<PacketRecord>, Error> {
         let sql = format!("SELECT {PACKET_COLUMNS} FROM packet WHERE project = $1 AND dir = $2");
         self.optional(&sql, &[self.project(), &dir], rows::packet)
     }
 
     /// # Errors
     /// The errors of the store.
-    pub fn set_packet(
+    pub(in crate::store) fn set_packet(
         &self,
         job: &str,
         id: &str,
@@ -157,7 +221,7 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn set_packet_fit(
+    pub(in crate::store) fn set_packet_fit(
         &self,
         job: &str,
         id: &str,
@@ -174,7 +238,12 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn confirm_packet(&self, job: &str, id: &str, validation_hash: &str) -> Result<(), Error> {
+    pub(in crate::store) fn confirm_packet(
+        &self,
+        job: &str,
+        id: &str,
+        validation_hash: &str,
+    ) -> Result<(), Error> {
         let sql = "UPDATE packet SET status = 'confirmed', validation_hash = $4 \
                    WHERE project = $1 AND job = $2 AND id = $3";
         self.execute(sql, &[self.project(), &job, &id, &validation_hash])
@@ -185,7 +254,7 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn add_check(&self, check: &NewCheck<'_>) -> Result<i64, Error> {
+    pub(in crate::store) fn add_check(&self, check: &NewCheck<'_>) -> Result<i64, Error> {
         let sql = "INSERT INTO check_record (project, job, packet, check_id, result, evidence, \
                    source, phase, by_run, after_run, tree_hash) \
                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id";
@@ -210,7 +279,7 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn mark_counted(
+    pub(in crate::store) fn mark_counted(
         &self,
         record: i64,
         round: i64,
@@ -227,7 +296,11 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn packet_stop(&self, dir: &str, grace_s: u64) -> Result<Option<String>, Error> {
+    pub(in crate::store) fn packet_stop(
+        &self,
+        dir: &str,
+        grace_s: u64,
+    ) -> Result<Option<String>, Error> {
         let sql = "SELECT status, (SELECT MAX(at) FROM check_record c WHERE c.project = p.project \
                    AND c.job = p.job AND c.packet = p.id AND c.result = 'blocked') \
                    <= now() - make_interval(secs => $3) \
@@ -251,7 +324,7 @@ impl Postgres {
 
     /// # Errors
     /// The errors of the store.
-    pub fn add_step_up(
+    pub(in crate::store) fn add_step_up(
         &self,
         job: &str,
         packet: &str,
@@ -270,7 +343,12 @@ impl Postgres {
 
     /// # Errors
     /// The errors of the store.
-    pub fn take_step_up(&self, job: &str, packet: &str, run: i64) -> Result<bool, Error> {
+    pub(in crate::store) fn take_step_up(
+        &self,
+        job: &str,
+        packet: &str,
+        run: i64,
+    ) -> Result<bool, Error> {
         let sql = "UPDATE step_up SET taken_by = $4 WHERE id = (SELECT min(id) FROM step_up \
                    WHERE project = $1 AND job = $2 AND packet = $3 AND taken_by IS NULL)";
         self.execute(sql, &[self.project(), &job, &packet, &run])
@@ -279,7 +357,7 @@ impl Postgres {
 
     /// # Errors
     /// The errors of the store.
-    pub fn step_ups(&self, job: &str, packet: &str) -> Result<Vec<StepUp>, Error> {
+    pub(in crate::store) fn step_ups(&self, job: &str, packet: &str) -> Result<Vec<StepUp>, Error> {
         let sql = concat!(
             "SELECT round, check_id, rung, ",
             iso!("told_at"),
@@ -293,7 +371,11 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn checks(&self, job: &str, packet: &str) -> Result<Vec<CheckRecord>, Error> {
+    pub(in crate::store) fn checks(
+        &self,
+        job: &str,
+        packet: &str,
+    ) -> Result<Vec<CheckRecord>, Error> {
         let sql = concat!(
             "SELECT id, check_id, result, evidence, source, phase, by_run, after_run, tree_hash, \
              counted, ",

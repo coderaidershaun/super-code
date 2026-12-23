@@ -5,13 +5,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use super::super::profile::Lead;
 use super::super::{chosen, orchestration};
 use super::nav::Node;
 use crate::error::Error;
 use crate::packets::{VALIDATION_FILE, read_validation, validation::Level};
 use crate::store::{PacketRecord, RunRecord, Store};
 
-/// Older runs than the newest this many fall out of the view.
+/// Keep this much recent history as well as the entire live tree.
 const NEWEST_RUNS: u32 = 2_000;
 
 /// Token counts in the common meaning of the store: `input` leaves out cached
@@ -149,14 +150,6 @@ pub(super) struct Details {
     pub(super) lead: Option<Lead>,
 }
 
-#[derive(Debug, serde::Deserialize)]
-pub(super) struct Lead {
-    pub(super) vendor: String,
-    pub(super) model: Option<String>,
-    pub(super) effort: Option<String>,
-    pub(super) skills: Vec<String>,
-}
-
 /// Everything the view shows, read at one moment.
 #[derive(Debug, Default)]
 pub struct WatchData {
@@ -235,7 +228,7 @@ impl WatchData {
     /// The errors of the store.
     pub fn load(store: &Store) -> Result<WatchData, Error> {
         store.close_abandoned_runs()?;
-        let runs = store.newest_runs_in_brief(NEWEST_RUNS)?;
+        let runs = store.runs_in_brief(NEWEST_RUNS, true)?;
         let mut jobs = Vec::new();
         let mut details = HashMap::new();
         for job in store.jobs()? {
@@ -257,9 +250,8 @@ impl WatchData {
                 })
                 .collect();
             let folder = Path::new(&job.dir);
-            let lead = fs::read(folder.join(crate::commands::profile::LEAD_FILE))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            // A damaged optional file from an old job must not hide live runs.
+            let lead = Lead::read(&job).ok().flatten();
             let delivered = steps
                 .iter()
                 .find(|step| {
@@ -366,7 +358,7 @@ pub(super) struct CheckSummary {
 }
 
 impl CheckSummary {
-    pub fn load(store: &Store, packet: &PacketRecord) -> Result<Self, Error> {
+    pub(super) fn load(store: &Store, packet: &PacketRecord) -> Result<Self, Error> {
         let records = store.checks(&packet.job, &packet.id)?;
         let mut summary = Self::default();
         let mut latest = HashMap::new();

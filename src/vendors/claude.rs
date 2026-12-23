@@ -3,10 +3,11 @@
 
 use serde_json::Value;
 
+use super::Interruption;
 use super::event::{Event, Normaliser, Outcome, Usage, count_at, output_text, string_at};
 use super::{Effort, Facts, Harness, Invocation, PromptVia, Refusal, Request, Vendor, VendorName};
 
-pub struct Claude;
+pub(super) struct Claude;
 
 static FACTS: Facts = Facts {
     title: "Claude Code",
@@ -79,6 +80,10 @@ impl Vendor for Claude {
 
     fn facts(&self) -> &'static Facts {
         &FACTS
+    }
+
+    fn interactive_session_id(&self) -> Option<String> {
+        std::env::var("CLAUDE_CODE_SESSION_ID").ok()
     }
 
     fn check(&self, request: &Request<'_>) -> Result<(), Refusal> {
@@ -209,17 +214,51 @@ impl ClaudeStream {
 }
 
 impl Normaliser for ClaudeStream {
+    fn is_child(&self, line: &Value, outcome: &Outcome) -> bool {
+        !line["parent_tool_use_id"].is_null() || outcome.is_native(&line["session_id"])
+    }
+
     fn read(&mut self, line: &Value, outcome: &mut Outcome) -> Vec<Event> {
         // A message of one of Claude's own sub-agents counts as well: its
         // calls are spent by this run.
-        if line.get("type").and_then(Value::as_str) == Some("assistant") {
+        if line["type"] == "assistant" {
             self.note_call(line, outcome);
+        }
+        if self.is_child(line, outcome) {
+            outcome.native_session(&line["session_id"]);
+            return message_events(line);
+        }
+        if line["type"] != "system" || line["subtype"] == "init" {
+            outcome.session(string_at(line, "session_id"));
+        }
+        // A limited CLI may exit before the final result event.
+        if line["type"] == "assistant" {
+            let error = &line["error"];
+            outcome.interruption = Interruption::reason(error)
+                .or_else(|| Interruption::reason(&line["message"]["stop_reason"]))
+                .or(outcome.interruption);
+            if !error.is_null() && error != false {
+                outcome.failed = true;
+            }
         }
         match line.get("type").and_then(Value::as_str) {
             Some("system") if line.get("subtype").and_then(Value::as_str) == Some("init") => {
-                outcome.session_id = string_at(line, "session_id");
                 outcome.model = string_at(line, "model");
                 Vec::new()
+            }
+            Some("rate_limit_event") if line["rate_limit_info"]["status"] == "rejected" => {
+                outcome.interruption = Some(Interruption::Capacity);
+                Vec::new()
+            }
+            Some("error") => {
+                outcome.failed = true;
+                let error = &line["error"];
+                outcome.interruption = Interruption::reason(error).or(outcome.interruption);
+                let message = string_at(line, "message")
+                    .or_else(|| string_at(error, "message"))
+                    .or_else(|| output_text(error))
+                    .unwrap_or_else(|| "claude reported an error".to_owned());
+                vec![Event::Error { message }]
             }
             Some("assistant" | "user") => message_events(line),
             Some("result") => result_events(line, outcome),
@@ -297,10 +336,9 @@ fn model_usage_of(usage: &Value) -> Usage {
 }
 
 fn result_events(line: &Value, outcome: &mut Outcome) -> Vec<Event> {
-    if let Some(session_id) = string_at(line, "session_id") {
-        outcome.session_id = Some(session_id);
+    if let Some(result) = string_at(line, "result").filter(|text| !text.is_empty()) {
+        outcome.final_message = Some(result);
     }
-    outcome.final_message = string_at(line, "result");
     outcome.cost_usd = line.get("total_cost_usd").and_then(Value::as_f64);
     // `modelUsage` counts the whole process, model by model; `usage` counts
     // only the turns since the last result, and a process that goes on after
@@ -315,10 +353,18 @@ fn result_events(line: &Value, outcome: &mut Outcome) -> Vec<Event> {
     } else if let Some(usage) = line.get("usage") {
         outcome.usage = usage_of(usage);
     }
-    if line.get("is_error").and_then(Value::as_bool) != Some(true) {
+    let subtype = line["subtype"].as_str().unwrap_or_default();
+    outcome.failed = line["is_error"] == true || subtype.starts_with("error");
+    let terminal = ["stop_reason", "subtype", "terminal_reason", "error"]
+        .iter()
+        .find_map(|key| Interruption::reason(&line[*key]));
+    if !outcome.failed {
+        outcome.interruption = terminal;
         return Vec::new();
     }
-    outcome.failed = true;
+    outcome.interruption = terminal
+        .or_else(|| Interruption::reason(&line["errors"]))
+        .or(outcome.interruption);
     let errors: Vec<&str> = line
         .get("errors")
         .and_then(Value::as_array)

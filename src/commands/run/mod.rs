@@ -1,13 +1,14 @@
-//! Provides `super-code run`, one headless all-permissions run of any vendor's
-//! coding-agent CLI, to support vendor-agnostic sub-agents so that an orchestrator
-//! learns one command instead of each vendor's flags.
+//! Provides a single command for headless agent runs, to support multiple providers so that the
+//! orchestrator can delegate and resume work consistently.
 
+mod checkpoint;
 mod child;
 mod limits;
 mod plan;
-pub(in crate::commands) mod prompt;
+mod prompt;
 mod pump;
 mod recorder;
+mod roster;
 mod skill_reads;
 
 use std::io::Write;
@@ -24,10 +25,17 @@ use crate::store::{NewRun, Store};
 use crate::vendors::event::{Event, Status};
 use crate::vendors::probe::find_on_path;
 use crate::vendors::{AnswerSchema, Effort, PROMPT_SLOT, PromptVia, Request, VendorName};
-pub(in crate::commands) use plan::{JOB_VARIABLE, MEND, Plan, RESOLVE};
+pub(in crate::commands) use checkpoint::{Checkpoint, read_record, save_bytes, save_record};
+pub(in crate::commands) use child::this_binary;
+pub(in crate::commands) use limits::clean_up_above;
+pub(in crate::commands) use plan::{JOB_VARIABLE, MEND, Plan, RESOLVE, inherited_packet};
+pub(in crate::commands) use prompt::read_prompt;
 pub(in crate::commands) use pump::Finished;
 pub(in crate::commands) use recorder::Output;
 use recorder::Recorder;
+pub(in crate::commands) use roster::{
+    attempt, family, handoff, interrupted, require_idle, writers_idle,
+};
 
 /// Run the coding agent a purpose is configured for, headless with all permissions; stream and record the run.
 #[derive(clap::Args)]
@@ -52,7 +60,7 @@ stdout is one JSON object per line, the same shapes for every vendor:
   tool_result  id, output, is_error
   error        message
   result       run, status (completed, failed, killed), exit_code, session_id, model,
-               final_message, usage, cost_usd, duration_ms
+               final_message, usage, cost_usd, duration_ms, interruption (when limited)
 usage counts tokens: input_tokens (cached ones left out), output_tokens, cache_read_tokens,
 cache_write_tokens, reasoning_tokens (part of output_tokens). null = the vendor did not say.
 
@@ -76,7 +84,7 @@ pub struct RunOptions {
     )]
     skills: Option<Vec<String>>,
 
-    /// The config to read the purpose from [default: default]
+    /// The config to read the purpose from [default: inherited or local selection]
     #[arg(long, value_name = "NAME", conflicts_with = "resume")]
     config: Option<String>,
 
@@ -114,8 +122,20 @@ pub struct RunOptions {
 
     /// Continue the vendor session of this recorded run, with its purpose, vendor,
     /// model, effort and directory
-    #[arg(long, value_name = "RUN")]
+    #[arg(long, value_name = "RUN", conflicts_with = "purpose")]
     resume: Option<i64>,
+
+    /// Continue the recorded assignment in a fresh session (automatic for a full context)
+    #[arg(long, requires = "resume")]
+    fresh: bool,
+
+    /// Expected previous owner of the packet, or zero for the first launch
+    #[arg(long, hide = true)]
+    packet_owner: Option<i64>,
+
+    /// Last run before the CLI saved this repair or cleanup assignment.
+    #[arg(long, hide = true, conflicts_with = "packet_owner")]
+    checkpoint_after: Option<i64>,
 
     /// Run even when the vendor may not apply the model or effort exactly; the
     /// reason is printed as a warning and recorded
@@ -184,7 +204,7 @@ fn purpose_name(text: &str) -> Result<String, String> {
 
 /// # Errors
 /// [`Error::RunFailed`] when the run did not complete, and the errors of
-/// reading the prompt, of [`plan::plan`] and of [`execute`].
+/// reading the prompt, choosing the route and starting the vendor.
 pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
     let prompt = prompt::read_prompt(options.prompt.as_deref(), options.prompt_file.as_deref())?;
     let store = options.store.open(cwd)?;
@@ -193,13 +213,19 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
     crate::halt::refuse_if_open(&store)?;
     let plan = plan::plan(cwd, &options, &store)?;
     limits::refuse_too_many_skills(cwd, options.skills.as_deref())?;
-    limits::refuse_past_the_clean_up_cap(cwd, &store)?;
+    drop(limits::cleanup_writer(&store, &plan)?);
     if let Some(given) = &options.skills {
         // The caller's mistake, not the project's: a refusal, not a halt.
         skills::check_names(given)?;
     }
     limits::refuse_if_packet_ended(&store, &plan)?;
     let (prompt, prompt_fit) = prompt::prepare(cwd, &store, &plan, options.fit_prompt, &prompt)?;
+    let prompt = match options.resume {
+        Some(id) if plan.session.is_none() => format!(
+            "Continue run {id} in a fresh session. Read `super-code show {id} --json` for the prior assignment and report, inspect the checkout, and preserve completed work.\n\n{prompt}"
+        ),
+        _ => prompt,
+    };
     let finished = execute(Execution {
         store: &store,
         plan,
@@ -305,51 +331,57 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
     command.extend(invocation.args.iter().cloned());
     let vendor_name = plan.vendor.name().as_str();
     let cwd_text = plan.cwd.display().to_string();
-    // The record names the packet by its key, not by its folder.
-    let packet = match &plan.packet {
-        Some(dir) => store.packet_by_dir(dir)?,
-        None => None,
-    };
-    let run = store.start_run(&NewRun {
-        purpose: &plan.purpose,
-        label: plan.label.as_deref(),
-        config: &plan.config,
-        config_file: &plan.config_file,
-        overridden: plan.overridden.clone(),
-        skills: &plan.skills,
-        skills_version: skills_version.as_deref(),
-        vendor: vendor_name,
-        model: &plan.model,
-        effort: plan.effort.as_str(),
-        inexact: inexact.as_deref(),
-        prompt: &prompt,
-        cwd: &cwd_text,
-        command: &command,
-        session: plan.session.as_deref(),
-        resumed_from: execution.resumed_from,
-        parent: halt::calling_run(),
-        job: packet
-            .as_ref()
-            .map(|packet| packet.job.as_str())
-            .or(plan.job.as_deref()),
-        packet: packet.as_ref().map(|packet| packet.id.as_str()),
-        step: plan.step.as_deref(),
-        skills_from: &plan.skills_from,
-        role: plan.role.as_deref(),
-        why: plan.why.as_deref(),
-    })?;
+    // Recheck admission after fitting the prompt and fetching skills. A
+    // worker may have entered or finished this packet in the meantime.
+    let admission = limits::admit(store, &plan, execution.resumed_from)?;
+    let packet = &plan.packet;
+    let run = store.register_run(
+        &NewRun {
+            purpose: &plan.purpose,
+            label: plan.label.as_deref(),
+            config: &plan.config,
+            config_file: &plan.config_file,
+            overridden: plan.overridden.clone(),
+            skills: &plan.skills,
+            skills_version: skills_version.as_deref(),
+            vendor: vendor_name,
+            model: &plan.model,
+            effort: plan.effort.as_str(),
+            inexact: inexact.as_deref(),
+            prompt: &prompt,
+            cwd: &cwd_text,
+            command: &command,
+            session: plan.session.as_deref(),
+            resumed_from: execution.resumed_from,
+            parent: halt::calling_run(),
+            job: packet
+                .as_ref()
+                .map(|packet| packet.job.as_str())
+                .or(plan.job.as_deref()),
+            packet: packet.as_ref().map(|packet| packet.id.as_str()),
+            step: plan.step.as_deref(),
+            skills_from: &plan.skills_from,
+            role: plan.role.as_deref(),
+            why: plan.why.as_deref(),
+        },
+        packet.as_ref().filter(|_| plan.packet_owner.is_some()),
+    )?;
+    drop(admission);
     // The first new agent of a packet started after a step-up was told takes it:
     // a resume is rung 1 of the ladder, below every step-up.
-    if let Some(packet) = &packet
+    if let Some(packet) = packet
         && plan.step.is_none()
         && plan.purpose != ORCHESTRATION
         && execution.resumed_from.is_none()
     {
         store.take_step_up(&packet.job, &packet.id, run)?;
     }
-    let cost_before = match facts.cost_is_session_total {
-        true => recorder::session_cost(store, execution.resumed_from)?,
-        false => 0.0,
+    let cost_before = match &plan.session {
+        Some(session) if facts.cost_is_session_total => {
+            let before = recorder::session_cost(store, execution.resumed_from, session)?;
+            Some((session.as_str(), before))
+        }
+        _ => None,
     };
     let recorder = Recorder {
         store,
@@ -392,7 +424,8 @@ pub(in crate::commands) fn execute(execution: Execution<'_>) -> Result<Finished,
         env_remove: invocation.env_remove,
         env_set: environment(store, run, &plan)?,
         timeout_seconds: execution.timeout_seconds,
-        packet: plan.packet.as_deref(),
+        packet: plan.packet.as_ref().map(|p| p.dir.as_str()),
+        session: plan.session.as_deref(),
         skills: skill_files,
     };
     // A run that lost the store has stopped its agent; the note makes the
@@ -427,10 +460,10 @@ fn environment(store: &Store, run: i64, plan: &Plan) -> Result<Vec<(String, Stri
         set.push((plan::JOB_VARIABLE.to_owned(), job.clone()));
     }
     if let Some(packet) = &plan.packet {
-        set.push((plan::PACKET_VARIABLE.to_owned(), packet.clone()));
+        set.push((plan::PACKET_VARIABLE.to_owned(), packet.dir.clone()));
     }
     // Delegate through this build even when another version is installed.
-    let (_, path) = super::packets::start::this_binary()?;
+    let (_, path) = this_binary()?;
     set.push(("PATH".to_owned(), path.to_string_lossy().into_owned()));
     Ok(set)
 }

@@ -1,15 +1,13 @@
-//! Provides the limits `run` holds for every agent an orchestrator starts — the most
-//! skills one agent gets, the most runs a clean-up may start, nothing for an ended
-//! packet and one writer to a folder — to support limits
-//! held by program so that an orchestrator's judgement works inside numbers it cannot move.
+//! Provides admission rules for agents, to support parallel work so that writers cannot share a
+//! checkout or bypass the configured limits.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use super::{CLEAN_ORCHESTRATION, ORCHESTRATION, Plan};
+use super::{CLEAN_ORCHESTRATION, Checkpoint, ORCHESTRATION, Plan};
 use crate::config::orchestration::Table;
 use crate::error::Error;
 use crate::halt;
-use crate::store::{RunRecord, Store};
+use crate::store::{Session, Store};
 
 /// The project's table, or the built-in one where it cannot be read.
 fn table(cwd: &Path) -> Result<Table, Error> {
@@ -34,44 +32,58 @@ pub(super) fn refuse_too_many_skills(cwd: &Path, skills: Option<&[String]>) -> R
     })
 }
 
-/// Refuses a run below a clean-up orchestrator once the runs below it reach
-/// `clean.max_runs`.
-///
-/// # Errors
-/// [`Error::CheckRefused`], and the errors of the store.
-pub(super) fn refuse_past_the_clean_up_cap(cwd: &Path, store: &Store) -> Result<(), Error> {
+/// Serialize cleanup admission with other writers and the gate. Check the
+/// whole assignment so a restarted owner cannot reset its run allowance.
+pub(super) fn cleanup_writer(store: &Store, plan: &Plan) -> Result<Option<std::fs::File>, Error> {
+    let Some(job) = &plan.job else {
+        return Ok(None);
+    };
+    if plan.packet.is_some() || plan.step.is_some() {
+        return Ok(None);
+    }
     let Some(caller) = halt::calling_run() else {
-        return Ok(());
+        return Ok(None);
     };
-    let recent = store.runs(None, 500)?;
-    let Some(orchestrator) = clean_up_above(&recent, caller) else {
-        return Ok(());
+    let sessions = store.sessions(job)?;
+    let Some(owner) = clean_up_above(&sessions, caller) else {
+        return Ok(None);
     };
-    let started = recent
+    let record = store.job(job)?.ok_or_else(|| Error::CheckRefused {
+        reason: format!("cleanup job {job} is missing"),
+    })?;
+    if record.status != "cleaning" || plan.purpose == CLEAN_ORCHESTRATION {
+        return Err(Error::CheckRefused {
+            reason: format!("only the active cleanup of job {job} starts its workers"),
+        });
+    }
+    let dir = Path::new(&record.dir);
+    let folder = dir.join("clean");
+    let lock = Checkpoint::lock(&folder)?;
+    store.close_abandoned_runs()?;
+    let sessions = store.sessions(job)?;
+    let pending = Checkpoint::cleanup(&folder, job, &sessions, Some(owner))?;
+    let workers = pending.workers(&sessions);
+    if let Some(live) = workers.iter().find(|worker| worker.status == "running") {
+        return Err(Error::CheckRefused {
+            reason: format!(
+                "run {} writes in the clean-up checkout already. Wait for it to finish",
+                live.run
+            ),
+        });
+    }
+    let started = workers
         .iter()
-        .filter(|record| {
-            record.run != orchestrator
-                && record.step.as_deref() != Some(crate::commands::decision::step::FIT_PROMPT)
-                && record
-                    .parent
-                    .and_then(|parent| clean_up_above(&recent, parent))
-                    == Some(orchestrator)
+        .filter(|worker| {
+            worker.interruption.is_none()
+                && worker.step.as_deref() != Some(crate::commands::decision::step::FIT_PROMPT)
         })
         .count();
-    // The project's table: the worktree holds the table as the job's base
-    // committed it. The store knows the job's folder, .super-code/jobs/<N>.
-    let job = recent
-        .iter()
-        .find(|record| record.run == orchestrator)
-        .and_then(|record| record.job.clone());
-    let dir = match job {
-        Some(job) => store.job(&job)?.map(|record| PathBuf::from(record.dir)),
-        None => None,
-    };
-    let project = dir.as_deref().and_then(|dir| dir.ancestors().nth(3));
-    let most = table(project.unwrap_or(cwd))?.clean().max_runs;
+    // The original project owns the cap, even in a different checkout.
+    let most = table(dir.ancestors().nth(3).unwrap_or(&plan.cwd))?
+        .clean()
+        .max_runs;
     if started < most {
-        return Ok(());
+        return Ok(Some(lock));
     }
     Err(Error::CheckRefused {
         reason: format!(
@@ -81,15 +93,33 @@ pub(super) fn refuse_past_the_clean_up_cap(cwd: &Path, store: &Store) -> Result<
     })
 }
 
+/// A worker from a paused cleanup remains under the cleanup gate. A
+/// follow-up belongs to its active owner, even after the first owner exits.
+pub(super) fn require_cleanup_owner(store: &Store, job: &str, parent: i64) -> Result<(), Error> {
+    let sessions = store.sessions(job)?;
+    if clean_up_above(&sessions, parent).is_some()
+        && halt::calling_run()
+            .and_then(|id| clean_up_above(&sessions, id))
+            .is_none()
+    {
+        return Err(Error::CheckRefused {
+            reason: format!(
+                "resume the worker from the active cleanup. Continue with `super-code clean {job}`"
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// The clean-up orchestrator `run` is, or runs below, among `recent`.
-fn clean_up_above(recent: &[RunRecord], run: i64) -> Option<i64> {
+pub(in crate::commands) fn clean_up_above(recent: &[Session], run: i64) -> Option<i64> {
     let mut at = Some(run);
     while let Some(id) = at {
         let record = recent.iter().find(|record| record.run == id)?;
         if record.purpose == CLEAN_ORCHESTRATION {
             return Some(id);
         }
-        at = record.parent;
+        at = record.parent.filter(|parent| *parent < id);
     }
     None
 }
@@ -97,16 +127,26 @@ fn clean_up_above(recent: &[RunRecord], run: i64) -> Option<i64> {
 /// A packet whose must is blocked, or whose request was stopped, starts
 /// nothing; and a folder of a packet holds one writer at a time.
 pub(super) fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), Error> {
-    let Some(dir) = &plan.packet else {
+    let Some(packet) = &plan.packet else {
         return Ok(());
     };
-    let Some(packet) = store.packet_by_dir(dir)? else {
+    if let Some(previous) = plan.packet_owner {
+        if plan.purpose != ORCHESTRATION
+            || previous != packet.run_id.unwrap_or(0)
+            || !matches!(
+                packet.status.as_str(),
+                "confirmed" | "unfinished" | "failed" | "paused"
+            )
+            || packet
+                .tree
+                .as_ref()
+                .is_some_and(|tree| plan.cwd != Path::new(tree))
+        {
+            return Err(packet.changed());
+        }
         return Ok(());
-    };
-    if matches!(
-        packet.status.as_str(),
-        "blocked" | "stopped" | "done" | "done_with_shortfalls"
-    ) {
+    }
+    if !matches!(packet.status.as_str(), "confirmed" | "running") {
         return Err(Error::CheckRefused {
             reason: format!(
                 "packet {} of job {} is {}; it starts nothing more",
@@ -114,16 +154,31 @@ pub(super) fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), E
             ),
         });
     }
-    // The orchestrator only reads its worktree; every other run there writes.
     if plan.purpose == ORCHESTRATION {
-        return Ok(());
+        return Err(Error::CheckRefused {
+            reason: format!(
+                "only `super-code packets start {}` launches this packet's orchestrator",
+                packet.job
+            ),
+        });
     }
     store.close_abandoned_runs()?;
-    let cwd = plan.cwd.display().to_string();
-    let writer = store
-        .runs_of_packet(&packet.job, &packet.id)?
-        .into_iter()
-        .find(|run| run.status == "running" && run.cwd == cwd && run.purpose != ORCHESTRATION);
+    let cwd = plan.cwd.display();
+    let sessions = store.sessions(&packet.job)?;
+    if let (Some(caller), Some(owner)) = (halt::calling_run(), packet.run_id)
+        && caller != owner
+        && !super::roster::attempt(&sessions, &packet.id, owner)
+            .iter()
+            .any(|r| r.run == caller)
+    {
+        return Err(packet.changed());
+    }
+    let writer = sessions.into_iter().find(|run| {
+        run.status == "running"
+            && run.packet.as_deref() == Some(&packet.id)
+            && super::roster::overlaps(&plan.cwd, Path::new(&run.cwd))
+            && Some(run.run) != packet.run_id
+    });
     match writer {
         None => Ok(()),
         Some(run) => Err(Error::CheckRefused {
@@ -134,4 +189,22 @@ pub(super) fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), E
             ),
         }),
     }
+}
+
+/// Hold the same packet generation from planning through final registration.
+/// Prompt checks and skill ingestion can take longer than a change of owner.
+pub(super) fn admit(
+    store: &Store,
+    plan: &Plan,
+    resumed_from: Option<i64>,
+) -> Result<Option<std::fs::File>, Error> {
+    if let Some(after) = plan.checkpoint_after {
+        return Checkpoint::claim(store, plan, after, resumed_from).map(Some);
+    }
+    let Some(packet) = &plan.packet else {
+        return cleanup_writer(store, plan);
+    };
+    let lock = packet.lock_current(store)?;
+    refuse_if_packet_ended(store, plan)?;
+    Ok(Some(lock))
 }

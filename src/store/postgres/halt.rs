@@ -11,7 +11,12 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn raise_halt(&self, code: &str, message: &str, run: Option<i64>) -> Result<i64, Error> {
+    pub(in crate::store) fn raise_halt(
+        &self,
+        code: &str,
+        message: &str,
+        run: Option<i64>,
+    ) -> Result<i64, Error> {
         let sql = "INSERT INTO halt (project, code, message, raised_by_run) \
                    VALUES ($1, $2, $3, $4) RETURNING id";
         let values: [super::Param<'_>; 4] = [self.project(), &code, &message, &run];
@@ -22,7 +27,7 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn halts(&self, all: bool) -> Result<Vec<OpenHalt>, Error> {
+    pub(in crate::store) fn halts(&self, all: bool) -> Result<Vec<OpenHalt>, Error> {
         let sql = concat!(
             "SELECT id, code, message, raised_by_run, ",
             iso!("raised_at"),
@@ -38,7 +43,7 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn open_halt(&self) -> Result<Option<OpenHalt>, Error> {
+    pub(in crate::store) fn open_halt(&self) -> Result<Option<OpenHalt>, Error> {
         Ok(self.halts(false)?.into_iter().next())
     }
 
@@ -46,7 +51,7 @@ impl Postgres {
     ///
     /// # Errors
     /// The errors of the store.
-    pub fn clear_halt(&self, id: i64) -> Result<bool, Error> {
+    pub(in crate::store) fn clear_halt(&self, id: i64) -> Result<bool, Error> {
         let sql = "UPDATE halt SET cleared_at = now() \
                    WHERE project = $1 AND id = $2 AND cleared_at IS NULL";
         Ok(self.execute(sql, &[self.project(), &id])? == 1)

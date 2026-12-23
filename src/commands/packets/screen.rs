@@ -1,6 +1,5 @@
-//! Provides the confirmation screen of a job and the hash that binds it to its
-//! files, to support one confirmation by the person so that what they confirm is
-//! exactly what the orchestrators get.
+//! Provides a confirmation screen tied to file hashes, to support job review so that agents
+//! receive exactly the work the person approved.
 
 use std::fs;
 use std::path::Path;
@@ -42,7 +41,7 @@ pub(super) struct Setup {
 impl Setup {
     /// # Errors
     /// The errors of the configs.
-    pub fn read(project: &Path, config: &str) -> Result<Self, Error> {
+    pub(super) fn read(project: &Path, config: &str) -> Result<Self, Error> {
         let configs = configs_of(project)?;
         let mut skills = Vec::new();
         let mut describe = |agent: &Agent| {

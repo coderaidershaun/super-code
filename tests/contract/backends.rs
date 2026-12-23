@@ -284,7 +284,10 @@ fn concurrent_initialization_migrates_once_and_newer_stores_are_refused() {
     }
     let mut client = server.client("made_at_once");
     let versions = "SELECT version FROM super_code_migration ORDER BY version";
-    assert_eq!(column::<i32>(&mut client, versions), [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        column::<i32>(&mut client, versions),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    );
     let projects = "SELECT count(*) FROM project";
     assert_eq!(column::<i64>(&mut client, projects), [1]);
     let missing = "SELECT table_name::text FROM information_schema.tables t WHERE table_schema = 'public' \

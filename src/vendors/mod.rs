@@ -7,6 +7,7 @@ mod codex;
 mod copilot;
 mod cursor;
 pub mod event;
+mod interruption;
 pub mod probe;
 
 use std::path::Path;
@@ -14,6 +15,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use event::Normaliser;
+pub use interruption::Interruption;
 
 /// The coding-agent CLIs that `super-code run` can drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum, Deserialize)]
@@ -249,6 +251,11 @@ pub trait Vendor: Sync {
     fn name(&self) -> VendorName;
 
     fn facts(&self) -> &'static Facts;
+
+    /// A host session identifier when the interactive CLI exposes one.
+    fn interactive_session_id(&self) -> Option<String> {
+        None
+    }
 
     /// Refuses a model and effort the vendor would drop, lower or cannot express.
     ///

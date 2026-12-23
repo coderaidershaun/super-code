@@ -1,0 +1,68 @@
+# Complete agy routes. Check models with `super-code vendors agy`.
+# The interactive lead stays in the session that started the job.
+
+code-lead:
+  vendor: agy
+  model: gemini-4-neon
+  effort: high
+  skills: [agent-prompt-validation]
+
+code-orchestration:
+  vendor: agy
+  model: gemini-4-neon
+  effort: medium
+  skills: []
+
+code-clean-orchestration:
+  vendor: agy
+  model: gemini-4-neon
+  effort: medium
+  skills: []
+
+git-commit:
+  vendor: agy
+  model: gemini-4-hydrogen
+  effort: medium
+  skills: [git-commit]
+
+tier-small:
+  vendor: agy
+  model: gemini-4-hydrogen
+  effort: low
+  skills: []
+
+tier-standard:
+  vendor: agy
+  model: gemini-4-hydrogen
+  effort: medium
+  skills: []
+
+tier-strong:
+  vendor: agy
+  model: gemini-4-neon
+  effort: high
+  skills: []
+
+tier-frontier:
+  vendor: agy
+  model: gemini-4-carbon
+  effort: high
+  skills: []
+
+tier-challenger:
+  vendor: agy
+  model: gemini-4-neon
+  effort: high
+  skills: []
+
+prompt-improve:
+  vendor: agy
+  model: gemini-4-neon
+  effort: medium
+  skills: []
+
+system-1:
+  vendor: agy
+  model: gemini-4-hydrogen
+  effort: medium
+  skills: []

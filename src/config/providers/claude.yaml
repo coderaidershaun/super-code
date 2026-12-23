@@ -1,0 +1,68 @@
+# Complete claude routes. Check models with `super-code vendors claude`.
+# The interactive lead stays in the session that started the job.
+
+code-lead:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: [agent-prompt-validation]
+
+code-orchestration:
+  vendor: claude
+  model: opus
+  effort: medium
+  skills: []
+
+code-clean-orchestration:
+  vendor: claude
+  model: opus
+  effort: medium
+  skills: []
+
+git-commit:
+  vendor: claude
+  model: haiku
+  effort: medium
+  skills: [git-commit]
+
+tier-small:
+  vendor: claude
+  model: haiku
+  effort: medium
+  skills: []
+
+tier-standard:
+  vendor: claude
+  model: sonnet
+  effort: medium
+  skills: []
+
+tier-strong:
+  vendor: claude
+  model: opus
+  effort: medium
+  skills: []
+
+tier-frontier:
+  vendor: claude
+  model: fable
+  effort: high
+  skills: []
+
+tier-challenger:
+  vendor: claude
+  model: opus
+  effort: high
+  skills: []
+
+prompt-improve:
+  vendor: claude
+  model: sonnet
+  effort: medium
+  skills: []
+
+system-1:
+  vendor: claude
+  model: haiku
+  effort: high
+  skills: []

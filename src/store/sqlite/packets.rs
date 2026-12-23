@@ -1,6 +1,5 @@
-//! Provides the record of jobs, packets and check results in the run store, to
-//! support validation that the CLI enforces so that what passed, failed or was
-//! confirmed is never only an agent's memory.
+//! Provides job, packet and check records, to support verification so that the CLI can enforce
+//! confirmed requirements across sessions.
 
 use rusqlite::types::ToSql;
 use rusqlite::{OptionalExtension, params};
@@ -14,6 +13,29 @@ use crate::store::records::{
 use crate::store::rows;
 
 impl Sqlite {
+    pub(in crate::store) fn transition_packet(
+        &self,
+        packet: &PacketRecord,
+        next: &str,
+    ) -> Result<bool, Error> {
+        let sql = "UPDATE packet SET status = ?1 WHERE job = ?2 AND id = ?3 \
+                   AND status = ?4 AND run_id IS ?5";
+        Ok(self.change(
+            sql,
+            params![next, packet.job, packet.id, packet.status, packet.run_id],
+        )? == 1)
+    }
+
+    pub(in crate::store) fn transition_job(
+        &self,
+        job: &str,
+        previous: &str,
+        next: &str,
+    ) -> Result<bool, Error> {
+        let sql = "UPDATE job SET status = ?1 WHERE id = ?2 AND status = ?3";
+        Ok(self.change(sql, params![next, job, previous])? == 1)
+    }
+
     fn change(&self, sql: &str, values: &[&dyn ToSql]) -> Result<usize, Error> {
         self.connection
             .execute(sql, values)
@@ -24,24 +46,37 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn keep_policy(&self, hash: &str, text: &str) -> Result<(), Error> {
+    pub(in crate::store) fn keep_policy(&self, hash: &str, text: &str) -> Result<(), Error> {
         let sql =
             format!("INSERT OR IGNORE INTO policy (hash, text, first_seen) VALUES (?1, ?2, {NOW})");
         self.change(&sql, params![hash, text]).map(|_| ())
+    }
+
+    pub(in crate::store) fn claim_job(
+        &self,
+        id: &str,
+        dir: &str,
+        lead: &serde_json::Value,
+    ) -> Result<bool, Error> {
+        let sql = "INSERT INTO job (id, dir, status, lead) \
+                   SELECT ?1, ?2, 'written', ?3 WHERE NOT EXISTS \
+                   (SELECT 1 FROM run WHERE job = ?1) ON CONFLICT (id) DO NOTHING";
+        self.change(sql, params![id, dir, lead.to_string()])
+            .map(|changed| changed == 1)
     }
 
     /// Records a job unless it is recorded already.
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn ensure_job(&self, id: &str, dir: &str) -> Result<(), Error> {
+    pub(in crate::store) fn ensure_job(&self, id: &str, dir: &str) -> Result<(), Error> {
         let sql = "INSERT OR IGNORE INTO job (id, dir, status) VALUES (?1, ?2, 'written')";
         self.change(sql, params![id, dir]).map(|_| ())
     }
 
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn job(&self, id: &str) -> Result<Option<JobRecord>, Error> {
+    pub(in crate::store) fn job(&self, id: &str) -> Result<Option<JobRecord>, Error> {
         let found = self
             .connection
             .query_row("SELECT * FROM job WHERE id = ?1", params![id], |row| {
@@ -53,7 +88,7 @@ impl Sqlite {
 
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn jobs(&self) -> Result<Vec<JobRecord>, Error> {
+    pub(in crate::store) fn jobs(&self) -> Result<Vec<JobRecord>, Error> {
         self.rows("SELECT * FROM job ORDER BY rowid", params![], |row| {
             rows::job(row)
         })
@@ -61,7 +96,12 @@ impl Sqlite {
 
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn set_job(&self, id: &str, field: JobField, value: &dyn FieldValue) -> Result<(), Error> {
+    pub(in crate::store) fn set_job(
+        &self,
+        id: &str,
+        field: JobField,
+        value: &dyn FieldValue,
+    ) -> Result<(), Error> {
         let sql = format!("UPDATE job SET {} = ?2 WHERE id = ?1", field.column());
         self.change(&sql, params![id, value]).map(|_| ())
     }
@@ -70,7 +110,12 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn set_validated_commit(&self, job: &str, hash: &str, branch: &str) -> Result<(), Error> {
+    pub(in crate::store) fn set_validated_commit(
+        &self,
+        job: &str,
+        hash: &str,
+        branch: &str,
+    ) -> Result<(), Error> {
         let sql = format!(
             "INSERT OR REPLACE INTO validated_commit (job, hash, branch, at) \
              VALUES (?1, ?2, ?3, {NOW})"
@@ -82,7 +127,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn validated_commit(&self, job: &str) -> Result<Option<String>, Error> {
+    pub(in crate::store) fn validated_commit(&self, job: &str) -> Result<Option<String>, Error> {
         let found = self
             .connection
             .query_row(
@@ -98,7 +143,12 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn confirm_job(&self, id: &str, hash: &str, said: &str) -> Result<(), Error> {
+    pub(in crate::store) fn confirm_job(
+        &self,
+        id: &str,
+        hash: &str,
+        said: &str,
+    ) -> Result<(), Error> {
         let sql =
             "UPDATE job SET status = 'confirmed', confirmed_hash = ?2, said = ?3 WHERE id = ?1";
         self.change(sql, params![id, hash, said]).map(|_| ())
@@ -106,7 +156,13 @@ impl Sqlite {
 
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn add_packet(&self, job: &str, id: &str, label: &str, dir: &str) -> Result<(), Error> {
+    pub(in crate::store) fn add_packet(
+        &self,
+        job: &str,
+        id: &str,
+        label: &str,
+        dir: &str,
+    ) -> Result<(), Error> {
         let sql = "INSERT INTO packet (job, id, label, dir, status) \
                    VALUES (?1, ?2, ?3, ?4, 'written')";
         self.change(sql, params![job, id, label, dir]).map(|_| ())
@@ -116,7 +172,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn packets(&self, job: &str) -> Result<Vec<PacketRecord>, Error> {
+    pub(in crate::store) fn packets(&self, job: &str) -> Result<Vec<PacketRecord>, Error> {
         let sql = "SELECT * FROM packet WHERE job = ?1 ORDER BY CAST(substr(id, 2) AS INTEGER)";
         self.rows(sql, params![job], |row| rows::packet(row))
     }
@@ -125,7 +181,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn packet_by_dir(&self, dir: &str) -> Result<Option<PacketRecord>, Error> {
+    pub(in crate::store) fn packet_by_dir(&self, dir: &str) -> Result<Option<PacketRecord>, Error> {
         let found = self
             .connection
             .query_row("SELECT * FROM packet WHERE dir = ?1", params![dir], |row| {
@@ -137,7 +193,7 @@ impl Sqlite {
 
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn set_packet(
+    pub(in crate::store) fn set_packet(
         &self,
         job: &str,
         id: &str,
@@ -155,7 +211,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn set_packet_fit(
+    pub(in crate::store) fn set_packet_fit(
         &self,
         job: &str,
         id: &str,
@@ -171,7 +227,12 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn confirm_packet(&self, job: &str, id: &str, validation_hash: &str) -> Result<(), Error> {
+    pub(in crate::store) fn confirm_packet(
+        &self,
+        job: &str,
+        id: &str,
+        validation_hash: &str,
+    ) -> Result<(), Error> {
         let sql = "UPDATE packet SET status = 'confirmed', validation_hash = ?3 \
                    WHERE job = ?1 AND id = ?2";
         self.change(sql, params![job, id, validation_hash])
@@ -182,7 +243,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn add_check(&self, check: &NewCheck<'_>) -> Result<i64, Error> {
+    pub(in crate::store) fn add_check(&self, check: &NewCheck<'_>) -> Result<i64, Error> {
         let sql = format!(
             "INSERT INTO check_record (job, packet, check_id, result, evidence, source, phase, \
              by_run, after_run, tree_hash, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
@@ -209,7 +270,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn mark_counted(
+    pub(in crate::store) fn mark_counted(
         &self,
         record: i64,
         round: i64,
@@ -225,7 +286,11 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn packet_stop(&self, dir: &str, grace_s: u64) -> Result<Option<String>, Error> {
+    pub(in crate::store) fn packet_stop(
+        &self,
+        dir: &str,
+        grace_s: u64,
+    ) -> Result<Option<String>, Error> {
         let sql = format!(
             "SELECT status, (SELECT MAX(at) FROM check_record c WHERE c.job = p.job \
              AND c.packet = p.id AND c.result = 'blocked') <= \
@@ -250,7 +315,7 @@ impl Sqlite {
 
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn add_step_up(
+    pub(in crate::store) fn add_step_up(
         &self,
         job: &str,
         packet: &str,
@@ -268,7 +333,12 @@ impl Sqlite {
 
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn take_step_up(&self, job: &str, packet: &str, run: i64) -> Result<bool, Error> {
+    pub(in crate::store) fn take_step_up(
+        &self,
+        job: &str,
+        packet: &str,
+        run: i64,
+    ) -> Result<bool, Error> {
         let sql = "UPDATE step_up SET taken_by = ?3 WHERE id = (SELECT MIN(id) FROM step_up \
                    WHERE job = ?1 AND packet = ?2 AND taken_by IS NULL)";
         self.change(sql, params![job, packet, run])
@@ -277,7 +347,7 @@ impl Sqlite {
 
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn step_ups(&self, job: &str, packet: &str) -> Result<Vec<StepUp>, Error> {
+    pub(in crate::store) fn step_ups(&self, job: &str, packet: &str) -> Result<Vec<StepUp>, Error> {
         let sql = "SELECT round, check_id, rung, told_at, taken_by FROM step_up \
                    WHERE job = ?1 AND packet = ?2 ORDER BY id";
         self.rows(sql, params![job, packet], |row| rows::step_up(row))
@@ -287,7 +357,11 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn checks(&self, job: &str, packet: &str) -> Result<Vec<CheckRecord>, Error> {
+    pub(in crate::store) fn checks(
+        &self,
+        job: &str,
+        packet: &str,
+    ) -> Result<Vec<CheckRecord>, Error> {
         let sql = "SELECT * FROM check_record WHERE job = ?1 AND packet = ?2 ORDER BY id";
         self.rows(sql, params![job, packet], |row| rows::check(row))
     }

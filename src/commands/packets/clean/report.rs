@@ -1,6 +1,5 @@
-//! Provides the report of a job's clean-up, built from the store's records, to support
-//! one account for the person of its plan, each change kept or discarded, each concern's
-//! outcome and the cost, so that the lead shows it unchanged.
+//! Provides a cleanup report from stored decisions, to support handoff so that the lead can
+//! show outcomes, changes and cost together.
 
 use super::Cleanup;
 use crate::error::Error;
@@ -42,22 +41,15 @@ fn runs_text(runs: &[RunRecord]) -> String {
 
 /// Every run below `run`, the runs its agent started and theirs.
 pub(super) fn below(store: &crate::store::Store, run: i64) -> Result<Vec<RunRecord>, Error> {
-    let recent = store.runs(None, 500)?;
-    let mut ids = vec![run];
-    let mut at = 0;
-    while let Some(parent) = ids.get(at).copied() {
-        ids.extend(
-            recent
-                .iter()
-                .filter(|child| child.parent == Some(parent))
-                .map(|child| child.run),
-        );
-        at += 1;
-    }
-    Ok(recent
+    let Some(job) = store.run(Some(run))?.job else {
+        return Ok(Vec::new());
+    };
+    let sessions = store.sessions(&job)?;
+    crate::commands::run::family(&sessions, run)
         .into_iter()
-        .filter(|child| child.run != run && ids.contains(&child.run))
-        .collect())
+        .filter(|child| child.run != run)
+        .map(|child| store.run(Some(child.run)))
+        .collect()
 }
 
 /// # Errors
@@ -97,16 +89,19 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
                     // The agents below it run inside its time.
                     wall += record.elapsed_ms;
                     runs.push(record);
+                }
+                let owners = runs_text(&runs);
+                for run in &step.runs {
                     runs.extend(below(store, *run)?);
                 }
                 let line = format!(
                     "orchestrator ({}, {}, {}, {}): {}; it started {} agent run(s)",
                     super::CLEAN_ORCHESTRATION,
-                    runs_text(&runs[..runs.len().min(1)]),
+                    owners,
                     minutes(wall),
                     spend(&runs),
                     step.detail,
-                    runs.len().saturating_sub(1),
+                    runs.len().saturating_sub(step.runs.len()),
                 );
                 all_runs.extend(runs);
                 line

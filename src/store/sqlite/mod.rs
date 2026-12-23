@@ -1,6 +1,5 @@
-//! Provides the SQLite back end of the store, a file in the project, to support
-//! recording with nothing to set up so that a project without a database URL still
-//! keeps every run, its rows and events even when it is killed.
+//! Provides local SQLite recording, to support offline operation so that each job keeps its
+//! runs and events across restarts.
 
 mod clean;
 mod halt;
@@ -27,7 +26,7 @@ const VIEWS: &str = include_str!("views.sql");
 
 pub const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 17;
 /// The oldest store that can still be brought up to date.
 const OLDEST_UPGRADABLE: i64 = 2;
 /// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
@@ -51,9 +50,13 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("job", "policy_hash", "TEXT"),
     ("job", "table_hash", "TEXT"),
     ("job", "apply_mode", "TEXT"),
+    ("job", "lead", "TEXT"),
     ("run", "skills_from", "TEXT"),
     ("run", "role", "TEXT"),
     ("run", "why", "TEXT"),
+    ("run", "interruption", "TEXT"),
+    ("run", "vendor_pid", "INTEGER"),
+    ("run", "native_session_ids", "TEXT NOT NULL DEFAULT '[]'"),
     ("check_record", "after_run", "INTEGER"),
     ("step_up", "rung", "INTEGER"),
     ("clean_step", "added", "INTEGER"),
@@ -87,7 +90,7 @@ fn is_busy(error: &rusqlite::Error) -> bool {
     )
 }
 
-pub struct Sqlite {
+pub(super) struct Sqlite {
     connection: Connection,
     path: PathBuf,
 }
@@ -98,7 +101,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Io`] if the folder cannot be made, [`Error::Store`] if SQLite fails.
-    pub fn open(folder: &Path) -> Result<Sqlite, Error> {
+    pub(super) fn open(folder: &Path) -> Result<Sqlite, Error> {
         // The store holds prompts and transcripts, so Git must never pick it up.
         ensure_folder(folder).map_err(|source| Error::Io {
             path: folder.to_path_buf(),
@@ -244,7 +247,7 @@ impl Sqlite {
     }
 
     #[must_use]
-    pub fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.path
     }
 
@@ -253,7 +256,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn name_project(&self, id: &str, repo: &str, host: &str) -> Result<String, Error> {
+    pub(super) fn name_project(&self, id: &str, repo: &str, host: &str) -> Result<String, Error> {
         let named = self
             .connection
             .execute(
@@ -280,20 +283,33 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn start_run(&self, run: &NewRun<'_>) -> Result<i64, Error> {
+    pub(super) fn register_run(
+        &self,
+        run: &NewRun<'_>,
+        owner: Option<&super::PacketRecord>,
+    ) -> Result<i64, Error> {
         let command = serde_json::Value::from(run.command).to_string();
         let skills = serde_json::Value::from(run.skills).to_string();
-        // SQLite serializes writers. Checking and claiming the vendor
-        // session in the same statement protects even simultaneous resumes.
-        let inserted = self.connection.execute(
+        // A fresh context changes the vendor session but continues the
+        // assignment. Claim both the ID and the resume chain in this write.
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|source| self.failure(source))?;
+        let inserted = tx.execute(
             &format!(
                 "INSERT INTO run (purpose, label, config, config_file, overridden, skills, \
                  skills_version, vendor, model, effort, inexact, prompt, cwd, command, \
                  resumed_from, recorder_pid, parent, job, packet, step, skills_from, role, why, \
                  started_at, status, session_id) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, \
                  ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, {NOW}, 'running', ?24 \
-                 WHERE ?24 IS NULL OR NOT EXISTS (SELECT 1 FROM run WHERE vendor = ?8 \
-                 AND session_id = ?24 AND status = 'running')"
+                 WHERE (?24 IS NULL OR NOT EXISTS (SELECT 1 FROM run WHERE vendor = ?8 \
+                 AND session_id = ?24 AND status = 'running')) \
+                 AND (?15 IS NULL OR NOT EXISTS ( \
+                   WITH RECURSIVE chain(id, previous, requested) AS ( \
+                     SELECT id, resumed_from, id = ?15 FROM run WHERE id = ?15 OR status = 'running' \
+                     UNION SELECT r.id, r.resumed_from, c.requested FROM run r JOIN chain c ON r.id = c.previous \
+                   ) SELECT 1 FROM chain a JOIN chain b ON a.id = b.id WHERE a.requested AND NOT b.requested))"
             ),
             params![
                 run.purpose,
@@ -322,17 +338,39 @@ impl Sqlite {
                 run.session,
             ],
         );
-        match inserted.map_err(|source| self.failure(source))? {
-            0 => Err(super::records::session_busy()),
-            _ => Ok(self.connection.last_insert_rowid()),
+        if inserted.map_err(|source| self.failure(source))? == 0 {
+            return Err(super::records::session_busy());
         }
+        let id = tx.last_insert_rowid();
+        if let Some(packet) = owner {
+            let claimed = tx
+                .execute(
+                    "UPDATE packet SET run_id = ?1, tree = ?2, status = 'running' \
+                 WHERE job = ?3 AND id = ?4 AND status = ?5 AND run_id IS ?6 \
+                 AND EXISTS (SELECT 1 FROM job WHERE id = ?3 AND status = 'running')",
+                    params![
+                        id,
+                        run.cwd,
+                        packet.job,
+                        packet.id,
+                        packet.status,
+                        packet.run_id
+                    ],
+                )
+                .map_err(|source| self.failure(source))?;
+            if claimed != 1 {
+                return Err(packet.changed());
+            }
+        }
+        tx.commit().map_err(|source| self.failure(source))?;
+        Ok(id)
     }
 
     /// Appends one normalised event, already encoded as a JSON line.
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn add_event(&self, run: i64, body: &str) -> Result<(), Error> {
+    pub(super) fn add_event(&self, run: i64, body: &str) -> Result<(), Error> {
         let added = self.connection.execute(
             &format!(
                 "INSERT INTO event (run_id, seq, at, body) VALUES (?1, \
@@ -347,7 +385,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn add_raw_line(&self, run: i64, stream: Stream, line: &str) -> Result<(), Error> {
+    pub(super) fn add_raw_line(&self, run: i64, stream: Stream, line: &str) -> Result<(), Error> {
         let added = self.connection.execute(
             &format!(
                 "INSERT INTO raw_line (run_id, seq, at, stream, line) VALUES (?1, \
@@ -364,10 +402,16 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn note_session(&self, run: i64, outcome: &Outcome) -> Result<(), Error> {
+    pub(super) fn note_session(&self, run: i64, outcome: &Outcome) -> Result<(), Error> {
         let noted = self.connection.execute(
-            "UPDATE run SET session_id = COALESCE(?2, session_id), model_reported = ?3 WHERE id = ?1",
-            params![run, outcome.session_id, outcome.model],
+            "UPDATE run SET session_id = COALESCE(?2, session_id), model_reported = ?3, \
+             native_session_ids = ?4 WHERE id = ?1",
+            params![
+                run,
+                outcome.session_id,
+                outcome.model,
+                serde_json::json!(outcome.native_session_ids).to_string()
+            ],
         );
         noted.map(|_| ()).map_err(|source| self.failure(source))
     }
@@ -376,7 +420,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn finish_run(
+    pub(super) fn finish_run(
         &self,
         run: i64,
         status: Status,
@@ -396,7 +440,7 @@ impl Sqlite {
             &format!(
                 "UPDATE run SET ended_at = {NOW}, status = ?2, exit_code = ?3, \
                  duration_ms = ?4, session_id = COALESCE(?5, session_id), model_reported = ?6, final_message = ?7, \
-                 cost_usd = ?8, {}, {}, {}, {}, {}, \
+                 cost_usd = ?8, interruption = ?15, native_session_ids = ?16, {}, {}, {}, {}, {}, \
                  tokens_from = CASE WHEN ?14 THEN 'end' ELSE tokens_from END WHERE id = ?1",
                 counted("tokens_input", 9),
                 counted("tokens_output", 10),
@@ -419,6 +463,8 @@ impl Sqlite {
                 stored_count(usage.cache_write_tokens),
                 stored_count(usage.reasoning_tokens),
                 has_total,
+                outcome.interruption.map(|reason| reason.as_str()),
+                serde_json::json!(outcome.native_session_ids).to_string(),
             ],
         );
         finished.map(|_| ()).map_err(|source| self.failure(source))

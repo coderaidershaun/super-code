@@ -1,6 +1,7 @@
 //! Provides one reader for each kind of record, to support SQLite and Postgres
 //! so that the same fields and JSON defaults reach callers from either store.
 
+use crate::vendors::Interruption;
 use postgres::types::FromSqlOwned;
 use rusqlite::types::FromSql;
 use serde::de::DeserializeOwned;
@@ -58,12 +59,18 @@ impl Row for postgres::Row {
     }
 }
 
+fn interruption<R: Row>(row: &R) -> Result<Option<Interruption>, R::Error> {
+    let reason: Option<String> = row.column("interruption")?;
+    Ok(reason.as_deref().and_then(Interruption::from_stored))
+}
+
 pub(super) fn run<R: Row>(row: &R) -> Result<RunRecord, R::Error> {
     Ok(RunRecord {
         run: row.column("id")?,
         purpose: row.column("purpose")?,
         label: row.column("label")?,
         status: row.column("status")?,
+        interruption: interruption(row)?,
         vendor: row.column("vendor")?,
         model: row.column("model")?,
         effort: row.column("effort")?,
@@ -75,6 +82,7 @@ pub(super) fn run<R: Row>(row: &R) -> Result<RunRecord, R::Error> {
         inexact: row.column("inexact")?,
         model_reported: row.column("model_reported")?,
         session_id: row.column("session_id")?,
+        native_session_ids: row.list("native_session_ids")?,
         resumed_from: row.column("resumed_from")?,
         exit_code: row.column("exit_code")?,
         started_at: row.column("started_at")?,
@@ -126,6 +134,7 @@ pub(super) fn job<R: Row>(row: &R) -> Result<JobRecord, R::Error> {
         policy_hash: row.column("policy_hash")?,
         table_hash: row.column("table_hash")?,
         apply_mode: row.column("apply_mode")?,
+        lead: row.optional_json("lead")?,
     })
 }
 
@@ -209,6 +218,11 @@ pub(super) fn session<R: Row>(row: &R) -> Result<Session, R::Error> {
         model: row.column("model")?,
         effort: row.column("effort")?,
         session_id: row.column("session_id")?,
+        native_session_ids: row.list("native_session_ids")?,
+        cwd: row.column("cwd")?,
+        step: row.column("step")?,
+        role: row.column("role")?,
+        interruption: interruption(row)?,
         unread: row.column("unread")?,
     })
 }

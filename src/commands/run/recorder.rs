@@ -19,7 +19,7 @@ pub(super) struct Recorder<'a> {
     pub(super) output: Output,
     /// What the session cost before this run, for a vendor that reports a
     /// resumed session's whole cost: taken off, so each run holds its own.
-    pub(super) cost_before: f64,
+    pub(super) cost_before: Option<(&'a str, f64)>,
 }
 
 /// The cost of the runs `run` resumes, back to the session's first: what a
@@ -27,13 +27,20 @@ pub(super) struct Recorder<'a> {
 ///
 /// # Errors
 /// The errors of the store.
-pub(super) fn session_cost(store: &Store, resumed_from: Option<i64>) -> Result<f64, Error> {
+pub(super) fn session_cost(
+    store: &Store,
+    resumed_from: Option<i64>,
+    session: &str,
+) -> Result<f64, Error> {
     let mut cost = 0.0;
     let mut current = resumed_from;
     while let Some(id) = current {
         let run = store.run(Some(id))?;
+        if run.session_id.as_deref() != Some(session) {
+            break;
+        }
         cost += run.cost_usd.unwrap_or(0.0);
-        current = run.resumed_from;
+        current = run.resumed_from.filter(|previous| *previous < id);
     }
     Ok(cost)
 }

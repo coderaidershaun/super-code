@@ -280,11 +280,7 @@ pub(super) fn resume(place: &JobPlace, store: &Store) -> Result<Option<Cleaned>,
         Some(step) => step.detail.clone(),
         None => {
             store.close_abandoned_runs()?;
-            if let Some(run) = store
-                .runs(Some("running"), 500)?
-                .iter()
-                .find(|r| r.job.as_deref() == Some(job))
-            {
+            if let Some(run) = store.sessions(job)?.iter().find(|r| r.status == "running") {
                 return Err(job_error(
                     job,
                     &format!(

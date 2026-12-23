@@ -8,20 +8,27 @@ Install Git, [super-skills](https://github.com/coderaidershaun/super-skills) and
 
 ```sh
 # In your project, choose one setup.
-super-code init                         # Claude Code routes
+super-code init                         # Mix Codex, Claude and Antigravity
+super-code init --codex                 # Codex only
+super-code init --claude                # Claude Code only
+super-code init --agy                   # Antigravity only
 super-code init --profile codex-agy     # Codex and Antigravity routes
 
 super-code config check
 super-code watch                         # in another terminal
 ```
 
-With a fresh profile, start the job in Codex with `$super-code <request>` or in Claude Code or Antigravity with `/super-code <request>`. The active session remains the lead. The mixed profile covers every delegated purpose, including decisions, cleanup, commit messages and the challenger, without calling Claude. Check availability with `super-code vendors codex` and `super-code vendors agy`.
+Start in Codex with `$super-code <request>` or in Claude Code or Antigravity with `/super-code <request>`. **The open session stays in charge.** To keep the whole job on one provider, start there and choose the matching flag. Each flag sets all 11 routes, including prompt checks, decisions, reviews and cleanup, and installs that provider's entry. `init --vendor` controls entry installation separately.
 
-This repository includes the named `codex-agy` profile. To run a job here without using Claude for delegated work, start in Codex and use `super-code start --vendor codex --config codex-agy "<request>"`.
+With no routing flag a fresh install mixes all three. Codex coordinates the build, Claude handles prompt checks and the strongest tiers, and Antigravity handles small tasks, prompt improvement and cleanup. `--profile codex-agy` keeps the existing two-provider option. Check the CLIs you need with `super-code vendors <vendor>`.
 
-**Upgrading an existing project.** Init preserves edited configs. If a different default already exists, `init --profile codex-agy` writes `.super-code/config-codex-agy.yaml`. Use `super-code start --vendor codex --config codex-agy "<request>"` to select it. The job remembers that choice across commands and worktrees. To make it the default for every new job, review and copy its routes to `config-default.yaml`. Missing purposes in a partial profile inherit from the project default, then the built-in config. This can select a different vendor.
+**Switching providers.** Run `super-code init --codex`, `--claude` or `--agy` in the same project. Init preserves an existing default file. When it differs, init adds a named profile such as `.super-code/config-codex.yaml` and records the choice for new work in the Git-ignored `.super-code/config-name.txt`. Init refuses to overwrite an edited profile of the same name. Bare `super-code init` restores mixed routing after a generated single-provider or two-provider install, including the original Claude-only default. A customized default stays in effect.
 
-To adopt the new delivery question, set `apply: ask` in `.super-code/config-orchestration.yaml`. Update super-skills before adding `git-commit` to a route. Review existing `policy.md` and `config-prompt.yaml` against the [shipped files](src/config). Use `init --force` to replace the generated entry commands after saving any customizations.
+A job keeps its selected config name across commands and worktrees. Use `super-code start --config NAME "<request>"` to override the local choice for a job. Children inherit the selection. Custom profiles inherit missing purposes from the project default, then the built-in config. Check the resolved routes on the ready screen.
+
+**Upgrading from 0.2.0.** Finish running commands and back up the store first. The first open upgrades SQLite from schema 14 to 17 or PostgreSQL from 7 to 10. Upgrade all clients sharing the store together. Older clients refuse newer schemas.
+
+Run `init` with your chosen provider to refresh unedited 0.2.0 entries. Review existing `policy.md` and `config-prompt.yaml` against the [shipped files](src/config). Save local changes before using `init --force`, which replaces the policy and selected entry files. To adopt the delivery question, set `apply: ask` in `.super-code/config-orchestration.yaml`. Update super-skills before adding `git-commit` to a route.
 
 ## Watch a job
 
@@ -63,7 +70,7 @@ The job preview shows which stages are complete (✓), current (▶), pending (�
 
 The **skills** column counts assignments. A job shows the lead's assignments. Preview or open an agent for the names. A ✓ beside a skill means a tool call referenced a file in it. Skills supplied directly in a prompt may need no file read.
 
-The store refreshes every two seconds. `≈` marks a token estimate, `≥` a lower bound on spending and **hit** the share of prompt tokens read from cache. A vendor may omit costs or report tokens only at the end. `watch --once` keeps the plain-text format for scripts.
+The store refreshes every two seconds. `≈` marks a token estimate, `≥` a lower bound on spending and **hit** the share of prompt tokens read from cache. A vendor may omit costs or report tokens only at the end. `watch --once` prints one plain line per active run, including `session_id` and any `native_session_ids` reported by the vendor. Use `sessions <N>` for completed work as well.
 
 ## The process, end to end
 
@@ -111,7 +118,7 @@ sequenceDiagram
 1. **Brief.** `start` saves the original request, lead metadata and selected config under `.super-code/jobs/<N>/`. It initializes Git if needed. The lead inspects the project and writes `brief.md` with the goal, scope, constraints, assumptions and observable acceptance criteria. It asks only about a material ambiguity or a decision that needs permission.
 2. **Plan.** `orchestrators --brief-file <job folder>/brief.md` writes `orchestrators.txt`. Small related changes share an orchestrator. Independent features can run in parallel.
 3. **Prepare.** `packets new <N>` creates one folder per feature. The lead writes `job.md` and `validation.yaml`. Each packet needs a required check that runs a command. `packets ready <N>` validates these files, checks the routes and skills, fits each task and records a hash of the reviewed setup. A changed input requires a fresh review. The default `confirm: none` starts work after showing this screen. With `confirm: person` the lead waits for explicit build approval.
-4. **Build.** `packets start <N>` snapshots the project and creates isolated worktrees. Orchestrators record a pattern and its reason, launch workers and run checks. Parallel writers get their own trees through `tree new` and `tree merge`. A required check must pass. Each negotiable needs a result or a reason. `packets wait <N>` reports any unfinished work. An orchestrator that exits early gets one more attempt in its existing tree.
+4. **Build.** `packets start <N>` snapshots the project and creates isolated worktrees. Orchestrators record a pattern and its reason, launch workers and run checks. Parallel writers get their own trees through `tree new` and `tree merge`. A required check must pass. Each negotiable needs a result or a reason. `packets wait <N>` reports any unfinished work. An ordinary unfinished attempt can be retried once. [Provider limits pause work](#recover-interrupted-work) without spending this retry.
 5. **Merge.** `packets merge <N>` combines the completed branches in order. Resolve any conflict in the reported worktree, then use `--continue`. A failed, blocked or unfinished task cannot count as a passing build.
 6. **Verify.** `packets verify <N>` reruns command checks on the combined tree. A failure seen only there can go to a repair agent within the configured limit. A validated commit records the checks, evidence and shortfalls.
 7. **Review.** A fresh cleanup orchestrator examines the change and records a plan. `clean keep` checks scope, tests, flagged comments and previously passing checks before keeping a change. The report puts unresolved issues first. `super-code clean <N>` resumes recorded progress after an interruption.
@@ -133,10 +140,11 @@ The default config has these purposes:
 | `tier-standard` | Implements a bounded change in known files and writes tests. |
 | `tier-strong` | Investigates ambiguous defects and handles work spanning several components. |
 | `tier-frontier` | Handles long migrations and difficult escalations. |
+| `tier-challenger` | Gives an independent review in a fresh context. |
 | `prompt-improve` | Rewrites a prompt when a major issue was found. |
 | `system-1` | Answers short questions against a JSON schema, including prompt checks. |
 
-Choose a tier for the task. The [default](src/config/default.yaml) and [mixed profile](src/config/codex-agy.yaml) give each purpose a vendor, model, effort and skills. Use `tier-challenger` for an independent review by another family. It falls back to `tier-frontier` if absent. A higher effort label has a vendor-specific meaning. Run `super-code vendors <vendor>` before changing it.
+Choose a tier for the task. The [default](src/config/default.yaml), [single-provider profiles](src/config/providers) and [Codex and Antigravity profile](src/config/codex-agy.yaml) set a vendor, model, effort and skills for each purpose. `tier-challenger` starts a fresh review and falls back to `tier-frontier` if omitted. Effort labels differ by vendor. Run `super-code vendors <vendor>` before changing a route.
 
 **Escalation.** A failed required check after a change advances the round. Resume with the failure output, then try a fresh worker at higher supported effort, move up a tier, and finally compare two independently checked candidates. The policy governs selection. The CLI records the evidence, enforces limits and names the next step. `loop.on_block: request` stops the job on a blocked requirement. `packet` stops only that feature. A workflow failure can raise a project halt. Resolve the reported fault, then use `super-code halt clear` at a terminal.
 
@@ -148,7 +156,7 @@ Choose a tier for the task. The [default](src/config/default.yaml) and [mixed pr
 
 The request, each packet and delegated worker prompts pass through the checks in `.super-code/config-prompt.yaml`, including delegated resumes. A major issue can trigger `prompt-improve`. The CLI rejects rewrites that lose or invent protected tokens or change a recognized restriction. It appends the receiver's fixed instructions afterwards. Structural checks cannot establish that every paraphrase means the same thing. Review the stored decision, original prompt and validation evidence. See the [prompt research notes](docs/prompt-research.md).
 
-A failed fit during `packets ready` halts preparation. A failed delegated check refuses the worker launch so its caller can fix the route and retry. On the initial request the lead receives the original with a warning. Internal schema decisions have fixed prompts and do not recursively trigger prompt checks. A standalone `run` defaults to appending model guidance and accepts `--fit-prompt improve`. A parent agent cannot skip the delegated check with `--fit-prompt none`.
+A failed fit during `packets ready` halts preparation. A detected provider limit pauses it for a retry. A failed delegated check refuses the worker launch so its caller can fix the route and retry. On the initial request the lead receives the original with a warning. Internal schema decisions have fixed prompts and do not recursively trigger prompt checks. A standalone `run` defaults to appending model guidance and accepts `--fit-prompt improve`. A parent agent cannot skip the delegated check with `--fit-prompt none`.
 
 ```sh
 super-code sessions 3
@@ -156,9 +164,36 @@ super-code message 12 "Keep the public interface unchanged and run the regressio
 super-code inbox --peek 12 --all
 ```
 
-`sessions` returns one JSON line per run in the job, including its parent, CLI, model, effort, vendor session ID when available and unread count. Use the Super Code **run number** for messages. A lead can address a live run. A recorded agent can address its own descendants. Agents check `super-code inbox` at task boundaries. Only reading the inbox acknowledges a message. `--peek` leaves it pending and `--all` includes read receipts. A receipt confirms delivery. Check the result separately.
+`sessions` returns one JSON line per run in the job, including finished and interrupted runs. It lists parent and `resumed_from` links, checkout, role, status, CLI, model, effort, vendor session ID when available, interruption reason and unread count. `native_session_ids` lists any child conversations reported by a vendor outside Super Code. Inspect them through the parent’s trace. Only recorded Super Code runs have a **run number** for messages. A lead can address a live run. A recorded agent can address its own descendants. Agents check `super-code inbox` at task boundaries. Only reading the inbox acknowledges a message. `--peek` leaves it pending and `--all` includes read receipts. A receipt confirms delivery. Check the result separately.
+
+`super-code sessions 3 --include-lead` also shows the interactive lead first with a null run number. `start` reads the selected host's ID when available through `CODEX_THREAD_ID`, [`CLAUDE_CODE_SESSION_ID`](https://code.claude.com/docs/en/env-vars) or [`ANTIGRAVITY_CONVERSATION_ID`](https://www.turboai.dev/docs/antigravity/env-vars/ANTIGRAVITY_CONVERSATION_ID). Some hosts expose the ID only to hooks. Use `start --session-id ID` to supply it explicitly. The monitor shows it in the lead's details.
 
 This is cooperative communication. A vendor may be busy or finish before polling. Use `packets stop <N>` to stop an active job. For a completed agent with a usable session and working directory, `super-code run --resume <RUN> "<follow-up>"` continues the session. Concurrent turns on an active session are refused.
+
+## Recover interrupted work
+
+When a provider reports a quota, context or turn limit, leave the worktrees and job folder in place. See [reliability checks](docs/reliability.md) for how the CLI protects them. Inspect the recorded output before spending another turn. A provider can stop before it supplies a session ID. The local run number still identifies its work.
+
+```sh
+super-code packets wait 3 --timeout 30
+super-code sessions 3
+super-code show 12 --events
+super-code inbox --peek 12 --all
+```
+
+After a quota resets, rerun the command for the interrupted stage. Super Code waits for an explicit retry. A full context can continue immediately in a fresh session.
+
+| Where it stopped | What to run |
+| --- | --- |
+| Fitting packet prompts | `super-code packets ready 3` |
+| Launch or a paused packet | `super-code packets start 3` then `super-code packets wait 3` |
+| A worker in an open packet, from its active orchestrator | `super-code run --resume 12 --summary "Inspect the diff and finish the pending check."` |
+| A repair on the combined tree | `super-code packets verify 3` |
+| Cleanup or conflict resolution during delivery | `super-code clean 3` |
+
+The next owner gets the original assignment, existing checkout and a guide to previous sessions. Check completed workers' reports and merge selected writer trees before judging the packet. A completed packet stays closed. A missing session ID on a limited run or a full context starts a new session with a link to the earlier run. For an expired vendor session, pass `--fresh` to `run --resume` or `packets start`. Give a fresh worker the pending task and point it at earlier evidence.
+
+Cleanup keeps interrupted edits in place. If an agent finishes with edits outside `clean keep`, inspect `clean/unsubmitted-<RUN>.patch` in the job folder. During local delivery, a failed resolution leaves `clean/rejected-<RUN>.patch`. If local changes block a checked resolution, look for `clean/replay-<COMMIT>.patch`. These last two patches include the replay from the original branch tip. Keep patches, prompts and transcripts private. Review a patch and run `git apply --check <path>` in a separate checkout before applying it.
 
 ## Git and delivery
 
@@ -177,6 +212,8 @@ With `apply: ask` the result is on `super-code/<N>/result` after the job's tempo
 
 PR choices require GitHub CLI authentication and a remote with `main`. A queued or blocked merge needs follow-up. The CLI reports the actual state. Existing projects may specify `apply: commit` to replay locally onto the starting branch, or `apply: none` to leave the merged worktree in place. `packets remove` protects the only remaining copy of work. Use `--force` only to deliberately discard a result.
 
+With `apply: commit`, the CLI records interrupted conflict resolution in `clean/replay.json`. Run `super-code clean JOB` to continue. If overlapping edits require a temporary stash, the CLI identifies that stash by its job and object ID and restores the staged changes as well as the working files. If Git cannot restore them cleanly, the report identifies the saved stash. Keep the job folder and scratch checkout until delivery finishes.
+
 ## Command reference
 
 Each command supports `--help`. Replace `<N>` with the job number and `<RUN>` with the run number.
@@ -184,7 +221,7 @@ Each command supports `--help`. Replace `<N>` with the job number and `<RUN>` wi
 ### Project commands
 
 ```
-super-code init [--profile codex-agy] [--database-url URL] [--vendor claude|codex|agy] [--force]   # make a project ready: store, configs, /super-code, AGENTS.md, check
+super-code init [--codex | --claude | --agy | --profile codex-agy] [--database-url URL] [--vendor claude|codex|agy] [--force]   # make a project ready: store, configs, /super-code, AGENTS.md, check
 super-code watch                             # a live tree of jobs and agents
 super-code codebase                          # a tree outline of the repository; --with-context adds each file's purpose
 super-code smells                            # every SMELL:, SAFETY:, WARNING: and HAZARD: comment, then the count
@@ -196,15 +233,15 @@ super-code vendors [VENDOR]                  # installed, version, models, effor
 ### Agent commands
 
 ```
-super-code start [--config NAME] "<request>"                 # what /super-code runs: fit, job folder, skills
+super-code start [--config NAME] [--session-id ID] "<request>"                 # what /super-code runs: fit, job folder, skills
 super-code orchestrators --brief-file FILE   # the lead: one label per orchestrator
 super-code packets new <N> | ready <N> | show <N> [--all]   # the lead: packets of job N
 super-code packets confirm <N> --hash <h> --said "Build it"   # only with confirm: person
-super-code packets start <N> | wait <N> [--timeout S] | stop <N>
+super-code packets start <N> [--fresh] | wait <N> [--timeout S] | stop <N>
 super-code packets merge <N> [--continue] | verify <N> [--config NAME] | remove <N> [--force]
 super-code clean <N> [--config NAME]         # resume cleanup
 super-code packets finish <N> keep|pr|pr-merge|merge
-super-code sessions <N>
+super-code sessions <N> [--include-lead]
 super-code message <RUN> "<text>"
 super-code inbox [--peek <RUN>] [--all]
 super-code run --tier <tier> [--summary] [--skills a,b] [--effort <level>] --label "<task>" "<prompt>"
@@ -214,7 +251,7 @@ super-code check fail <N-ID> --reason "<why>" | block <M-ID> --reason "<why>"
 super-code tree new [--label L] | merge <PATH>              # the orchestrator: a worktree per writer
 super-code run --purpose <purpose> [--config NAME] [--label "<few words>"] [--cwd DIR] "<prompt>"
 super-code run ... --prompt-file FILE        # or pipe the prompt on stdin
-super-code run --resume <RUN> "<prompt>"     # continue the vendor session of a recorded run
+super-code run --resume <RUN> [--fresh] "<prompt>"   # continue a recorded run in its checkout
 super-code decision --prompt "<text>" --format '<JSON Schema>' [--label WORDS] [--config NAME]
 super-code watch --once                      # one line per run in progress
 super-code config list | check
@@ -225,7 +262,7 @@ super-code halt show [--all] | raise <CODE> "<message>"
 
 Super Code looks for the nearest `.super-code` directory, then the Git root, then the current directory. Nested projects can keep their own settings. `--store` or `SUPER_CODE_STORE` identifies the SQLite store. Jobs record a project location for children in other worktrees so they share the original configuration and database.
 
-`init` writes missing configs, checks the skill names and installs entry commands. It updates the managed codebase section of `AGENTS.md`, preserves other content and imports that file from `CLAUDE.md`. Use `--vendor` to install a specific vendor's entry. A generated entry already present with different content is preserved unless you pass `--force`.
+`init` writes missing configs, checks the skill names and installs entry commands. It updates the managed codebase section of `AGENTS.md`, preserves other content and sets up the `CLAUDE.md` import for Claude or a mixed install. Use `--vendor` to install a specific vendor's entry. Unedited 0.2.0 entries upgrade automatically. Edited entries require `--force`, which also replaces the project's policy. Routing files keep their contents.
 
 | Vendor | File | Typed as | What happens before the model reads it |
 | --- | --- | --- | --- |
@@ -243,7 +280,7 @@ Super Code looks for the nearest `.super-code` directory, then the Git root, the
 
 **Check.** The packet comes from `SUPER_CODE_PACKET` or `--packet DIR`. `check run` runs the checks that have a command, in the tree under test, with `sh -c`, and prints `M2 fail: exit 101 (expected 0)` and the last 30 lines of output for each failure. `check pass` refuses a check that has a command, and evidence that names no place. `check fail` takes only a negotiable, `check block` only a must. `check done` runs every command again and accepts the job only when every must passes and every negotiable has a result.
 
-`packets start` runs the confirmed packets in detached CLI sessions and returns a JSON line per packet with its run and worktree. If startup fails partway, fix the cause and repeat `packets start`. Already started packets retain their trees. `packets wait` tells the lead whether to repeat the command after an unfinished attempt. `packets show` displays the recorded setup.
+`packets start` runs the confirmed packets in detached CLI sessions and returns a JSON line per packet with its run and worktree. If startup fails partway, fix the cause and repeat `packets start`. Already started packets retain their trees. A paused packet resumes in place. Work that passed its final checks stays closed. `packets wait` tells the lead whether to repeat the command after an unfinished attempt. `packets show` displays the recorded setup.
 
 `packets merge` reports any files excluded by the configured new-file rules. `packets verify` reports the commit, outcomes and any unresolved shortfalls. See [Git and delivery](#git-and-delivery) for the final choices.
 
@@ -288,7 +325,7 @@ Use `super-code config list` to see project configs and `super-code config check
 | `tool_call` | `id`, `name`, `input` |
 | `tool_result` | `id`, `output`, `is_error` |
 | `error` | `message` |
-| `result` | `run`, `status` (`completed`, `failed`, `killed`), `exit_code`, `session_id`, `model`, `final_message`, `usage`, `cost_usd`, `duration_ms` |
+| `result` | `run`, `status` (`completed`, `failed`, `killed`), `exit_code`, `session_id`, `model`, `final_message`, `usage`, `cost_usd`, `duration_ms`, optional `interruption` (`capacity`, `context` or `turn_limit`) |
 
 `usage` holds `input_tokens` (cached tokens left out), `output_tokens`, `cache_read_tokens`, `cache_write_tokens` and `reasoning_tokens` (part of `output_tokens`); `null` means the vendor did not say.
 

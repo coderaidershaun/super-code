@@ -1,6 +1,5 @@
-//! Provides `super-code tree`, a worktree for each parallel writer inside one
-//! orchestrator's packet and the merge of its work back, to support parallel
-//! workers so that no two writers ever share one folder.
+//! Provides writer worktrees and merges, to support parallel work so that each worker can edit
+//! in its own folder.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -80,6 +79,7 @@ fn packet_of(cwd: &Path, options: &TreeOptions) -> Result<(Store, PacketRecord, 
 /// store and of stdout.
 pub fn run(cwd: &Path, options: &TreeOptions) -> Result<(), Error> {
     let (store, packet, tree) = packet_of(cwd, options)?;
+    let _lock = packet.lock_current(&store)?;
     let failed = |error: GitError| halt::raise(&store, "worktree-failed", &error.to_string());
     let project =
         crate::packets::project_of_packet(Path::new(&packet.dir)).ok_or(Error::NoPacket)?;
@@ -89,6 +89,7 @@ pub fn run(cwd: &Path, options: &TreeOptions) -> Result<(), Error> {
     artefacts::require(&place, &top, &root, &packet.id)?;
     match &options.action {
         Action::New { label } => {
+            super::run::writers_idle(&store, &packet, &[&root])?;
             let folder = git::trees_root(&top).join(&packet.job);
             // Making the folder is what takes the name: two writers asked for
             // at once each get their own, where a count of the folders there
@@ -136,6 +137,7 @@ pub fn run(cwd: &Path, options: &TreeOptions) -> Result<(), Error> {
             }
             let name = branch.rsplit('/').next().ok_or(Error::NoPacket)?;
             artefacts::require(&place, &top, &path, name)?;
+            super::run::writers_idle(&store, &packet, &[&root, &path])?;
             let never = crate::config::orchestration::never_of(&project);
             let message = format!("super-code: the work of {branch}");
             git::commit_all(&path, &message, &never).map_err(failed)?;

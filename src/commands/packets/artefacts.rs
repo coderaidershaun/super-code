@@ -67,12 +67,56 @@ pub(in crate::commands) fn open(
 ) -> Result<(), Error> {
     let dir = place.dir.join("worktrees");
     fs::create_dir_all(&dir).map_err(io(&dir))?;
-    if file(&place.dir, name).exists() {
+    let receipt = file(&place.dir, name);
+    if receipt.try_exists().map_err(io(&receipt))? {
         return require(place, top, tree, name);
     }
     let branch = format!("super-code/{}/{name}", place.job);
-    git::add_worktree(top, tree, &branch, base).map_err(|error| worktree_failed(store, &error))?;
-    remember(&place.dir, name, tree, base)
+    // Git creates the branch and checkout in a subprocess. Reserve only
+    // an empty location and a new branch. If the launcher dies before
+    // collecting the result, the next launch can verify both against it.
+    let pending_name = format!("{name}.creating");
+    let pending = file(&place.dir, &pending_name);
+    fs::create_dir_all(tree).map_err(io(tree))?;
+    if !pending.try_exists().map_err(io(&pending))? {
+        let branch_ref = format!("refs/heads/{branch}");
+        if fs::symlink_metadata(tree).map_err(io(tree))?.is_symlink()
+            || fs::read_dir(tree)
+                .map_err(io(tree))?
+                .next()
+                .transpose()
+                .map_err(io(tree))?
+                .is_some()
+            || git::git(top, &["rev-parse", "--verify", "-q", &branch_ref]).is_ok()
+        {
+            return Err(job_error(
+                &place.job,
+                &format!("the worktree or branch {branch} already exists without a receipt"),
+            ));
+        }
+        remember(&place.dir, &pending_name, tree, base)?;
+    }
+    let reserved = read(&pending)?;
+    if reserved.tip != base || fs::canonicalize(tree).map_err(io(tree))? != reserved.path {
+        return Err(job_error(
+            &place.job,
+            "the pending checkout has a different base or location",
+        ));
+    }
+    if !tree.join(".git").try_exists().map_err(io(tree))? {
+        git::add_worktree(top, tree, &branch, base)
+            .map_err(|error| worktree_failed(store, &error))?;
+    }
+    require_checkout(place, top, tree, name, &reserved)?;
+    let tip =
+        git::git(tree, &["rev-parse", "HEAD"]).map_err(|error| worktree_failed(store, &error))?;
+    if tip != base {
+        return Err(job_error(
+            &place.job,
+            "the pending checkout moved from the job's base",
+        ));
+    }
+    fs::rename(&pending, &receipt).map_err(io(&receipt))
 }
 
 /// Refuse an unrelated repository, a moved worktree or a branch switched
@@ -83,8 +127,18 @@ pub(in crate::commands) fn require(
     tree: &Path,
     name: &str,
 ) -> Result<(), Error> {
-    let branch = format!("refs/heads/super-code/{}/{name}", place.job);
     let stored = read(&file(&place.dir, name))?;
+    require_checkout(place, top, tree, name, &stored)
+}
+
+fn require_checkout(
+    place: &JobPlace,
+    top: &Path,
+    tree: &Path,
+    name: &str,
+    stored: &Receipt,
+) -> Result<(), Error> {
+    let branch = format!("refs/heads/super-code/{}/{name}", place.job);
     let common = |dir: &Path| {
         git::git(
             dir,

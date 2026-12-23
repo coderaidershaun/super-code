@@ -59,10 +59,13 @@ pub(super) fn prepare(
     requested: Option<FitMode>,
     prompt: &str,
 ) -> Result<(String, Option<serde_json::Value>), Error> {
+    let managed = plan.packet_owner.is_some()
+        || plan.step.is_some()
+        || plan.purpose == super::CLEAN_ORCHESTRATION;
     let delegated = crate::halt::calling_run().is_some()
-        || (plan.job.is_some()
-            && (plan.session.is_some()
-                || plan.purpose.starts_with("tier-") && plan.step.is_none()));
+        || (!managed
+            && plan.job.is_some()
+            && (plan.session.is_some() || plan.purpose.starts_with("tier-")));
     let mode = if delegated {
         FitMode::Improve
     } else {
@@ -81,7 +84,8 @@ pub(super) fn prepare(
              Read `super-code inbox` before starting, between work stages and before reporting. \
              Follow updates within the assigned scope. If you delegate, use only `super-code run`, \
              never native subagents. Use `super-code sessions` to find job runs and \
-             `super-code message <RUN> <TEXT>` to steer active descendants.\n\n{text}",
+             `super-code message <RUN> <TEXT>` to steer active descendants. \
+             Check finished work with `super-code show <RUN>`. Report interrupted runs and pending checks.\n\n{text}",
             plan.vendor.facts().binary,
             plan.model,
             plan.effort.as_str()

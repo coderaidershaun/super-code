@@ -4,17 +4,11 @@
 pub mod data;
 mod demo;
 mod draw;
-mod facts;
 mod nav;
 mod once;
-mod readable;
-mod rows;
-mod summary;
-mod theme;
 mod tree;
-mod view;
-mod workflow;
 
+use draw::{view, workflow};
 pub use nav::Node;
 
 use std::io::IsTerminal;
@@ -56,8 +50,9 @@ total arrives. Some vendors provide counts only at the end or omit them entirely
 
 Elsewhere, or with --once: one line for each run in progress: purpose, label, run, status,
 vendor, model, effort, then job and packet when it has them, the orchestrator of a packet
-also pattern, musts and negotiables passed, and round; then elapsed_s, parent (the run
-whose agent started it), skills (✓ before each opened), tokens_from (turns while the counts are a tally, end
+also pattern, musts and negotiables passed, and round. Next come elapsed_s, session_id, native_session_ids when reported,
+parent (the run whose agent started it), skills (✓ before each opened),
+tokens_from (turns while the counts are a tally, end
 once they are the vendor's total), tokens_input, tokens_output, cost_usd. `-` stands for
 not yet known. An open halt comes first as a HALT line; a stopped request keeps a line
 with what was blocked and why.

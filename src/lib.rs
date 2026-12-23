@@ -6,6 +6,7 @@ pub mod config;
 pub mod error;
 pub mod halt;
 pub mod packets;
+mod process;
 pub mod skills;
 pub mod store;
 pub mod vendors;

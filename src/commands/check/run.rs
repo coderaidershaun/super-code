@@ -1,6 +1,5 @@
-//! Provides the running of a packet's command checks, the block of a must and
-//! the end of a job, to support a loop the CLI counts so that no agent can call a
-//! job done while a must fails.
+//! Provides command checks and packet outcomes, to support bounded retries so that the CLI
+//! counts attempts and enforces blocking.
 
 use super::super::stdout::print_to_stdout;
 use super::{PacketPlace, refused, rounds};
@@ -128,6 +127,8 @@ pub(super) fn done(place: &PacketPlace) -> Result<(), Error> {
     halt::refuse_if_open(&place.store)?;
     place.refuse_unless_working()?;
     place.refuse_unless_orchestrator()?;
+    let _lock = place.packet.lock_current(&place.store)?;
+    crate::commands::run::writers_idle(&place.store, &place.packet, &[])?;
     crate::commands::packets::artefacts::writers_done(&place.store, &place.packet)?;
     let before = rounds::tree_hash(&place.tree);
     let ran = run_all(place, &[], "done")?;

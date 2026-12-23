@@ -1,6 +1,5 @@
-//! Provides the running of one command check by super-code itself, to support
-//! validation that no agent can report on its own so that an exit status, not an
-//! agent's word, decides a command check.
+//! Provides execution of validation commands, to support independent checks so that the CLI
+//! judges the exit status and output itself.
 
 use std::fs::{self, File};
 use std::io;
@@ -78,7 +77,7 @@ pub fn run_check(check: &Check, place: &Place<'_>) -> io::Result<Outcome> {
             break Some(status);
         }
         if started.elapsed() >= timeout {
-            kill_group(child.id());
+            crate::process::kill_group(&child)?;
             child.wait()?;
             break None;
         }
@@ -130,16 +129,6 @@ fn judge(expect: Option<&Expect>, exit: Option<i32>, output: &str) -> Option<Str
         return Some(format!("the output has `{found}`"));
     }
     None
-}
-
-fn kill_group(pid: u32) {
-    // A group that is gone already is what stopping wants.
-    let sent = Command::new("kill")
-        .args(["-s", "KILL", "--", &format!("-{pid}")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    drop(sent);
 }
 
 /// The last `limit` bytes of `text`, cut at a character boundary.

@@ -13,7 +13,12 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn raise_halt(&self, code: &str, message: &str, run: Option<i64>) -> Result<i64, Error> {
+    pub(in crate::store) fn raise_halt(
+        &self,
+        code: &str,
+        message: &str,
+        run: Option<i64>,
+    ) -> Result<i64, Error> {
         let inserted = self.connection.execute(
             &format!(
                 "INSERT INTO halt (code, message, raised_by_run, raised_at) \
@@ -30,7 +35,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn halts(&self, all: bool) -> Result<Vec<OpenHalt>, Error> {
+    pub(in crate::store) fn halts(&self, all: bool) -> Result<Vec<OpenHalt>, Error> {
         let query = "SELECT * FROM halt WHERE ?1 OR cleared_at IS NULL ORDER BY id";
         self.rows(query, params![all], |row| rows::halt(row))
     }
@@ -39,7 +44,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn open_halt(&self) -> Result<Option<OpenHalt>, Error> {
+    pub(in crate::store) fn open_halt(&self) -> Result<Option<OpenHalt>, Error> {
         Ok(self.halts(false)?.into_iter().next())
     }
 
@@ -47,7 +52,7 @@ impl Sqlite {
     ///
     /// # Errors
     /// [`Error::Store`] if SQLite fails.
-    pub fn clear_halt(&self, id: i64) -> Result<bool, Error> {
+    pub(in crate::store) fn clear_halt(&self, id: i64) -> Result<bool, Error> {
         let cleared = self.connection.execute(
             &format!("UPDATE halt SET cleared_at = {NOW} WHERE id = ?1 AND cleared_at IS NULL"),
             params![id],

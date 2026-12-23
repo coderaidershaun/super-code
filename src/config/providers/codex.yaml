@@ -1,0 +1,68 @@
+# Complete codex routes. Check models with `super-code vendors codex`.
+# The interactive lead stays in the session that started the job.
+
+code-lead:
+  vendor: codex
+  model: gpt-6.2-sol
+  effort: high
+  skills: [agent-prompt-validation]
+
+code-orchestration:
+  vendor: codex
+  model: gpt-6.2-sol
+  effort: medium
+  skills: []
+
+code-clean-orchestration:
+  vendor: codex
+  model: gpt-6.2-sol
+  effort: medium
+  skills: []
+
+git-commit:
+  vendor: codex
+  model: gpt-6-luna
+  effort: high
+  skills: [git-commit]
+
+tier-small:
+  vendor: codex
+  model: gpt-6-luna
+  effort: high
+  skills: []
+
+tier-standard:
+  vendor: codex
+  model: gpt-6.2-sol
+  effort: medium
+  skills: []
+
+tier-strong:
+  vendor: codex
+  model: gpt-6.2-sol
+  effort: high
+  skills: []
+
+tier-frontier:
+  vendor: codex
+  model: gpt-6.3-astra
+  effort: medium
+  skills: []
+
+tier-challenger:
+  vendor: codex
+  model: gpt-6.2-sol
+  effort: high
+  skills: []
+
+prompt-improve:
+  vendor: codex
+  model: gpt-6.2-sol
+  effort: medium
+  skills: []
+
+system-1:
+  vendor: codex
+  model: gpt-6-luna
+  effort: high
+  skills: []

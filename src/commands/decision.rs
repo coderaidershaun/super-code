@@ -1,6 +1,5 @@
-//! Provides `super-code decision`, a small answer held to a JSON Schema, to support
-//! agents that need a decision and not a piece of work so that the answer can be
-//! read by a program whichever vendor gave it.
+//! Provides JSON Schema checks for vendor replies, to support structured decisions so that
+//! callers can parse the answer from any provider.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,7 +10,7 @@ use serde_json::{Deserializer, Value};
 
 use super::config::configs_of;
 use super::profile;
-use super::run::prompt::read_prompt;
+use super::run::read_prompt;
 use super::run::{Execution, Finished, JOB_VARIABLE, Plan, execute};
 use super::stdout::print_line_to_stdout;
 use super::store_options::StoreOptions;
@@ -102,7 +101,7 @@ pub struct DecisionOptions {
     #[arg(long, value_name = "FILE", conflicts_with = "format")]
     format_file: Option<PathBuf>,
 
-    /// The config to read the purpose system-1 from [default: default]
+    /// The config to read the purpose system-1 from [default: inherited or local selection]
     #[arg(long, value_name = "NAME")]
     config: Option<String>,
 
@@ -140,7 +139,7 @@ pub fn run(cwd: &Path, options: DecisionOptions) -> Result<(), Error> {
             purpose: PURPOSE,
             label: options.label.as_deref(),
             step: Some(step::ASK),
-            config: &profile::inherited(options.config.as_deref()),
+            config: &profile::inherited(profile::project(cwd, &store), options.config.as_deref())?,
             text: &text,
             schema: &schema,
             retries: options.retries,
@@ -214,6 +213,17 @@ pub(in crate::commands) fn decide(
             .ok()
             .filter(|job| !job.is_empty())
     });
+    // A decision uses an isolated directory, but its caller still owns
+    // the run. A packet stop must reach a classifier or improver as well.
+    let packet = super::run::inherited_packet(store)?;
+    if let (Some(packet), Some(job)) = (&packet, &job)
+        && packet.job != *job
+    {
+        return Err(Error::CheckRefused {
+            reason: "the decision belongs to another job".to_owned(),
+        });
+    }
+    let job = job.or_else(|| packet.as_ref().map(|p| p.job.clone()));
     let mut previous: Option<Finished> = None;
     for attempt in 0..=ask.retries {
         let label = attempt_label(ask.label, attempt);
@@ -235,7 +245,9 @@ pub(in crate::commands) fn decide(
             cwd: scratch.work.clone(),
             session: previous.as_ref().and_then(|run| run.session_id.clone()),
             job: job.clone(),
-            packet: None,
+            packet: packet.clone(),
+            packet_owner: None,
+            checkpoint_after: None,
         };
         let finished = execute(Execution {
             store,

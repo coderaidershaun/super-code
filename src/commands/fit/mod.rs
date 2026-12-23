@@ -1,6 +1,5 @@
-//! Provides the step that fits a prompt to the agent that receives it, to support
-//! models that read prompts differently so that a vague prompt is improved for its
-//! reader and a clear one goes through unchanged.
+//! Provides prompt fitting for the chosen model, to support clear delegation so that only
+//! prompts that need help are rewritten.
 
 mod guard;
 mod text;
@@ -17,11 +16,11 @@ use crate::error::Error;
 use crate::store::Store;
 
 /// The purpose whose agent rewrites a prompt that needs improving.
-pub const IMPROVE_PURPOSE: &str = "prompt-improve";
+pub(super) const IMPROVE_PURPOSE: &str = "prompt-improve";
 
 /// How `super-code run` fits the prompt of a new sub-agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum FitMode {
+pub(super) enum FitMode {
     /// Send the prompt as given.
     None,
     /// Add the fixed texts the notes name for the model, with no model call.
