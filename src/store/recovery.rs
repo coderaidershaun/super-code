@@ -2,6 +2,7 @@
 //! so that sessions, downtime and watch agree on which work continued.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -9,6 +10,35 @@ use serde::Serialize;
 use super::{RunRecord, Session, millis_of, records::utc};
 use crate::error::Error;
 use crate::vendors::Interruption;
+
+impl super::records::NewRun<'_> {
+    // A writing helper needs exclusivity against every potential writer.
+    // Ordinary runs can still share a checkout with each other. Registration
+    // holds the store lock even when a vendor outlives its recorder.
+    pub(super) fn check_writer(&self, run: i64, cwd: &str) -> Result<(), Error> {
+        fn workspace(path: &Path) -> &Path {
+            path.ancestors()
+                .find(|p| p.join(".git").exists())
+                .unwrap_or(path)
+        }
+        let target = workspace(Path::new(self.cwd));
+        let active = workspace(Path::new(cwd));
+        if target.starts_with(active) || active.starts_with(target) {
+            return Err(Error::CheckRefused {
+                reason: format!(
+                    "helper workspace {cwd} is busy with run {run}. Use a separate checkout"
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn ended_lead(parent: i64) -> Error {
+    Error::CheckRefused {
+        reason: format!("code-lead run {parent} ended before helper registration"),
+    }
+}
 
 pub(super) fn already_continued(previous: i64, next: i64) -> Error {
     Error::CheckRefused {

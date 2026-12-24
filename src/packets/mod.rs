@@ -1,6 +1,5 @@
-//! Provides the packet of each orchestrator — its job, fitted prompt and validation —
-//! as files in the job folder, to support starting orchestrators deterministically so
-//! that every orchestrator is held to what the person confirmed.
+//! Provides the task, prompt and checks in each packet, to support repeatable
+//! launches so that each orchestrator receives the confirmed assignment.
 
 pub mod coverage;
 pub mod flags;

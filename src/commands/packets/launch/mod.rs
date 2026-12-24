@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::screen::{Setup, job_hash, recorded_setup};
+use super::screen::{Review, Setup, recorded_setup};
 use super::{JobPlace, job_error, packets_of};
 use crate::commands::orchestration::checked_table;
 use crate::commands::run::packet_work;
@@ -18,7 +18,7 @@ use crate::config::orchestration::Confirm;
 use crate::config::policy;
 use crate::error::Error;
 use crate::halt;
-use crate::packets::{FITTED_FILE, VALIDATION_FILE, git};
+use crate::packets::{FITTED_FILE, git};
 use crate::store::{JobField, PacketField, PacketRecord, Session, Store};
 use owner::start_one;
 pub(in crate::commands) use wait::settled_status;
@@ -71,14 +71,16 @@ fn refuse_unless_startable(
         return Err(job_error(&place.job, "it has started already"));
     }
     for packet in packets {
-        let validation = Path::new(&packet.dir).join(VALIDATION_FILE);
-        if !validation.is_file() || !Path::new(&packet.dir).join(FITTED_FILE).is_file() {
-            let message = format!("packet {} lacks a file it was made ready with", packet.dir);
-            return Err(halt::raise(store, "packet-missing", &message));
+        if !Path::new(&packet.dir).join(FITTED_FILE).is_file() {
+            let message = format!(
+                "packet-missing: {}/{} is missing. {again}",
+                packet.dir, FITTED_FILE
+            );
+            return Err(job_error(&place.job, &message));
         }
-        super::confirmed_validation(store, packet)?;
+        super::confirmed_validation(packet)?;
     }
-    if job_hash(place, packets) != confirmed {
+    if Review::read(place, packets)?.hash != confirmed {
         return Err(job_error(
             &place.job,
             &format!("its files changed since `packets ready` showed them; {again}"),

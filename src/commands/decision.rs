@@ -32,6 +32,7 @@ pub mod step {
     pub const COUNT_ORCHESTRATORS: &str = "count-orchestrators";
     /// An agent's own question, through `super-code decision`.
     pub const ASK: &str = "ask";
+    pub(in crate::commands) const REVIEW_VALIDATION: &str = "review-validation";
 }
 
 /// `text` cut to at most `limit` characters, with `…` as its last when cut.
@@ -272,7 +273,7 @@ pub(in crate::commands) fn decide(
             prompt_fit: None,
         })?;
 
-        let fault = match answer_of(&finished, &validator) {
+        let fault = match answer_of(&finished, &validator, ask.step) {
             Ok(answer) => {
                 return Ok(Decided {
                     answer,
@@ -333,9 +334,33 @@ fn schema_text(options: &DecisionOptions) -> Result<String, Error> {
     }
 }
 
+/// Parse the whole response before converting to a generic JSON value. A generic
+/// parser would keep only the last of two conflicting approval fields.
+pub(in crate::commands) fn review_verdict(raw: &str) -> Result<(bool, String), &'static str> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Verdict {
+        approve: bool,
+        reason: String,
+    }
+    if !raw.trim_start().starts_with('{') {
+        return Err("Invalid review");
+    }
+    let verdict: Verdict = serde_json::from_str(raw).map_err(|_| "Invalid review")?;
+    let reason = verdict.reason.trim();
+    if reason.is_empty() {
+        return Err("No reason provided");
+    }
+    Ok((verdict.approve, reason.to_owned()))
+}
+
 /// The JSON value of a run's last message when it fits the schema, else why
 /// there is none, in words the agent can act on.
-fn answer_of(finished: &Finished, validator: &Validator) -> Result<Value, String> {
+fn answer_of(
+    finished: &Finished,
+    validator: &Validator,
+    step: Option<&str>,
+) -> Result<Value, String> {
     if finished.status != Status::Completed {
         let status = finished.status.as_str();
         return Err(match &finished.last_error {
@@ -344,7 +369,14 @@ fn answer_of(finished: &Finished, validator: &Validator) -> Result<Value, String
         });
     }
     let message = finished.final_message.as_deref().unwrap_or_default();
-    let Some(answer) = json_in(message) else {
+    // A rejection might quote an example of approval in its explanation.
+    let answer = if step == Some(step::REVIEW_VALIDATION) {
+        let (approve, reason) = review_verdict(message)?;
+        Some(serde_json::json!({ "approve": approve, "reason": reason }))
+    } else {
+        json_in(message)
+    };
+    let Some(answer) = answer else {
         return Err("the answer holds no JSON value".to_owned());
     };
     let faults: Vec<String> = validator

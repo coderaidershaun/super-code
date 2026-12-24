@@ -1,6 +1,5 @@
-//! Provides the scope of a job's clean-up — the files the job changed, and the flags no
-//! change may remove — to support a clean-up held to the job's own code so that it never
-//! grows into a change nobody validated or asked for.
+//! Provides the changed files and protected warnings, to support cleanup
+//! so that each job stays within its validated scope.
 
 use std::path::Path;
 

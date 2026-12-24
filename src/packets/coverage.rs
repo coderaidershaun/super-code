@@ -1,7 +1,5 @@
-//! Provides line coverage read from the report of a coverage tool — LCOV, or a Go cover
-//! profile — and carried across a change by its diff, to support a clean-up that may
-//! remove tests only while every line they ran is still run so that a program, not an
-//! agent, says whether coverage held.
+//! Provides LCOV and Go coverage comparisons across a diff, to support test cleanup
+//! so that removing a test cannot leave a previously covered line untested.
 
 use std::collections::{BTreeMap, BTreeSet};
 

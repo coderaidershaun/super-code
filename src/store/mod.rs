@@ -103,6 +103,7 @@ impl MailFilter {
 /// One project's records, in whichever back end its place names.
 pub struct Store {
     backend: Backend,
+    reviewing: Vec<(i64, String)>,
     place: Place,
     project: Project,
     /// Where the records are, for a person: the file, or the database
@@ -186,8 +187,6 @@ operations! {
     fn raise_halt(&self, code: &str, message: &str, run: Option<i64>) -> Result<i64, Error>;
     /// The halts not yet cleared, oldest first; with `all`, every halt.
     fn halts(&self, all: bool) -> Result<Vec<OpenHalt>, Error>;
-    /// Clears a halt; false when there is no open halt with that id.
-    fn clear_halt(&self, id: i64) -> Result<bool, Error>;
     /// Records a step of a clean-up, in place of an earlier record of the same step.
     fn set_clean_step(&self, step: &NewCleanStep<'_>) -> Result<(), Error>;
     /// The recorded steps of a job's clean-up, in order.
@@ -362,18 +361,6 @@ impl Store {
         Ok(())
     }
 
-    /// A waiter may only settle the attempt it actually inspected.
-    pub(crate) fn transition_packet(
-        &self,
-        packet: &PacketRecord,
-        next: &str,
-    ) -> Result<bool, Error> {
-        match &self.backend {
-            Backend::Sqlite(records) => records.transition_packet(packet, next),
-            Backend::Postgres(records) => records.transition_packet(packet, next),
-        }
-    }
-
     pub(crate) fn transition_job(
         &self,
         job: &str,
@@ -416,6 +403,7 @@ impl Store {
         };
         let store = Store {
             backend,
+            reviewing: Vec::new(),
             place,
             project: Project { id, repo, host },
             shown,

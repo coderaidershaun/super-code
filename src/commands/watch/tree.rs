@@ -60,6 +60,68 @@ pub struct ScreenRow {
 }
 
 impl WatchData {
+    pub(super) fn run_state<'a>(&self, run: &'a RunRecord) -> &'a str {
+        let job = run.job.as_deref().and_then(|id| self.job(id));
+        let packet = job.and_then(|job| {
+            job.packets
+                .iter()
+                .find(|p| run.packet.as_ref() == Some(&p.id) || p.run == Some(run.run))
+        });
+        self.activity.run_state(
+            run,
+            job.and_then(|job| job.status.as_deref()),
+            packet.map(|p| p.status.as_str()),
+        )
+    }
+
+    /// Count each resumed agent once and scope its activity to the open branch.
+    pub(super) fn agents(&self, at: Option<&Node>) -> Box<dyn Iterator<Item = &RunRecord> + '_> {
+        let Some(at) = at else {
+            return Box::new(
+                self.runs
+                    .iter()
+                    .filter(|run| self.activity.recovery.current(run.run) == run.run),
+            );
+        };
+        let selected =
+            std::iter::once(at.clone()).chain(self.below(at).into_iter().map(|(node, _)| node));
+        Box::new(selected.filter_map(|node| match node {
+            Node::Run(id) => self.current(id),
+            _ => None,
+        }))
+    }
+
+    pub fn is_live(&self, node: &Node) -> bool {
+        match node {
+            Node::Run(id) => self
+                .current(*id)
+                .is_some_and(|run| self.run_state(run) == "running"),
+            Node::Lead(_) => false,
+            _ => self
+                .agents(Some(node))
+                .any(|run| self.run_state(run) == "running"),
+        }
+    }
+
+    /// A held folder can outlast the last recorder. Keep it and the path
+    /// to any open agent accessible while filtering.
+    pub(super) fn has_open_work(&self, node: &Node) -> bool {
+        match node {
+            Node::Master(_) => self
+                .children(Some(node))
+                .iter()
+                .any(|child| self.has_open_work(child)),
+            Node::Job(id)
+                if self.job(id).is_some_and(|job| {
+                    matches!(job.status.as_deref(), Some("busy" | "stopping"))
+                }) =>
+            {
+                true
+            }
+            _ => self.agents(Some(node)).any(|run| run.status == "running"),
+        }
+    }
+
     pub(super) fn current(&self, id: i64) -> Option<&RunRecord> {
         self.run(self.activity.recovery.current(id))
     }
@@ -247,6 +309,12 @@ impl WatchData {
         let Some(run) = self.run(*id) else {
             return Kind::Helper;
         };
+        if run.step.as_deref() == Some(crate::commands::decision::step::REVIEW_VALIDATION) {
+            return Kind::Decision;
+        }
+        if crate::commands::run::is_helper_step(run.step.as_deref()) {
+            return Kind::Helper;
+        }
         match run.purpose.as_str() {
             "code-lead" if run.step.as_deref() == Some(crate::commands::run::PLAN) => {
                 return Kind::CodeLead;

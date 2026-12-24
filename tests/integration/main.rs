@@ -30,5 +30,6 @@ mod stop;
 mod support;
 mod tokens;
 mod trees;
+mod validation;
 mod walkthrough;
 mod watch;

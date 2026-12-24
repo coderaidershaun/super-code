@@ -1,6 +1,5 @@
-//! Provides `super-code packets new`, one packet folder for each orchestrator of a
-//! job, to support the lead writing each orchestrator's job and validation so that
-//! every packet starts from the same format and rules.
+//! Provides `super-code packets new`, to support dividing a job among owners
+//! so that every assignment starts with the same task and validation templates.
 
 use std::fs;
 use std::path::Path;

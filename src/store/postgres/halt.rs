@@ -61,21 +61,20 @@ impl Postgres {
         self.rows(sql, &[self.project(), &all], rows::halt)
     }
 
-    /// The oldest halt not yet cleared, if any.
-    ///
-    /// # Errors
-    /// The errors of the store.
-    pub(in crate::store) fn open_halt(&self) -> Result<Option<OpenHalt>, Error> {
-        Ok(self.halts(false)?.into_iter().next())
-    }
-
-    /// Marks one halt cleared. Returns false when it was not open.
-    ///
-    /// # Errors
-    /// The errors of the store.
-    pub(in crate::store) fn clear_halt(&self, id: i64) -> Result<bool, Error> {
-        let sql = "UPDATE halt SET cleared_at = now() \
-                   WHERE project = $1 AND id = $2 AND cleared_at IS NULL";
-        Ok(self.change(sql, &[self.project(), &id])? == 1)
+    pub(in crate::store) fn clear_halts(&self, ids: &[i64], note: &str) -> Result<bool, Error> {
+        let sql = "UPDATE halt SET cleared_at = now(), message = message || $3 \
+                   WHERE project = $1 AND id = ANY($2) AND cleared_at IS NULL";
+        self.write_once(|tx| {
+            // Keep the outcome of a stale review in the outer transaction
+            // even when we must undo the entire group at this savepoint.
+            let mut group = tx.transaction()?;
+            let count = group.execute(sql, &[self.project(), &ids, &note])?;
+            if count != ids.len() as u64 {
+                group.rollback()?;
+                return Ok(false);
+            }
+            group.commit()?;
+            Ok(true)
+        })
     }
 }

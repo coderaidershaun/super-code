@@ -8,6 +8,22 @@ use crate::halt;
 use crate::packets::runner::{Outcome, Place, run_locked};
 use crate::packets::validation::{Check, Level};
 
+/// A launch failure gives no verdict on the work. Let the caller fix its
+/// checkout and retry without stopping other jobs in the project.
+pub(in crate::commands) fn run_command(
+    packet: &str,
+    check: &Check,
+    place: &Place<'_>,
+    lock: &std::fs::File,
+) -> Result<Outcome, Error> {
+    run_locked(check, place, lock).map_err(|source| Error::CheckLaunch {
+        packet: packet.into(),
+        check: check.id.clone(),
+        tree: place.tree.to_owned(),
+        source,
+    })
+}
+
 /// The most lines of a failed command's output shown to the agent.
 const SHOWN_LINES: usize = 30;
 
@@ -55,10 +71,7 @@ fn run_all(
     };
     let mut ran = Vec::new();
     for (_, check) in chosen {
-        let outcome = run_locked(check, &where_, lock).map_err(|error| {
-            let message = format!("{}: {} cannot run: {error}", place.packet.id, check.id);
-            halt::raise(&place.store, "check-cannot-run", &message)
-        })?;
+        let outcome = run_command(&place.packet.id, check, &where_, lock)?;
         let result = if outcome.passed { "pass" } else { "fail" };
         let record = place.record(&check.id, result, &outcome.evidence(), "cli", phase)?;
         ran.push(Ran {
@@ -90,7 +103,7 @@ pub(super) fn report(ran: &[Ran]) -> String {
 }
 
 /// # Errors
-/// [`Error::CheckRefused`], the halt `check-cannot-run`, and the errors of the
+/// [`Error::CheckRefused`], [`Error::CheckLaunch`], and the errors of the
 /// store and of stdout.
 pub(super) fn run_checks(place: &PacketPlace, ids: &[String]) -> Result<(), Error> {
     halt::refuse_if_open(&place.store)?;

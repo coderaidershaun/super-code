@@ -120,7 +120,7 @@ fn done_requires_passing_musts_and_a_record_for_each_negotiable() {
 }
 
 #[test]
-fn blocked_packets_stop_recording_and_changed_or_missing_validation_halts_work() {
+fn blocked_packets_stop_recording_but_validation_faults_stay_local() {
     let fake = ready(VALIDATION);
     assert_eq!(
         said(&fake, &["block", "M1", "--reason", "grep is gone"]),
@@ -139,8 +139,20 @@ fn blocked_packets_stop_recording_and_changed_or_missing_validation_halts_work()
         } else {
             std::fs::write(path, VALIDATION.replace("hello", "hullo")).unwrap();
         }
-        let halt = check(&fake, &["list"]).assert().code(3);
-        assert!(stderr_of(halt.get_output()).starts_with(&format!("super-code HALT: {reason}: ")));
+        let failure = check(&fake, &["list"]).assert().code(1);
+        assert_has(&stderr_of(failure.get_output()), &[reason, "check restore"]);
+        assert_eq!(fake.stdout_of(&["halt", "show"]), "");
+        fake.in_packet("o2", &["check", "run"]).assert().success();
+        assert_has(&said(&fake, &["restore"]), &["restored", "validation.yaml"]);
+        assert_eq!(fake.read_job("o1/validation.yaml"), VALIDATION);
+        assert_has(&said(&fake, &["list"]), &["id=M1"]);
+        if reason == "validation-changed" {
+            let hash = super_code::packets::sha256(VALIDATION.replace("hello", "hullo").as_bytes());
+            assert_eq!(
+                fake.read_job(&format!("o1/validation-{hash}.yaml")),
+                VALIDATION.replace("hello", "hullo")
+            );
+        }
     }
 }
 

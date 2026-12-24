@@ -181,14 +181,17 @@ fn lines(
                     "review" => "needs review",
                     "unapplied" => "result not applied",
                     "ready" => "ready for delivery",
-                    other => other,
+                    "busy" => "locked · workflow holds the job folder",
+                    other => super::view::state_label(other),
                 };
                 (label, format!("{mark} {status}"), style)
             }
             "request" if full_name => continue,
             "packet" if preview && matches!(node, Node::Job(_)) => break,
             "assigned" | "files opened" if preview => continue,
-            "stopped" | "shortfall" | "recorder" | "interruption" => (label, value, theme::halt()),
+            "validation" | "stopped" | "shortfall" | "recorder" | "interruption" => {
+                (label, value, theme::halt())
+            }
             "inbox" | "resume" => (label, value, theme::accent()),
             "assigned" => {
                 let count = match node {
@@ -252,17 +255,20 @@ fn lines(
                     })
                     .peekable();
                 if active.peek().is_some() {
-                    lines.push(Line::styled("Live agents", theme::header()));
+                    lines.push(Line::styled("Open agents", theme::header()));
                 }
                 for run in active.take(3) {
                     let name = run.label.as_deref().unwrap_or(&run.purpose);
-                    let label = format!("● #{}", run.run);
+                    let state = data.run_state(run);
+                    let (mark, style) = theme::activity_mark(state);
+                    let label = format!("{mark} #{}", run.run);
                     let task = format!(
-                        "{}  ·  {}",
+                        "{} · {} · {}",
+                        super::view::state_label(state),
                         name,
                         super::view::duration_text(run.elapsed_ms)
                     );
-                    push_fact(&mut lines, width, &label, &task, theme::live(true).1);
+                    push_fact(&mut lines, width, &label, &task, style);
                 }
             }
         }

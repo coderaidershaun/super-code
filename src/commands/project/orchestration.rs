@@ -10,7 +10,7 @@ use crate::config::orchestration::Table;
 use crate::config::policy;
 use crate::error::Error;
 use crate::halt;
-use crate::store::{PacketField, PacketRecord, Store};
+use crate::store::{PacketRecord, Store};
 
 /// The table, or the halt that a faulty table or a faulty policy raises:
 /// every orchestrator works by both, so neither starts work while it is wrong.
@@ -98,12 +98,7 @@ pub(in crate::commands) fn record_pattern(
         "reason": chosen.reason,
         "at": crate::store::now_utc(),
     });
-    store.set_packet(
-        &packet.job,
-        &packet.id,
-        PacketField::Decision,
-        &record.to_string(),
-    )
+    store.save_decision(packet, &record)
 }
 
 /// The additions of the recorded pattern.

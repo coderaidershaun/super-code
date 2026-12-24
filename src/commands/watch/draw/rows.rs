@@ -57,10 +57,10 @@ fn columns(inner: u16, home: bool, model_width: u16) -> Vec<(Column, u16)> {
         kept.push((Column::Skills, 6));
         room -= 6 + COLUMN_SPACING;
     }
-    let state = room.saturating_sub(8).clamp(1, 11);
+    let state = room.saturating_sub(8).clamp(1, 13);
     kept.push((Column::State, state));
     room = room.saturating_sub(state + COLUMN_SPACING);
-    let name_min = if inner >= 64 { 27 } else { 22 };
+    let name_min = if inner >= 64 { 25 } else { 20 };
     let tokens_width = 7;
     let model_room = room.saturating_sub(name_min + tokens_width + 2 * COLUMN_SPACING);
     for (column, width) in [
@@ -103,7 +103,7 @@ fn state_span(row: &RowText) -> Span<'static> {
         Kind::Master | Kind::Job | Kind::Lead => theme::job_status(&row.state),
         _ => theme::run_status(&row.state),
     };
-    let state = &row.state;
+    let state = super::view::state_label(&row.state);
     Span::styled(format!("{glyph} {state}"), style)
 }
 
@@ -251,7 +251,7 @@ pub(super) fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &N
     };
     let mut heading = Line::styled(format!(" {title} "), theme::accent());
     if nav.filter.live {
-        heading.push_span(Span::styled(" ● Live only ", theme::live(true).1));
+        heading.push_span(Span::styled(" Open only ", theme::accent()));
     }
     if !nav.filter.query.is_empty() {
         let room = usize::from(area.width).saturating_sub(heading.width() + 14);

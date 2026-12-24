@@ -164,6 +164,9 @@ fn the_table_keeps_its_selection_while_the_summary_pages_and_resizes() {
     check_store_recovery();
     check_master_navigation();
     check_compact_values();
+    check_completed_parent();
+    check_delivered_job();
+    check_unavailable_validation();
 }
 
 fn check_master_navigation() {
@@ -247,6 +250,74 @@ fn check_compact_values() {
         ["…", "orchestrator billing", "worker tests"]
     );
     assert_eq!(fit_crumbs(&crumbs, 10), ["worker te…"]);
+}
+
+fn check_completed_parent() {
+    let mut data = demo::sample(demo::BUILD);
+    data.runs.iter_mut().find(|r| r.run == 4).unwrap().status = "completed".into();
+    let mut screen = Screen::new(data);
+    screen.keys("\na");
+    assert_eq!(screen.nav.rows.len(), 2);
+    let tree = screen.render(80, 24);
+    assert!(!screen.data.is_live(&Node::Run(4)));
+    let row = tree.lines().find(|row| row.contains("orch Word")).unwrap();
+    assert!(row.contains("completed") && !row.contains('●'), "{row}");
+    screen.keys("\n");
+    contains(
+        &screen.render(80, 24),
+        &["1 live", "✓ completed", "CLI and tests"],
+    );
+    screen.keys("g\nj\n");
+    let leaf = screen.render(80, 24);
+    assert!(!leaf.contains("live"), "{leaf}");
+}
+
+fn check_delivered_job() {
+    let mut data = demo::sample(8);
+    data.runs[0].status = "running".into();
+    data.jobs[0].status = Some("wrapping_up".into());
+    data.details.get_mut("1").unwrap().phase = Some("finished".into());
+    assert_eq!(data.running_count(), 0);
+    let mut screen = Screen::new(data);
+    for width in [40, 80, 150] {
+        let home = screen.render(width, 32);
+        contains(&home, &["wrapping up", "8/8", "Merged"]);
+        assert!(!home.contains('●'), "{home}");
+    }
+    screen.keys("a\na");
+    let tree = screen.render(80, 32);
+    contains(&tree, &["wrapping up", "0 at work", "worker [critic]"]);
+    assert!(!tree.contains('●'), "{tree}");
+}
+
+fn check_unavailable_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(crate::packets::VALIDATION_FILE);
+    for issue in ["missing", "invalid", "changed", "unreadable"] {
+        match issue {
+            "missing" => (),
+            "unreadable" => {
+                std::fs::remove_file(&path).unwrap();
+                std::fs::create_dir(&path).unwrap();
+            }
+            _ => std::fs::write(&path, b"bad yaml").unwrap(),
+        }
+        let hash = (issue == "changed").then_some("original");
+        let reason = crate::commands::watch::validation::read(&path, hash).err();
+        assert_eq!(reason, Some(issue));
+        let mut data = demo::sample(8);
+        let packet = &mut data.jobs[0].packets[0];
+        packet.validation_issue = reason;
+        packet.musts = None;
+        packet.checks.clear();
+        let mut screen = Screen::new(data);
+        contains(
+            &screen.render(80, 35),
+            &["validation", issue, "Counts hidden"],
+        );
+        screen.keys("\n/#4\n\n");
+        contains(&screen.pages(80), &["validation", issue, "Counts hidden"]);
+    }
 }
 
 #[path = "workflow_tests.rs"]

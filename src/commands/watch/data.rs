@@ -11,7 +11,7 @@ use super::super::{chosen, orchestration};
 use super::activity::{Activity, View};
 use super::nav::Node;
 use crate::error::Error;
-use crate::packets::{VALIDATION_FILE, read_validation, validation::Level};
+use crate::packets::{VALIDATION_FILE, validation::Level};
 use crate::store::watch::JobUsage;
 use crate::store::{PacketRecord, RunRecord, Store};
 
@@ -110,6 +110,7 @@ pub struct Decided {
 /// One orchestrator's packet of a job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PacketData {
+    pub validation_issue: Option<&'static str>,
     pub id: String,
     pub label: String,
     pub status: String,
@@ -364,9 +365,8 @@ impl WatchData {
     }
 
     pub fn running_count(&self) -> usize {
-        self.runs
-            .iter()
-            .filter(|run| run.status == "running")
+        self.agents(None)
+            .filter(|run| self.run_state(run) == "running")
             .count()
     }
 }
@@ -406,6 +406,7 @@ fn first_line_of(file: &Path) -> Option<String> {
 /// counted round. Missing validation differs from a list with no checks.
 #[derive(Debug, Default)]
 pub(super) struct CheckSummary {
+    pub unavailable: Option<&'static str>,
     pub musts: Option<(usize, usize)>,
     pub negotiables: Option<(usize, usize)>,
     pub checks: Vec<String>,
@@ -421,24 +422,30 @@ impl CheckSummary {
             summary.round = summary.round.max(record.counted);
             latest.insert(record.check_id.as_str(), record.result.as_str());
         }
-        if let Ok(validation) = read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)) {
-            let mut required = 0;
-            let mut optional = 0;
-            for (level, check) in validation.checks() {
-                let result = latest.get(check.id.as_str()).copied().unwrap_or("none yet");
-                if result == "pass" {
-                    match level {
-                        Level::Must => required += 1,
-                        Level::Negotiable => optional += 1,
-                    }
-                }
-                summary
-                    .checks
-                    .push(format!("{} {} {result}", check.id, level.as_str()));
+        let path = Path::new(&packet.dir).join(VALIDATION_FILE);
+        let validation = match super::validation::read(&path, packet.validation_hash.as_deref()) {
+            Ok(validation) => validation,
+            Err(reason) => {
+                summary.unavailable = Some(reason);
+                return Ok(summary);
             }
-            summary.musts = Some((required, validation.must.len()));
-            summary.negotiables = Some((optional, validation.negotiable.len()));
+        };
+        let mut required = 0;
+        let mut optional = 0;
+        for (level, check) in validation.checks() {
+            let result = latest.get(check.id.as_str()).copied().unwrap_or("none yet");
+            if result == "pass" {
+                match level {
+                    Level::Must => required += 1,
+                    Level::Negotiable => optional += 1,
+                }
+            }
+            summary
+                .checks
+                .push(format!("{} {} {result}", check.id, level.as_str()));
         }
+        summary.musts = Some((required, validation.must.len()));
+        summary.negotiables = Some((optional, validation.negotiable.len()));
         Ok(summary)
     }
 }
@@ -466,6 +473,7 @@ fn packet_data(store: &Store, packet: PacketRecord) -> Result<PacketData, Error>
         })
     });
     Ok(PacketData {
+        validation_issue: summary.unavailable,
         step_ups: store.step_ups(&packet.job, &packet.id)?,
         decided,
         run: packet.run_id,

@@ -12,6 +12,7 @@ pub(super) fn task(run: &RunRecord) -> Option<&'static str> {
     match run.step.as_deref()? {
         step::FIT_REQUEST => Some("Lead request"),
         step::FIT_JOB => Some("Task brief"),
+        step::REVIEW_VALIDATION if run.label.is_none() => Some("Validation checks"),
         step::FIT_PROMPT => Some("Worker prompt"),
         step::COUNT_ORCHESTRATORS => Some("Split by feature"),
         "git-commit" => Some("Name the change"),
@@ -22,6 +23,9 @@ pub(super) fn task(run: &RunRecord) -> Option<&'static str> {
 /// Only interpret the schemas of known steps. A caller's own question can
 /// return any JSON, even fields that happen to have one of these names.
 pub(super) fn answer(run: &RunRecord, text: &str) -> String {
+    if run.step.as_deref() == Some(step::REVIEW_VALIDATION) {
+        return super::super::validation::review(run);
+    }
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         // A long rewrite may be cut in the middle of an escaped JSON string.
         if run.purpose == "prompt-improve" && text.starts_with('{') {

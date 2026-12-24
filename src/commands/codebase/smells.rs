@@ -1,6 +1,5 @@
-//! Provides `super-code smells`, every flag comment left in the source files, to
-//! support a person who wants the problems the clean-up labelled and could not
-//! resolve, so that all of them are found again in one call.
+//! Provides `super-code smells`, to support cleanup review so that remaining
+//! flag comments can be found in a single listing.
 
 use std::fs;
 use std::path::Path;

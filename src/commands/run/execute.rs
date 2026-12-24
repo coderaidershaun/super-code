@@ -80,7 +80,9 @@ fn prepare(execution: &mut Execution<'_>) -> Result<Prepared, Error> {
         cwd: &plan.cwd,
         session: plan.session.as_deref(),
         answer_schema: execution.answer_schema,
-        no_subagents: plan.job.is_some()
+        no_subagents: plan.is_helper()
+            || plan.is_validation_review()
+            || plan.job.is_some()
             || halt::calling_run().is_some()
             || [ORCHESTRATION, CLEAN_ORCHESTRATION].contains(&plan.purpose.as_str()),
     };
@@ -273,6 +275,12 @@ impl Prepared {
 /// one place; and the job and packet it works for.
 fn environment(store: &Store, run: i64, plan: &Plan) -> Result<Vec<(String, String)>, Error> {
     let mut set = vec![(halt::RUN_VARIABLE.to_owned(), run.to_string())];
+    if plan.is_helper() {
+        set.push((super::HELPER_VARIABLE.into(), run.to_string()));
+    }
+    if plan.is_validation_review() {
+        set.push((super::REVIEW_VARIABLE.into(), run.to_string()));
+    }
     set.push((profile::VARIABLE.to_owned(), plan.config.clone()));
     for (name, value) in store.child_environment() {
         set.push((name.to_owned(), value));

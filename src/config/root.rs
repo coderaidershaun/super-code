@@ -1,6 +1,5 @@
-//! Provides the one project root that every command works from, to support a
-//! `super-code` run from any subfolder so that it finds the project's configs
-//! and store instead of making new ones where it stands.
+//! Provides project root discovery, to support commands in subfolders
+//! so that each command finds the same config and store.
 
 use std::path::{Path, PathBuf};
 

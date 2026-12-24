@@ -1,6 +1,5 @@
-//! Provides the two switches of the orchestration table, who approves a build and
-//! how its result is delivered, to support unattended work so that the person can
-//! choose how it reaches main after seeing the result.
+//! Provides build and delivery settings, to support unattended work so that
+//! projects can choose when a person approves a launch or delivery.
 
 use serde::Deserialize;
 

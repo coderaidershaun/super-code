@@ -101,6 +101,15 @@ pub enum Error {
     #[error("refused: {reason}")]
     CheckRefused { reason: String },
 
+    #[error("check-cannot-run: {packet} {check} in {}. Fix the checkout or command environment and retry", tree.display())]
+    CheckLaunch {
+        packet: String,
+        check: String,
+        tree: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("{text}")]
     NotDone { text: String },
 

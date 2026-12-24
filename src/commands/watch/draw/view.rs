@@ -21,10 +21,10 @@ pub struct RowText {
     pub name: String,
     /// An orchestrator's pattern and additions, `fan-out+critic`, shown after its name.
     pub pattern: Option<String>,
-    /// The word in front of the name in place of the kind's: a decision's step.
+    /// The step or assignment shown in place of the general kind.
     pub word: Option<&'static str>,
     pub state: String,
-    /// The row, or a run below it, is at work.
+    /// A completed agent keeps its own state while its children work.
     pub is_live: bool,
     /// The model that ran, without `claude-`, else `-`.
     pub model: String,
@@ -38,6 +38,14 @@ pub struct RowText {
     pub detail: String,
     /// The number assigned, including skills the run has not opened.
     pub skill_count: Option<usize>,
+}
+
+pub(in crate::commands::watch) fn state_label(status: &str) -> &str {
+    match status {
+        "wrapping_up" => "wrapping up",
+        "busy" => "locked",
+        other => other,
+    }
 }
 
 pub(in crate::commands::watch) fn dash() -> String {
@@ -179,12 +187,13 @@ pub(in crate::commands::watch) fn skills_of<'a>(
     (assigned, files)
 }
 
-/// The word for the step of the workflow a decision belongs to, in place of
-/// `decision`; `None` for a run that is no decision of a known step.
 pub(in crate::commands::watch) fn step_word(run: &RunRecord) -> Option<&'static str> {
     use crate::commands::decision::step;
     match run.step.as_deref()? {
         "git-commit" => Some("commit"),
+        crate::store::NewRun::HELPER_WRITE => Some("helper (write)"),
+        crate::store::NewRun::HELPER => Some("helper (read)"),
+        step::REVIEW_VALIDATION => Some("review"),
         step::FIT_REQUEST | step::FIT_JOB | step::FIT_PROMPT => {
             Some(if run.purpose == "prompt-improve" {
                 "rewrite"
@@ -210,6 +219,9 @@ pub(in crate::commands::watch) fn step_sentence(run: &RunRecord) -> Option<Strin
             "Leads this job from the brief through packet work and verification.".to_owned()
         }
         "git-commit" => "Suggests a subject for the verified changes.".to_owned(),
+        step::REVIEW_VALIDATION => {
+            "Independently reviews a proposed validation decision.".to_owned()
+        }
         step::FIT_REQUEST => fit("your request", "the lead"),
         step::FIT_JOB => fit("the brief", "its orchestrator"),
         step::FIT_PROMPT => fit("this prompt", "its agent"),
@@ -220,21 +232,6 @@ pub(in crate::commands::watch) fn step_sentence(run: &RunRecord) -> Option<Strin
 }
 
 impl WatchData {
-    /// True while the node or a run below it is at work.
-    pub fn is_live(&self, node: &Node) -> bool {
-        let running = |node: &Node| match node {
-            Node::Run(id) => self.current(*id).is_some_and(|run| run.status == "running"),
-            Node::Job(id) => {
-                self.activity.live(id)
-                    || self.job(id).is_some_and(|job| {
-                        matches!(job.status.as_deref(), Some("busy" | "stopping"))
-                    })
-            }
-            _ => false,
-        };
-        running(node) || self.below(node).iter().any(|(node, _)| running(node))
-    }
-
     /// The row of `node`, `None` when the data does not hold it.
     pub fn row_text(&self, node: &Node) -> Option<RowText> {
         match node {
@@ -311,7 +308,7 @@ impl WatchData {
                         .and_then(|packet| packet.decided.as_ref())
                         .map(|decided| decided.tag.clone()),
                     state: self.run_state(run).to_owned(),
-                    is_live: self.is_live(node),
+                    is_live: self.run_state(run) == "running",
                     model: short_model(model_of(run)).to_owned(),
                     time: duration_text(self.active_ms(*id)),
                     tokens: total_text(&spent),

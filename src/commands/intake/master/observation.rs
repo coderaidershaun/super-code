@@ -48,13 +48,16 @@ impl Observation {
         &mut self,
         job: &JobRecord,
         sessions: &[Session],
-        presence: Presence,
+        presence: Presence<'_>,
     ) {
         self.status.clone_from(&job.status);
         let phase = job.status.as_str();
         let planning = phase == "written" && presence.master.is_some();
         if check_packets(phase) && (phase != "merged" || !all_finished(&self.packets)) {
-            self.observe_build(sessions, presence.live.is_some_and(|live| live.packets));
+            let building = presence
+                .live
+                .is_some_and(|live| live.building(&self.packets));
+            self.observe_build(sessions, building);
         } else if presence.check_turn(phase) {
             self.observe_turns(job, sessions, planning);
         } else if planning {
@@ -64,11 +67,13 @@ impl Observation {
             self.observe_lead(sessions, presence.live.is_some());
         }
         let unapplied = self.unapplied();
-        let current = match presence.unavailable(job, unapplied) {
+        let current = match presence.unavailable(job, &self.packets, unapplied) {
             Some(Stage::Stopping) => "stopping",
             Some(Stage::Stopped) => "stopped",
             Some(Stage::Orphaned) => "orphaned",
             Some(Stage::Busy) => "busy",
+            Some(Stage::WrappingUp) => "wrapping_up",
+            Some(Stage::Pausing) => "pausing",
             Some(Stage::Missing) => "missing",
             _ if phase == "finished" && unapplied => "not_applied",
             _ => return,

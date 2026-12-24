@@ -130,6 +130,45 @@ fn check_incomplete_tree(mut data: WatchData) {
     assert!(screen.render(100, 24).contains("custom"));
     screen.press(Enter);
     assert!(screen.render(80, 24).contains("agent #6"));
+    for step in ["helper", "helper-write"] {
+        screen.data.runs[0].step = Some(step.into());
+        assert_eq!(screen.data.kind(&Run(6)), Kind::Helper);
+    }
+    screen.data.runs[0].step = Some("review-validation".into());
+    assert_eq!(screen.data.kind(&Run(6)), Kind::Decision);
+    let approve = r#"{"approve":true,"reason":"Matched"}"#;
+    let clipped = format!("{approve:<400}");
+    for (state, message, expected) in [
+        ("completed", approve, "Approve · Matched"),
+        (
+            "completed",
+            r#"{"approve":false,"reason":"Missing evidence"}"#,
+            "Reject · Missing evidence",
+        ),
+        ("failed", approve, "No verdict"),
+        (
+            "completed",
+            r#"{"approve":true,"reason":"Attached","extra":1}"#,
+            "Invalid review",
+        ),
+        (
+            "completed",
+            r#"{"approve":true,"reason":"  "}"#,
+            "No reason",
+        ),
+        (
+            "completed",
+            "{\"approve\":true,\"reason\":\"a\nb\"}",
+            "Invalid review",
+        ),
+        ("completed", &clipped, "Review preview incomplete"),
+    ] {
+        screen.data.runs[0].status = state.into();
+        screen.data.runs[0].final_message = Some(message.into());
+        let text = screen.render(80, 24);
+        assert!(text.contains(expected), "{text}");
+        assert_eq!(text.contains("Approve ·"), expected.starts_with("Approve"));
+    }
 }
 
 #[path = "draw_tests.rs"]

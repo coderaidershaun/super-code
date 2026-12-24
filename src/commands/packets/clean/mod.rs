@@ -362,7 +362,7 @@ impl<'a> Cleanup<'a> {
 ///
 /// # Errors
 /// [`Error::Job`] before the validated commit; the halts `worktree-failed`,
-/// `clean-run-failed`, `check-cannot-run` and `config-orchestration-invalid`;
+/// `clean-run-failed` and `config-orchestration-invalid`, or [`Error::CheckLaunch`],
 /// and the errors of the store.
 pub(super) fn clean(
     place: &JobPlace,

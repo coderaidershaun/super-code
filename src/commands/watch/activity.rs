@@ -54,22 +54,48 @@ impl Activity {
             }
             if let Some(job) = &run.job {
                 let live = activity.live_jobs.entry(job.clone()).or_default();
-                if run.step.as_deref() == Some(PLAN) {
-                    live.lead = Some(run.run);
-                }
-                live.packets |= run.packet.is_some();
+                let lead = run.step.as_deref() == Some(PLAN)
+                    && run.purpose == crate::commands::start::LEAD
+                    && run.parent.is_none()
+                    && run.packet.is_none();
+                live.track(
+                    lead.then_some(run.run),
+                    run.packet.as_deref(),
+                    run.interruption,
+                );
                 live.orphaned |= missing;
             }
         }
         Ok(activity)
     }
 
-    pub(super) fn live(&self, job: &str) -> bool {
-        self.live_jobs.contains_key(job)
+    /// A run can still hold its checkout after the job or its packet was accepted.
+    pub(super) fn run_state<'a>(
+        &self,
+        run: &'a RunRecord,
+        job_status: Option<&str>,
+        packet_status: Option<&str>,
+    ) -> &'a str {
+        if self.missing_recorders.contains(&run.run) {
+            "orphaned"
+        } else if run.status == "running" && job_status == Some("stopping") {
+            "stopping"
+        } else if run.status == "running" && run.interruption.is_some() {
+            "pausing"
+        } else if run.status == "running"
+            && (job_status == Some("wrapping_up")
+                || packet_status.is_some_and(crate::commands::packets::finished))
+        {
+            "wrapping_up"
+        } else if run.interruption.is_some() {
+            "paused"
+        } else {
+            &run.status
+        }
     }
 
-    pub(super) fn building(&self, job: &str) -> bool {
-        self.live_jobs.get(job).is_some_and(|live| live.packets)
+    pub(super) fn live(&self, job: &str) -> bool {
+        self.live_jobs.contains_key(job)
     }
 
     pub(super) fn lead(&self, job: &str) -> Option<i64> {
@@ -93,13 +119,17 @@ impl Activity {
         view: View,
     ) -> Result<Observation, Error> {
         let phase = job.status.as_str();
-        let live = self.live(&job.id);
-        let active = self.live_jobs.get(&job.id).copied().unwrap_or_default();
+        let active = self.live_jobs.get(&job.id);
+        let live = active.is_some();
         let member = self.members.get(&job.id);
         let planning = phase == "written" && member.is_some();
         let check_packets = check_packets(phase);
         // A stop closes the job before every packet writer has drained.
-        let packets = if view == View::Terminal || check_packets || planning || active.packets {
+        let packets = if view == View::Terminal
+            || check_packets
+            || planning
+            || active.is_some_and(LiveJob::has_packets)
+        {
             store.packets(&job.id)?
         } else {
             Vec::new()
@@ -120,16 +150,27 @@ impl Activity {
                 _ => false,
             });
         let held = member.is_some_and(|m| m.stopped);
-        let inspect = !live && (member.is_some() || phase == "stopped");
+
+        // A historical folder can become unreadable without affecting other
+        // jobs. Recovery still needs a successful lock check before proceeding.
+        let folder = if live {
+            Folder::Available
+        } else {
+            match Folder::inspect(Path::new(&job.dir)) {
+                Ok(folder) => folder,
+                Err(Error::Io { .. }) => {
+                    let mut unavailable = Observation::new(packets, steps, &[]);
+                    unavailable.status = "unavailable".into();
+                    return Ok(unavailable);
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let presence = Presence {
             master: member.map(|m| m.master),
             held,
-            live: self.live_jobs.get(&job.id).copied(),
-            folder: if inspect {
-                Folder::inspect(Path::new(&job.dir))?
-            } else {
-                Folder::Available
-            },
+            live: active,
+            folder,
         };
         let sessions = if stale || presence.check_turn(phase) || presence.check_lead(phase) {
             store.sessions(&job.id)?

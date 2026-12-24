@@ -10,6 +10,7 @@ mod status;
 
 pub(in crate::commands) use observation::Observation;
 pub(in crate::commands) use presence::{Folder, LiveJob, Presence, check_packets};
+pub(in crate::commands) use status::active_state;
 
 use std::fs;
 use std::path::{Path, PathBuf};

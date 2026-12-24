@@ -1,6 +1,5 @@
-//! Provides `super-code codebase`, which reads the source files of the working
-//! directory, to support an agent new to a repository so that it finds its way
-//! around in one call.
+//! Provides `super-code codebase`, to support repository navigation
+//! so that a new agent can see the code layout in one call.
 
 pub mod agents_md;
 mod language;

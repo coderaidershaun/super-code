@@ -1,6 +1,8 @@
 //! Provides end-to-end tests of timeouts, signals and halts, to support stopping
 //! a run so that its tools stop too and its record survives.
 
+mod validation;
+
 use std::process::{Command, Stdio};
 use std::time::Instant;
 

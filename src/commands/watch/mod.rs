@@ -9,6 +9,7 @@ mod nav;
 mod once;
 mod tree;
 mod usage;
+mod validation;
 
 use draw::{view, workflow};
 pub use nav::Node;
@@ -45,21 +46,27 @@ A ✓ beside a skill means a tool call referenced one of its files.
 
 Move with ↑ ↓ or k j. Enter opens the selection, Esc goes back and g goes home.
 Press / to filter this list by name, model, state, skill or #run. Press Enter
-to keep the matches or Esc to clear. Press a to toggle live work only.
+to keep the matches or Esc to clear. Press a to show only open agents, locked
+jobs and their parents.
 Space previews agents as you move. Tab expands or restores the summary.
 Scroll with [ ] or Page Up and Page Down. When a summary fills the screen,
 ↑ ↓ also scroll. Press ? for help or q to quit.
 
-The screen refreshes every 2 seconds. A ● marks a row with work in progress,
-including child agents. A ≈ marks a live token estimate until the vendor's final
+The screen refreshes every 2 seconds. A ● marks active work. Counts cover the
+open branch. Wrapping up means work was recorded and an agent has yet to exit.
+Pausing means an interruption was requested and the agent has yet to exit.
+A locked job has a busy folder and no live agent. Unavailable means the folder
+lock could not be checked. A ≈ marks an estimate until the final
 total arrives. Some vendors provide counts only at the end or omit them entirely.
 
 In a pipe or with --once, an open halt comes first as a HALT line. Each live run has
 one line with purpose, label, run, status, vendor, model, effort, then job and packet
 when present. Packet owners also show pattern, musts and negotiables passed, and round.
-Master assignments include master and assignment. A code-lead shows job_status as it
-supervises planning, packet work and verification. A missing recorder is flagged while
-its process group is still reserved. Next come elapsed_s, session_id, native_session_ids
+Master assignments include master and assignment. Runs include step, job_status
+and packet_status when known. If the displayed states differ from the stored ones,
+job_recorded_status preserves the job outcome and recorded_status=running the process
+state. When counts are unavailable, validation gives the reason (changed, missing,
+unreadable or invalid). A missing recorder is flagged while its process group is still reserved. Next come elapsed_s, session_id, native_session_ids
 when reported, parent (the run whose agent started it), skills (✓ before each opened),
 tokens_from (turns for an estimate, end for the vendor total), tokens_input, tokens_output
 and cost_usd. The agent number stays fixed across turns. A continuation includes
@@ -67,8 +74,7 @@ resumed_from, and after a pause, recovered_from and downtime_ms. `-` means unkno
 
 Masters awaiting a first assignment have their own line. Job lines show idle
 assignments, interruptions, pending lead mail and stops. Inspect earlier interruptions
-with super-code downtime <JOB>. Stopping
-means a run or workflow step is still draining. Use super-code inbox --lead <JOB> to
+with super-code downtime <JOB>. Stopping means a run or workflow step is still draining. Use super-code inbox --lead <JOB> to
 read mail and super-code master resume <MASTER> --release-stop to release a stopped master.
 
 On a terminal, a store that cannot be read shows as a STORE line above the rows, with

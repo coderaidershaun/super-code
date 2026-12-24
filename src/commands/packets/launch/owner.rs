@@ -38,7 +38,7 @@ fn fixed_text(packet: &PacketRecord, brief: &Path, tree: &Path, policy: &str) ->
 You are the orchestrator of this job. Agents do the work. You start them, read their work, and judge it against the validation file. You do not write the work yourself; a small fix also goes to a worker, by resuming its run.{earlier}
 
 Files:
-- Validation: {packet}/{VALIDATION_FILE}. Do not change it.
+- Validation: {packet}/{VALIDATION_FILE}. Never edit it. Run `super-code check list` for the effective commands.
 - The whole request, for context only: {brief}.
 - Your worktree: {tree}. All work happens in it.
 
@@ -50,10 +50,15 @@ Loop:
 1. Read `super-code sessions {job} --include-lead` and `super-code show <RUN>` for prior results. Start or resume only outstanding work.
 2. When they end, run `super-code check run`. Super-code runs every check that has a command.
 3. For each check without a command, read the work. IF it passes, THEN run `super-code check pass <ID> --evidence \"<path:line, or command and output>\"`.
-4. IF a must fails, THEN give the failure back, as the policy says. Go to step 2.
+4. IF a must fails, THEN distinguish a work defect from a command defect. Send work defects back to the worker. For a proven command defect use the independent review below. Go to step 2.
 5. IF a negotiable cannot pass, THEN run `super-code check fail <ID> --reason \"<why>\"`. Continue.
 6. Wait for workers to exit. Inspect and merge the selected writer trees. Run `super-code check done`. IF it lists open checks, THEN go to step 2.
 Do this loop UNTIL `super-code check done` accepts the job, OR a must is blocked.
+
+Validation recovery:
+- IF validation is missing or edited, THEN run `super-code check restore` and retry. For check-cannot-run, fix the environment or checkout and retry.
+- IF a recorded command failure proves a faulty check in automatically confirmed work, THEN use `super-code check repair <ID> --run <command> --reason <why> --evidence <path:line and observation or backticked command and output>`. Keep the requirement intact. The CLI asks a fresh reviewer. Only after approval, rerun the check and report the review number. A declined review cannot waive a must.
+- IF the review is interrupted, THEN report the interruption and preserve evidence. Once the cause is resolved, rerun the check and request a fresh review for a confirmed defect. Never resume a reviewer as a worker.
 
 Stops:
 - IF a required dependency prevents you from continuing, THEN report pending work and preserve edits first. Run `super-code pause database` for a database outage or use `access`, `network`, `capacity` or `unavailable` for the matching cause. This ends your turn.

@@ -29,6 +29,8 @@ pub(in crate::commands) enum Stage {
     Confirmed,
     Partial,
     Building,
+    WrappingUp,
+    Pausing,
     Collect,
     Paused,
     Failed,
@@ -63,7 +65,7 @@ impl Stage {
 }
 
 pub(super) struct Evidence<'a> {
-    pub(super) presence: Presence,
+    pub(super) presence: Presence<'a>,
     pub(super) job: &'a JobRecord,
     pub(super) packets: &'a [PacketRecord],
     pub(super) sessions: &'a [Session],
@@ -185,18 +187,21 @@ pub(super) fn planner_stage(
 impl Evidence<'_> {
     pub(super) fn stage(&self) -> Stage {
         let status = self.job.status.as_str();
-        if let Some(stage) = self.presence.unavailable(self.job, self.unapplied) {
+        if let Some(stage) = self
+            .presence
+            .unavailable(self.job, self.packets, self.unapplied)
+        {
             return stage;
         }
         if let Some(live) = self.presence.live {
             return match status {
                 "written" => Stage::Planning,
-                _ if live.packets => Stage::Building,
+                _ if live.building(self.packets) => Stage::Building,
                 _ if live.lead.is_some() => Stage::Supervising,
                 _ => Stage::Busy,
             };
         }
-        if status == "finished" && !self.unapplied {
+        if matches!(status, "finished" | "applied") && !self.unapplied {
             return Stage::Finished;
         }
         if status == "removed" {
@@ -286,13 +291,20 @@ impl Evidence<'_> {
         let master = self.presence.master;
         let command = match stage {
             Stage::Assigned => format!("master launch {}", master?),
-            Stage::Planning | Stage::Supervising | Stage::Building | Stage::Busy
+            Stage::Planning
+            | Stage::Supervising
+            | Stage::Building
+            | Stage::WrappingUp
+            | Stage::Pausing
+            | Stage::Busy
                 if master.is_some() =>
             {
                 format!("master wait {} --job {job}", master?)
             }
             Stage::Planning
             | Stage::Supervising
+            | Stage::WrappingUp
+            | Stage::Pausing
             | Stage::Busy
             | Stage::Orphaned
             | Stage::Stopping => format!("sessions {job}"),

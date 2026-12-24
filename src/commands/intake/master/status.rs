@@ -109,10 +109,11 @@ impl Job {
             sessions.retain(|s| Some(s.run) != caller);
         }
         let master = assignment.map(|a| a.master);
+        let live = LiveJob::from_sessions(&sessions);
         let presence = Presence {
             master: master.filter(|_| !own),
             held: master.is_some() && store.master_stopped(job)?,
-            live: LiveJob::from_sessions(&sessions),
+            live: live.as_ref(),
             folder,
         };
         let validated = store.validated_commit(job)?;
@@ -190,6 +191,24 @@ impl Job {
     }
 }
 
+/// Only occupied slots participate. A held folder or an exiting process
+/// can reserve a slot even when no agent is building.
+pub(in crate::commands) fn active_state<'a>(
+    statuses: impl Iterator<Item = &'a str>,
+) -> Option<&'static str> {
+    statuses
+        .map(|status| match status {
+            "wrapping_up" => (0, "wrapping_up"),
+            "busy" => (1, "busy"),
+            "pausing" => (2, "pausing"),
+            "stopping" => (3, "stopping"),
+            "orphaned" => (4, "orphaned"),
+            _ => (5, "running"),
+        })
+        .max()
+        .map(|(_, state)| state)
+}
+
 fn snapshot(store: &Store, group: &Master, detailed: bool) -> Result<Snapshot, Error> {
     store.close_abandoned_runs()?;
     let mut jobs = Vec::new();
@@ -217,19 +236,25 @@ fn snapshot(store: &Store, group: &Master, detailed: bool) -> Result<Snapshot, E
             job.queue(group.id);
         }
     }
-    let live = jobs.iter().any(Job::working);
+    let activity = active_state(
+        jobs.iter()
+            .filter(|job| job.working())
+            .map(|job| job.status.as_str()),
+    );
     let state = if group.stopped {
-        if live { "stopping" } else { "stopped" }
+        if activity.is_some() {
+            "stopping"
+        } else {
+            "stopped"
+        }
     } else if halt.is_some() {
         "halted"
     } else if jobs.is_empty() {
         "planning"
     } else if jobs.iter().all(|job| job.stage == Stage::Finished) {
         "finished"
-    } else if live {
-        "running"
     } else {
-        "attention"
+        activity.unwrap_or("attention")
     };
     Ok(Snapshot {
         master: group.id,

@@ -50,18 +50,22 @@ fn previous_entry(path: &str, text: &str) -> bool {
             "f23ee867f171a78cc194bd67ec67f866e61674bd2c6566a6cd5164f91f23c149",
             "23efae5da57b33f35537e43c2e4cbc5b1bc4c6848599e4644768d897766f69c3",
             "c577ebac15d42e12a1fe5194002502b02962fca6e0e3694457e7a140cc3f967b",
+            "27db2b849326bc3a7d8680193f2642bc28c5a5970f2bfbe85385516151e9405e",
         ],
         ".claude/commands/super-code.md" => &[
             "c9bc12ef0de223765ad5c14b0a88e7e624d5172aa99336ccced1e5e4f7de4576",
             "d68af11de344c8fadde9b8684fc1def070c964dac0c0d8003460648b5b14c7b3",
             "0430f27cb19ad8ee45ac6b44ad46721d5fe64d2ae2359824535f7c75eceeb54b",
+            "fb05da408c20ae0ced5953fd15677fecf2286d4eb3a6dc444949eba9cebc7274",
         ],
-        crate::vendors::AGENTS_MASTER_PATH => {
-            &["ed16ec46befa8860415429c3ba105227c035603db6388c2d310aa3f1d05233ba"]
-        }
-        ".claude/commands/super-master.md" => {
-            &["49e2a5ac3ea31ee9c1778eb2f89ed6cb0ed1fb6b005f82bef857525c1a5e3c88"]
-        }
+        crate::vendors::AGENTS_MASTER_PATH => &[
+            "ed16ec46befa8860415429c3ba105227c035603db6388c2d310aa3f1d05233ba",
+            "883087206684781fd6d3221b9df0987d1a94ae75e2d1af76ac35dfafa9109abc",
+        ],
+        ".claude/commands/super-master.md" => &[
+            "49e2a5ac3ea31ee9c1778eb2f89ed6cb0ed1fb6b005f82bef857525c1a5e3c88",
+            "ed777b3f4ca38275ec1d48982e676bee479c225c38203a75f33f93181fe74297",
+        ],
         _ => return false,
     };
     expected.contains(&crate::packets::sha256(text.as_bytes()).as_str())

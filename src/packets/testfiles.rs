@@ -1,6 +1,5 @@
-//! Provides the reading of test code by its shape — which tests a file holds by name —
-//! to support a clean-up that may cut tests so that the number of tests before and after
-//! a change is never an agent's word.
+//! Provides test names extracted from source, to support cleanup review
+//! so that the CLI can account for removed tests.
 
 use std::path::Path;
 

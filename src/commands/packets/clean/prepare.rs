@@ -8,7 +8,7 @@ use super::super::merge::{project_in, started, worktree_failed};
 use super::super::{JobPlace, artefacts, job_error, packets_of};
 use super::{Cleaned, Cleanup, Done, Gate, REPORT_FILE, delivery, ends, position, report, undone};
 use crate::error::Error;
-use crate::packets::{VALIDATION_FILE, file_hash, git, scratch_path};
+use crate::packets::{git, scratch_path};
 use crate::store::{CleanStep, JobField, NewCleanStep, Store};
 
 /// The immutable range recorded before removing any private worktree.
@@ -123,19 +123,10 @@ pub(super) fn check_tree(
     base: &str,
 ) -> Result<(), Error> {
     let packets = packets_of(place, store)?;
-    for packet in &packets {
-        let path = Path::new(&packet.dir).join(VALIDATION_FILE);
-        if packet.validation_hash.as_deref() != Some(&file_hash(&path)) {
-            return Err(job_error(
-                &place.job,
-                &format!("{} changed after validation", path.display()),
-            ));
-        }
-    }
     let lock = crate::commands::run::Checkpoint::lock(tree)?;
     let gate = Gate::of(store, &packets, base, lock)?;
     let project = project_in(tree, place, top);
-    let failures = gate.failures(store, &project)?;
+    let failures = gate.failures(&project)?;
     if !failures.is_empty() {
         return Err(job_error(
             &place.job,

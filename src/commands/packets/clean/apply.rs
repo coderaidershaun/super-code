@@ -281,7 +281,7 @@ fn replay(
         let failures = if progress.resolving() {
             Vec::new()
         } else {
-            cleanup.gate.failures(cleanup.store, &project)?
+            cleanup.gate.failures(&project)?
         };
         if progress.resolving() || !failures.is_empty() {
             let problem = format!(
@@ -364,7 +364,7 @@ fn resolve(
         return reject(format!("{problem}, and the agent left conflict markers"));
     }
     let project = project_in(scratch, cleanup.place, &cleanup.top);
-    let failures = cleanup.gate.failures(cleanup.store, &project)?;
+    let failures = cleanup.gate.failures(&project)?;
     if let Some(first) = failures.first() {
         let first = first.lines().next().unwrap_or_default();
         return reject(format!(

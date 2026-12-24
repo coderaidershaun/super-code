@@ -50,6 +50,71 @@ pub(in crate::commands) struct Plan {
     pub(in crate::commands) checkpoint_after: Option<i64>,
 }
 
+const HELPER: &str = crate::store::NewRun::HELPER;
+const WRITER: &str = crate::store::NewRun::HELPER_WRITE;
+
+pub(in crate::commands) fn is_helper_step(step: Option<&str>) -> bool {
+    matches!(step, Some(HELPER | WRITER))
+}
+
+impl Plan {
+    pub(super) fn is_validation_review(&self) -> bool {
+        self.step.as_deref() == Some(crate::commands::decision::step::REVIEW_VALIDATION)
+    }
+
+    pub(super) fn is_helper(&self) -> bool {
+        is_helper_step(self.step.as_deref())
+    }
+
+    pub(super) fn helper_writes(&self) -> bool {
+        self.step.as_deref() == Some(WRITER)
+    }
+
+    // The recorded step follows every continuation. A caller cannot turn
+    // another session into a helper by adding a flag to its resume command.
+    pub(super) fn require_helper_owner(&self, store: &Store) -> Result<(), Error> {
+        if self.packet.is_some() || self.checkpoint_after.is_some() || self.packet_owner.is_some() {
+            return Err(Error::CheckRefused {
+                reason: "a helper cannot own a workflow step or work inside a packet".into(),
+            });
+        }
+        if self.helper_writes() {
+            if self.job.is_some() {
+                return Err(Error::CheckRefused {
+                    reason: "only standalone helpers may use --write. Delegate job edits through the packet workflow".into(),
+                });
+            }
+            if self.role.as_deref() == Some("reader") {
+                return Err(Error::CheckRefused {
+                    reason: "a reader cannot be a writing helper. Start a fresh read-only helper without --write".into(),
+                });
+            }
+        }
+        if let Some(job) = &self.job {
+            if from_environment(JOB_VARIABLE).as_ref() == Some(job)
+                && crate::commands::master::caller_leads(store, job)?
+                && let Some(parent) = crate::halt::calling_run()
+            {
+                let lead = store.run(Some(parent))?;
+                if crate::process::alive(lead.recorder_pid) && lead.config == self.config {
+                    return Ok(());
+                }
+            }
+            return Err(Error::CheckRefused {
+                reason: format!(
+                    "only the active code-lead of job {job} can consult this helper with its assigned config"
+                ),
+            });
+        }
+        if std::env::var_os(crate::halt::RUN_VARIABLE).is_some() {
+            return Err(Error::CheckRefused {
+                reason: "only an interactive caller can start a standalone helper".into(),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// The three fields a config gives and a caller may override.
 struct Chosen {
     vendor: VendorName,
@@ -117,16 +182,16 @@ pub(super) fn plan(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Pl
     {
         store.require_job_slot(job)?;
     }
-    // Decisions use execute directly. A code-lead may launch only the
-    // recorded packet owners and verification or cleanup checkpoints.
-    if let Some(job) = from_environment(JOB_VARIABLE)
+    if plan.is_helper() {
+        plan.require_helper_owner(store)?;
+    } else if let Some(job) = from_environment(JOB_VARIABLE)
         && crate::commands::master::caller_leads(store, &job)?
         && (plan.job.as_deref() != Some(&job)
             || (plan.packet_owner.is_none() && plan.checkpoint_after.is_none()))
     {
         return Err(Error::CheckRefused {
             reason: format!(
-                "the code-lead must delegate through `super-code packets start {job}` after review"
+                "the code-lead must delegate through `super-code packets start {job}` after review or use `super-code run --helper --tier standard` for a consultation"
             ),
         });
     }
@@ -193,8 +258,14 @@ fn from_config(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, 
         None => "config".to_owned(),
         Some(given) => skills_source(cwd, given, store)?,
     };
+    let job = from_environment(JOB_VARIABLE);
+    let step = if options.helper {
+        Some(if options.write { WRITER } else { HELPER }.to_owned())
+    } else {
+        options.step.clone()
+    };
     Ok(Plan {
-        step: options.step.clone(),
+        step,
         purpose: resolved.purpose,
         label: options.label.clone(),
         config: resolved.config,
@@ -212,7 +283,7 @@ fn from_config(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, 
         cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(".")))?,
         session: None,
         recovering_worker: false,
-        job: from_environment(JOB_VARIABLE),
+        job,
         generation: None,
         packet: inherited_packet(store)?,
         packet_owner: options.packet_owner,
@@ -255,6 +326,13 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
     {
         return Err(Error::CheckRefused {
             reason: "cannot resume a session outside this job".to_owned(),
+        });
+    }
+    if recorded.step.as_deref() == Some(crate::commands::decision::step::REVIEW_VALIDATION) {
+        return Err(Error::CheckRefused {
+            reason: format!(
+                "run {run} is an independent validation review. Request a new review with `check repair` or `halt clear` after resolving the interruption"
+            ),
         });
     }
     if recorded.status == "running" {
@@ -301,7 +379,9 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
         Some(saved.ok_or(Error::NoSession { run })?)
     };
     let cwd = absolute(options.cwd.as_deref().unwrap_or(Path::new(&recorded.cwd)))?;
-    if (recorded.job.is_some() || session.is_some()) && cwd != Path::new(&recorded.cwd) {
+    if (recorded.job.is_some() || session.is_some() || is_helper_step(recorded.step.as_deref()))
+        && cwd != Path::new(&recorded.cwd)
+    {
         return Err(Error::CheckRefused {
             reason: format!("run {run} must resume in its original checkout. Omit --cwd"),
         });

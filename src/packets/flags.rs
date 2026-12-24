@@ -1,7 +1,5 @@
-//! Provides the reading of a `-U0` diff for the flags it adds and removes — `SMELL:`,
-//! `SAFETY:`, `WARNING:` and `HAZARD:` comments — to support flags that stay while their
-//! problem is in the code so that no clean-up pass deletes a warning, and every label a
-//! pass leaves is found by a program, not taken on its word.
+//! Provides flag changes from a Git diff, to support cleanup review so that
+//! new warnings are visible and unresolved warnings stay in the code.
 
 /// The comment markers of flags that stay while their problem is in the code.
 const FLAGS: [&str; 4] = ["smell:", "safety:", "warning:", "hazard:"];

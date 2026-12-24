@@ -1,6 +1,5 @@
-//! Provides the repository name and host a project records under, to support one
-//! central database for every project so that a person can find a repository's runs
-//! by the name the world knows it by, and tell its clones apart by machine.
+//! Provides repository and host names, to support a shared store so that
+//! people can find a project and distinguish its clones on different machines.
 
 use std::path::Path;
 

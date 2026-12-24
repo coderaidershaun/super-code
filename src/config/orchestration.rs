@@ -1,6 +1,5 @@
-//! Provides the table of `.super-code/config-orchestration.yaml`, the limits every job
-//! runs within, to support a pipeline held by program so that rounds, skills, approval,
-//! the clean-up and the commit are a file's to set and no agent's to negotiate.
+//! Provides project limits and approval settings, to support consistent orchestration
+//! so that every job observes the configured rules for retries, skills and delivery.
 
 use std::fs;
 use std::path::{Path, PathBuf};

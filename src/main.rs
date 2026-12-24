@@ -1,6 +1,5 @@
-//! Provides the `super-code` binary, which reads the command line and hands each
-//! command to its handler in the library, to support one entry point so that
-//! every command ends with the same exit status and one-line error.
+//! Provides the `super-code` command line, to support a single entry point
+//! so that every command reports errors and exit codes consistently.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -63,6 +62,32 @@ fn main() -> ExitCode {
         return status;
     }
     let cli = Cli::parse();
+    if std::env::var_os(run::REVIEW_VARIABLE).is_some() && !matches!(cli.command, Command::Pause(_))
+    {
+        return finish(Err(Error::CheckRefused {
+            reason: "a validation reviewer can only return its verdict or pause itself".into(),
+        }));
+    }
+    if std::env::var_os(run::HELPER_VARIABLE).is_some()
+        && !matches!(
+            cli.command,
+            Command::Codebase(_)
+                | Command::Smells(_)
+                | Command::Show(_)
+                | Command::Sessions(_)
+                | Command::Pause(_)
+                | Command::Downtime(_)
+                | Command::Message(_)
+                | Command::Reply(_)
+                | Command::Inbox(_)
+                | Command::Watch(_)
+                | Command::Vendors(_)
+        )
+    {
+        return finish(Err(Error::CheckRefused {
+            reason: "a direct helper can inspect work, exchange messages and pause itself. Return decisions and delegation to the caller".into(),
+        }));
+    }
     let here = PathBuf::from(".");
     // Every command but the outline of the folder works from the project.
     let root = super_code::config::root::project_root(&here);
