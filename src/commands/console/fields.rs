@@ -47,11 +47,15 @@ pub(in crate::commands) fn summary_line(run: &RunRecord) -> String {
 /// Purpose, label, number, status and the agent that ran: the start of every
 /// line that lists a run.
 pub(in crate::commands) fn identity_fields(run: &RunRecord) -> String {
+    identity_fields_with_status(run, &run.status)
+}
+
+pub(in crate::commands) fn identity_fields_with_status(run: &RunRecord, status: &str) -> String {
     [
         field("purpose", &run.purpose),
         optional_field("label", run.label.as_ref()),
         field("run", &run.run.to_string()),
-        field("status", &run.status),
+        field("status", status),
         field("vendor", &run.vendor),
         field("model", &run.model),
         field("effort", &run.effort),

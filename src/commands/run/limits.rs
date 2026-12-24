@@ -220,6 +220,36 @@ pub(super) fn refuse_if_packet_ended(
     }
 }
 
+/// Keep the directory locked until the vendor exits. Readers share the
+/// project, but a standalone helper asked to edit needs its own workspace.
+pub(super) fn helper_workspace(cwd: &Path, plan: &Plan) -> Result<Option<std::fs::File>, Error> {
+    if !plan.helper_writes() {
+        return Ok(None);
+    }
+    let root = std::fs::canonicalize(cwd).map_err(|source| Error::Io {
+        path: cwd.to_owned(),
+        source,
+    })?;
+    let managed = crate::packets::git::trees_root(&root);
+    let managed = managed.canonicalize().unwrap_or(managed);
+    // Two subdirectories of one checkout share its Git index. A plain
+    // scratch directory without a repository is its own workspace.
+    let workspace = crate::packets::git::top(&plan.cwd).unwrap_or_else(|_| plan.cwd.clone());
+    if super::roster::overlaps(&root, &workspace) || super::roster::overlaps(&managed, &workspace) {
+        return Err(Error::CheckRefused {
+            reason: "give the helper a separate workspace outside the project and its managed worktrees, or omit --write for read-only help".into(),
+        });
+    }
+    let lock =
+        crate::store::place::try_lock_folder(&workspace)?.ok_or_else(|| Error::CheckRefused {
+            reason: format!(
+                "the helper workspace {} is busy. Use a separate checkout",
+                workspace.display()
+            ),
+        })?;
+    Ok(Some(lock))
+}
+
 /// Hold the same packet generation from planning through final registration.
 /// Prompt checks and skill ingestion can take longer than a change of owner.
 pub(super) fn admit(
@@ -227,6 +257,14 @@ pub(super) fn admit(
     plan: &Plan,
     resumed_from: Option<i64>,
 ) -> Result<Vec<std::fs::File>, Error> {
+    // A dead recorder releases its workspace only once its vendor exits.
+    // Packet workers already reconcile these records under their packet lock.
+    if plan.helper_writes() || (plan.step.is_none() && plan.packet.is_none()) {
+        store.close_abandoned_runs()?;
+    }
+    if plan.is_helper() {
+        plan.require_helper_owner(store)?;
+    }
     if let Some(after) = plan.checkpoint_after {
         return Ok(vec![Checkpoint::claim(store, plan, after, resumed_from)?]);
     }

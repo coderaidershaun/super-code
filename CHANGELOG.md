@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 - 2026-12-24
+
+- Show active work consistently in Watch, master status and recovery. An agent exiting after acceptance shows `wrapping_up` and keeps its slot until exit. The live dot and counts follow active work in the current view. Press `a` to find open agents, locked jobs and their parents.
+- Distinguish pausing, stopping, orphaned processes and locked folders. Keep other jobs and halts visible when one folder cannot be read. Show missing or changed validation instead of stale counts. Scripts reading `watch --once` can use `recorded_status` for the underlying process state when it differs from `status`.
+- Consult a helper with `run --helper --tier standard` from a master or code-lead. Run independent consultations concurrently without creating a new job. Keep the original scope on resume. Standalone edits require `--write --cwd DIR` and an exclusive workspace. The master default remains three concurrent jobs.
+- Keep failed prompt checks, changed validation files and command launch faults local to the affected job. Use `check restore` to recover the confirmed bytes while saving any edits. A running packet owner can request `check repair` for a failed command under automatic confirmation. A fresh reviewer must approve the evidence. The CLI reruns the effective command during acceptance, verification and delivery.
+- Request independent review of resolved legacy validation and prompt check halts with `halt clear --reason WHY --evidence PROOF`. Preserve other halts, explicit approvals, requirements and retry limits.
+- Refresh unedited 0.3.0 agent entries with `init`. SQLite and PostgreSQL keep their 0.3.0 schemas.
+
 ## 0.3.0 - 2026-12-24
 
 - Coordinate several code-leads with `/super-master`. Watch a master, pause it and recover its jobs from a fresh session. Recover a standalone job with `/super-code resume N`.

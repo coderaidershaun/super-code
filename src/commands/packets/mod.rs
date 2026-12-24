@@ -14,7 +14,9 @@ mod screen;
 mod validated;
 mod verify;
 
+use crate::commands::check::confirmed_validation;
 pub(in crate::commands) use launch::{ATTEMPTS, attempts, settled_status};
+pub(in crate::commands) use ready::NO_APPROVAL;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -355,45 +357,6 @@ pub(super) fn require_confirmation(store: &Store, packet: &PacketRecord) -> Resu
         ));
     }
     Ok(())
-}
-
-/// Parse exactly the bytes whose digest the lead confirmed. Every phase
-/// uses this guard before executing commands supplied by a packet.
-pub(super) fn confirmed_validation(
-    store: &Store,
-    packet: &crate::store::PacketRecord,
-) -> Result<crate::packets::validation::Validation, Error> {
-    use crate::halt;
-    let path = Path::new(&packet.dir).join(crate::packets::VALIDATION_FILE);
-    let data = fs::read(&path).map_err(|error| {
-        halt::raise(
-            store,
-            "packet-missing",
-            &format!("{} is gone or unreadable: {error}", path.display()),
-        )
-    })?;
-    let Some(expected) = &packet.validation_hash else {
-        return Err(Error::CheckRefused {
-            reason: format!(
-                "packet {} of job {} is not ready; the lead runs `super-code packets ready` first",
-                packet.id, packet.job
-            ),
-        });
-    };
-    if crate::packets::sha256(&data) != *expected {
-        let message = format!(
-            "{} changed after `packets ready` showed it; the rules changed under the work",
-            path.display()
-        );
-        return Err(halt::raise(store, "validation-changed", &message));
-    }
-    serde_yaml_ng::from_slice(&data).map_err(|error| {
-        halt::raise(
-            store,
-            "packet-missing",
-            &format!("{}: {error}", path.display()),
-        )
-    })
 }
 
 /// The packets of a job, or why there are none.

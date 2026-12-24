@@ -109,6 +109,28 @@ impl Sqlite {
         )? == 1)
     }
 
+    pub(in crate::store) fn save_decision(
+        &self,
+        packet: &PacketRecord,
+        decision: &Value,
+    ) -> Result<bool, Error> {
+        let sql = "UPDATE packet SET decision = ?1 WHERE job = ?2 AND id = ?3
+                   AND status = ?4 AND run_id IS ?5 AND validation_hash IS ?6 AND decision IS ?7";
+        let previous = packet.decision.as_ref().map(Value::to_string);
+        Ok(self.change(
+            sql,
+            params![
+                decision.to_string(),
+                packet.job,
+                packet.id,
+                packet.status,
+                packet.run_id,
+                packet.validation_hash,
+                previous
+            ],
+        )? == 1)
+    }
+
     pub(in crate::store) fn transition_job(
         &self,
         job: &str,

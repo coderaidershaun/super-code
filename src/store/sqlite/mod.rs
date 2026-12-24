@@ -396,6 +396,28 @@ impl Sqlite {
             return Err(super::records::session_busy());
         }
         let id = tx.last_insert_rowid();
+        let exclusive = run.step == Some(NewRun::HELPER_WRITE);
+        if exclusive || run.step.is_none() {
+            let active = self.rows(
+                "SELECT id, cwd FROM run WHERE status = 'running' AND id <> ?2 \
+                 AND (step = ?1 OR (?3 AND step IS NULL))",
+                params![NewRun::HELPER_WRITE, id, exclusive],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )?;
+            for (other, cwd) in active {
+                run.check_writer(other, &cwd)?;
+            }
+        }
+        if run.step == Some(NewRun::HELPER)
+            && let Some(parent) = run.parent
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM run WHERE id = ?1 AND status = 'running' AND job = ?2 AND config = ?3)",
+                params![parent, run.job, run.config],
+                |row| row.get::<_, bool>(0),
+            ).map_err(|error| self.failure(error))?
+        {
+            return Err(super::recovery::ended_lead(parent));
+        }
         if let Some(parent) = run.parent
             && self.requested_pause(parent)?.is_some()
         {

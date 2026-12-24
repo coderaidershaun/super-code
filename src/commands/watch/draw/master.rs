@@ -5,13 +5,15 @@ use super::data::{JobData, WatchData};
 use super::nav::{Kind, Node};
 use super::view::{RowText, counted, dash, hit_text, spend_text, total_text};
 use super::workflow;
+use crate::commands::master::active_state;
 
 #[derive(Debug, Default)]
 struct Overview {
     jobs: Vec<String>,
     done: usize,
     unread: i64,
-    live: usize,
+    open: usize,
+    activity: Option<&'static str>,
     limit: Option<i64>,
     stopped: bool,
     halted: bool,
@@ -19,14 +21,14 @@ struct Overview {
 
 impl Overview {
     fn state(&self) -> &'static str {
-        if self.stopped && self.live > 0 {
+        if self.stopped && self.open > 0 {
             "stopping"
         } else if self.stopped {
             "stopped"
         } else if self.halted {
             "halted"
-        } else if self.live > 0 {
-            "running"
+        } else if let Some(state) = self.activity {
+            state
         } else if self.jobs.is_empty() {
             "planning"
         } else if self.done == self.jobs.len() {
@@ -41,7 +43,7 @@ impl Overview {
         if self.unread > 0 {
             text.push_str(&format!(" · {} unread", self.unread));
         }
-        text.push_str(&format!(" · {} active", self.live));
+        text.push_str(&format!(" · {} open", self.open));
         if let Some(limit) = self.limit {
             text.push_str(&format!(" · limit {limit}"));
         }
@@ -72,14 +74,21 @@ impl WatchData {
             stopped: empty.copied().unwrap_or(false),
             ..Overview::default()
         };
+        let mut open = Vec::new();
         for child in self.children(Some(&Node::Master(master))) {
             let Node::Job(id) = child else { continue };
             let job = self.job(&id)?;
             summary.stopped = self.activity.members.get(&id)?.stopped;
-            summary.live += usize::from(self.is_live(&Node::Job(id.clone())));
+            if self.has_open_work(&Node::Job(id.clone())) {
+                open.push(job.status.as_deref().unwrap_or("running"));
+            }
             summary.unread += self.activity.unread.get(&id).copied().unwrap_or(0);
             let state = workflow::state(job);
-            let mut line = format!("{id} · {} · {state}", self.job_detail(job));
+            let mut line = format!(
+                "{id} · {} · {}",
+                self.job_detail(job),
+                super::view::state_label(state)
+            );
             if let Some(run) = self.activity.lead(&id) {
                 line.push_str(&format!(" · code-lead {}", self.activity.turn_label(run)));
             }
@@ -93,6 +102,8 @@ impl WatchData {
             summary.jobs.push(line);
             summary.done += usize::from(matches!(state, "finished" | "applied"));
         }
+        summary.open = open.len();
+        summary.activity = active_state(open.into_iter());
         (empty.is_some() || !summary.jobs.is_empty()).then_some(summary)
     }
 
@@ -105,7 +116,7 @@ impl WatchData {
             pattern: None,
             word: None,
             state: summary.state().into(),
-            is_live: summary.live > 0,
+            is_live: summary.state() == "running",
             model: dash(),
             time: dash(),
             tokens: total_text(&spent),
@@ -129,7 +140,7 @@ impl WatchData {
             ));
         }
         let instruction = match state {
-            "stopping" | "halted" | "running" => {
+            "stopping" | "pausing" | "halted" | "running" | "busy" | "orphaned" | "wrapping_up" => {
                 ("check", format!("super-code master status {id}"))
             }
             "stopped" => (

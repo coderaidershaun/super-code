@@ -123,30 +123,27 @@ fn rail_bar(data: &WatchData, nav: &Nav, width: usize) -> Line<'static> {
         .iter()
         .rev()
         .find(|node| matches!(node, Node::Master(_) | Node::Job(_)));
-    let runs = data.runs.iter().filter(|run| match scope {
-        Some(Node::Job(id)) => run.job.as_ref() == Some(id),
-        Some(Node::Master(id)) => run
-            .job
-            .as_ref()
-            .and_then(|job| data.activity.members.get(job))
-            .is_some_and(|member| member.master == *id),
-        _ => true,
-    });
-    let running = runs.clone().filter(|run| run.status == "running").count();
-    if running > 0 {
-        line.push_span(Span::styled(
-            format!("  ·  ● {running} live"),
-            theme::live(true).1,
-        ));
+    let mut counts = std::collections::HashMap::new();
+    for run in data.agents(nav.current()) {
+        *counts.entry(data.run_state(run)).or_insert(0usize) += 1;
     }
-    let failed = runs
-        .filter(|run| run.status == "failed" && run.interruption.is_none())
-        .count();
-    if failed > 0 {
-        line.push_span(Span::styled(
-            format!("  ·  ✗ {failed} failed"),
-            theme::halt(),
-        ));
+    for state in [
+        "running",
+        "wrapping_up",
+        "pausing",
+        "stopping",
+        "orphaned",
+        "failed",
+    ] {
+        if let Some(count) = counts.get(state) {
+            let (mark, style) = theme::activity_mark(state);
+            let label = if state == "running" {
+                "live"
+            } else {
+                view::state_label(state)
+            };
+            line.push_span(Span::styled(format!("  ·  {mark} {count} {label}"), style));
+        }
     }
     if let Some(Node::Job(id)) = scope
         && nav.at.len() > 1
@@ -222,7 +219,7 @@ fn footer_bar(nav: &Nav, width: usize) -> Line<'static> {
                     if nav.filter.live {
                         "show all"
                     } else {
-                        "live only"
+                        "open only"
                     },
                 ),
             ]);
@@ -282,7 +279,7 @@ const KEYS: &[(&str, &str)] = &[
         "Find a name, model, state, skill or #run in this list.",
     ),
     ("", "↑↓ selects a match. Enter applies. Esc cancels."),
-    ("a", "Toggle live work only, including its parents."),
+    ("a", "Show open agents, locked jobs and their parents."),
     (
         "Space",
         "Preview each agent as you move. Press again to stop.",
@@ -299,7 +296,13 @@ const KEYS: &[(&str, &str)] = &[
         "✓ ▶ ○ ■",
         "Workflow steps are done, current, pending or paused.",
     ),
-    ("●", "This row or an agent below it is working."),
+    ("●", "Working now. Counts cover the open branch."),
+    ("◇", "Next or waiting. Wrapping up means work was recorded"),
+    ("", "but an agent has yet to exit."),
+    (
+        "locked",
+        "A workflow holds the folder without a live agent.",
+    ),
     (
         "skills",
         "Assigned count. Open an agent for names. A ✓ marks a",

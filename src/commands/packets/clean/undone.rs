@@ -1,14 +1,11 @@
 //! Provides the section of a job's final message that lists everything not done, to
 //! support an informed delivery choice so that any gaps in the work are visible first.
 
-use std::path::Path;
-
 use super::super::packets_of;
 use super::Cleanup;
 use crate::commands::codebase::opening_fault;
 use crate::error::Error;
 use crate::packets::git;
-use crate::packets::{VALIDATION_FILE, read_validation};
 use crate::store::{CleanStep, Store};
 
 fn first_line(text: &str) -> &str {
@@ -20,9 +17,7 @@ fn negotiables(cleanup: &Cleanup<'_>) -> Result<Vec<String>, Error> {
     let store: &Store = cleanup.store;
     let mut items = Vec::new();
     for packet in packets_of(cleanup.place, store)? {
-        let Ok(validation) = read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)) else {
-            continue;
-        };
+        let validation = super::super::confirmed_validation(&packet)?;
         let records = store.checks(&packet.job, &packet.id)?;
         for check in &validation.negotiable {
             let latest = records

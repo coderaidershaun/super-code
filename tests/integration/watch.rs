@@ -8,6 +8,8 @@ use crate::support::{
 use super_code::commands::watch::{Node, data::WatchData};
 use super_code::store::{JobField, Store, place};
 
+mod lifecycle;
+
 fn monitor(fake: &Fake) -> Store {
     let folder = fake.project_file(".super-code");
     let place = place::locate(&folder, None, Some(&fake.path("store"))).unwrap();
@@ -42,33 +44,11 @@ fn a_master_shows_its_jobs_and_unread_mail_while_a_stop_drains() {
     assert_eq!(assigned.row_text(&first).unwrap().state, "assigned");
     assert!(!assigned.is_live(&group));
 
-    // Keep the recorder in this process so the stop cannot race the observation.
     let launch = |resumed_from| {
         store
             .start_run(&super_code::store::NewRun {
-                purpose: "code-lead",
-                label: Some("Design CLI"),
-                config: "default",
-                config_file: "config-default.yaml",
-                overridden: None,
-                skills: &[],
-                skills_version: None,
-                vendor: "codex",
-                model: "test",
-                effort: "high",
-                inexact: None,
-                prompt: "Plan",
-                cwd: &root,
-                command: &[],
-                session: None,
                 resumed_from,
-                parent: None,
-                step: Some("plan"),
-                skills_from: "config",
-                role: None,
-                why: None,
-                job: Some("1"),
-                packet: None,
+                ..lifecycle::lead_run(&root)
             })
             .unwrap()
     };
@@ -262,7 +242,7 @@ fn an_empty_master_and_a_second_delivery_are_visible_through_a_hold() {
     folder.try_lock().unwrap();
     let busy = load();
     assert_eq!(busy.row_text(&first).unwrap().state, "busy");
-    assert_eq!(busy.row_text(&group).unwrap().state, "running");
+    assert_eq!(busy.row_text(&group).unwrap().state, "busy");
     assert!(once().contains("job=1 status=busy"));
     hold(true);
     let draining = load();
@@ -296,11 +276,19 @@ fn watch_projects_a_lost_connection_before_any_waiter_rewrites_the_packet() {
         fake.record("1")["status"] != "running"
     });
     let store = monitor(&fake);
+    fake.write_job(
+        "o2/validation.yaml",
+        &format!("{VALIDATION}\n# edited after confirmation\n"),
+    );
     let active = WatchData::load(&store).unwrap();
     let mixed = fake.stdout_of(&["watch", "--once"]);
     std::fs::remove_file(fake.path("state/hold-o2")).unwrap();
     fake.wait_for_runs_to_end();
     assert_eq!(active.running_count(), 1);
+    let changed = &active.job("1").unwrap().packets[1];
+    assert_eq!(changed.validation_issue, Some("changed"));
+    assert!(changed.musts.is_none() && changed.checks.is_empty());
+    assert!(mixed.contains("validation=changed") && !mixed.contains("musts="));
     assert_eq!(active.job("1").unwrap().packets[0].status, "paused");
     assert_has(
         &mixed,

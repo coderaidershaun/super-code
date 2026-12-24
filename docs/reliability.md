@@ -57,7 +57,18 @@ In a disposable SQLite project, the 0.3.0 CLI launched three code-leads and queu
 
 After the simulated reset, `super-code master launch 1 --retry 1` passed the original session ID to the provider. Watch showed agent 1 on run 4. The downtime record linked runs 1 and 4. Recording approval for four let the last job start. Returning to three allowed all four to finish. The fixture recorded five vendor calls across four agents.
 
+## Watch, direct helpers and validation
+
+| Failure to reproduce | Expected behavior | Evidence |
+| --- | --- | --- |
+| A worker finishes its packet while another packet is paused, or a delivered lead is still writing a report. | Watch, plain output and recovery show the recorded outcome and distinguish an exiting process from active work. The slot stays occupied until exit. | [Lifecycle scenarios](../tests/integration/watch/lifecycle.rs) |
+| A helper outlives its recorder or two writers target a folder and its child concurrently. | The stores serialize writer admission. An open checkout stays reserved. A recorded lead can consult multiple helpers without creating jobs. | [Direct delegation](../tests/integration/master/delegation.rs) |
+| A check file changes, a proposal loses its evidence, or a second verdict contradicts the first. | Verify saved bytes. Only an active owner can request independent review of a failed command. Reject a stale, duplicate or malformed verdict. Retest the approved command at each gate. | [Validation recovery](../tests/integration/validation.rs) |
+| Another halt arrives during validation review or writing the clearance fails. | Keep unreviewed records open. An unrelated halt prevents independent clearance. Each decision clears its full set of halts in one transaction. | [Halt review](../tests/integration/runs/validation.rs) |
+
 ## Upgrade trial
+
+Four disposable projects upgraded to 0.4.0 from 0.2.0 and 0.3.0 on both SQLite and PostgreSQL. A local provider stand-in resumed each old session, ran a helper and continued that helper without creating a job. Repeating `init` refreshed untouched commands and skills, preserved customized routing and policy, and refused to overwrite an edited entry. SQLite integrity and foreign-key checks passed.
 
 Two disposable repositories started with the installed 0.2.0 binary. Version 0.3.0 upgraded SQLite from schema 14 to 21 and PostgreSQL from 7 to 17. Each project kept its original routing, policy, session ID and recorded events. The new CLI resumed the old run using a local stand-in for the provider. A second `init` succeeded with the updated lead and master entries. SQLite integrity and foreign-key checks passed.
 

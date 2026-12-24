@@ -10,9 +10,10 @@ use super::mend::{Failure, Mending};
 use super::merge::started;
 use super::validated::{self, Tally};
 use super::{JobPlace, job_error, packets_of};
+use crate::commands::check::run_command;
 use crate::error::Error;
 use crate::halt;
-use crate::packets::runner::{Place, run_locked};
+use crate::packets::runner::Place;
 use crate::packets::validation::Level;
 use crate::store::{CheckRecord, JobField, NewCheck, PacketRecord, RunRecord, Store};
 
@@ -99,7 +100,7 @@ struct Checked {
 /// reads each check that rests on an orchestrator's word.
 ///
 /// # Errors
-/// The halts `packet-missing` and `check-cannot-run`, and the errors of the store.
+/// Errors reading the confirmed validation, launching checks or recording results.
 fn check_all(
     store: &Store,
     packets: &[PacketRecord],
@@ -121,11 +122,12 @@ fn check_all(
             packet.status,
             runs_line(packet, &runs)
         ));
+        text.push_str(&crate::commands::check::repair_report(packet)?);
         if !super::finished(&packet.status) {
             unfinished.push(format!("{} ({})", packet.id, packet.status));
             continue;
         }
-        let validation = super::confirmed_validation(store, packet)?;
+        let validation = super::confirmed_validation(packet)?;
         let mut tally = Tally {
             id: packet.id.clone(),
             label: packet.label.clone(),
@@ -181,13 +183,7 @@ fn check_all(
                 tally.not_met.push((check.id.clone(), reason.to_owned()));
                 continue;
             }
-            let outcome = run_locked(check, &place_of, lock).map_err(|error| {
-                let message = format!(
-                    "{}: {} cannot run on the merged tree: {error}",
-                    packet.id, check.id
-                );
-                halt::raise(store, "check-cannot-run", &message)
-            })?;
+            let outcome = run_command(&packet.id, check, &place_of, lock)?;
             store.add_check(&NewCheck {
                 job: &packet.job,
                 packet: &packet.id,
@@ -234,8 +230,7 @@ fn check_all(
 
 /// # Errors
 /// [`Error::Job`] before `merge`, [`Error::NotDone`] when a must still fails on
-/// the merged tree after the agents that were given it, the halt
-/// `check-cannot-run`, and the errors of the store.
+/// the merged tree after the agents that were given it, [`Error::CheckLaunch`], and the errors of the store.
 pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
     halt::refuse_if_open(store)?;
     let lock = place.lock_work(store)?;
@@ -271,7 +266,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
     let mut pending = validated::Candidate::pending(place, store, Path::new(&merged), &base)?;
     if pending.is_some() {
         for packet in &packets {
-            super::confirmed_validation(store, packet)?;
+            super::confirmed_validation(packet)?;
             if !super::finished(&packet.status) {
                 return Err(job_error(&place.job, "a packet changed during validation"));
             }
@@ -284,7 +279,7 @@ pub(super) fn verify(place: &JobPlace, store: &Store, config: &str) -> Result<()
         && let Some(number) = mending.pending()?
     {
         for packet in &packets {
-            super::confirmed_validation(store, packet)?;
+            super::confirmed_validation(packet)?;
         }
         mended.push(mending.mend(&[], number - 1)?);
         tried = number;

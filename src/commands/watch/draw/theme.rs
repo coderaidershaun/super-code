@@ -92,17 +92,20 @@ pub(super) fn selected_text() -> Style {
 /// The glyph and style of a job's status, from its folder to its clean-up.
 pub(super) fn job_status(status: &str) -> (&'static str, Style) {
     match status {
-        "running" | "reviewing" | "busy" => ("▶", fg(AMBER).add_modifier(Modifier::BOLD)),
-        "ready" => ("◇", fg(AMBER)),
+        "running" | "reviewing" => ("▶", fg(AMBER).add_modifier(Modifier::BOLD)),
+        "ready" | "wrapping_up" => ("◇", fg(AMBER)),
+        "busy" => ("◇", fg(ORANGE)),
         "created" | "planning" => ("○", fg(SLATE)),
         "session" | "interactive session" => ("◎", fg(LAVENDER)),
         "confirmed" => ("◇", fg(PURPLE)),
         "combined" | "applied" => ("◆", fg(ORCHID)),
         "verified" | "built" | "jobs done" => ("✓", fg(GREEN)),
         "finished" => ("★", fg(MINT).add_modifier(Modifier::BOLD)),
-        "stopped" | "blocked" | "paused" | "stopping" | "orphaned" | "failed" | "unapplied"
-        | "halted" | "partial" | "missing" => ("■", fg(ORANGE).add_modifier(Modifier::BOLD)),
-        "assigned" | "review" | "attention" => ("◇", fg(AMBER)),
+        "stopped" | "blocked" | "pausing" | "unavailable" | "paused" | "stopping" | "orphaned"
+        | "failed" | "unapplied" | "halted" | "partial" | "missing" => {
+            ("■", fg(ORANGE).add_modifier(Modifier::BOLD))
+        }
+        "assigned" | "review" | "revise" | "attention" => ("◇", fg(AMBER)),
         "removed" => ("–", dim()),
         _ => ("·", dim()),
     }
@@ -113,9 +116,10 @@ pub(super) fn run_status(status: &str) -> (&'static str, Style) {
     match status {
         "running" => ("▶", fg(AMBER).add_modifier(Modifier::BOLD)),
         "completed" => ("✓", fg(GREEN)),
+        "wrapping_up" => job_status(status),
         "failed" => ("✗", fg(RED).add_modifier(Modifier::BOLD)),
         "killed" | "orphaned" => ("✗", fg(RED)),
-        "stopping" | "paused" => ("■", fg(ORANGE)),
+        "stopping" | "pausing" | "paused" => ("■", fg(ORANGE)),
         _ => ("?", dim()),
     }
 }
@@ -139,10 +143,17 @@ pub(super) fn model(model: &str) -> Style {
     }
 }
 
-/// The mark in front of a row: filled while it or a run below it is at work.
+pub(super) fn activity_mark(state: &str) -> (&'static str, Style) {
+    if state == "running" {
+        live(true)
+    } else {
+        run_status(state)
+    }
+}
+
 pub(super) fn live(is_live: bool) -> (&'static str, Style) {
     if is_live {
-        ("●", fg(MINT))
+        ("●", fg(AMBER))
     } else {
         (" ", dim())
     }

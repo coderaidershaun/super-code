@@ -222,9 +222,8 @@ fn paused_text(job: &str, packets: &[PacketRecord]) -> String {
     text
 }
 
-/// True while a packet's orchestrator may still work, or any of its runs is
-/// alive: an orchestrator that recorded `check done` may still start a worker,
-/// and that work would miss the merge.
+/// Keep the checkout reserved until every run exits. An owner can still
+/// be writing its report after `check done` recorded acceptance.
 pub(in crate::commands::packets) fn is_working(
     sessions: &[Session],
     packet: &PacketRecord,
@@ -343,6 +342,16 @@ pub(in crate::commands::packets) fn wait(
         if delay().is_zero() {
             if stopped {
                 return Err(still_stopping(&place.job, &live));
+            }
+            if let Some(job) = &job
+                && !live.is_empty()
+                && crate::commands::master::LiveJob::from_sessions(&sessions)
+                    .is_some_and(|agents| agents.wrapping_up(&job.status, &packets))
+            {
+                return Err(job_error(
+                    &place.job,
+                    &format!("wrapping up after the timeout. Waiting for {live} to exit"),
+                ));
             }
             let what = if running.is_empty() {
                 live

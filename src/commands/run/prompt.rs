@@ -59,7 +59,7 @@ pub(super) fn prepare(
     options: &super::RunOptions,
 ) -> Result<(String, Option<serde_json::Value>), Error> {
     let managed = plan.packet_owner.is_some()
-        || plan.step.is_some()
+        || (plan.step.is_some() && !plan.is_helper())
         || plan.purpose == super::CLEAN_ORCHESTRATION;
     // A recorded code-lead also starts packet and cleanup turns. Those prompts
     // have already passed the workflow's checks, even though they have a parent.
@@ -99,7 +99,17 @@ pub(super) fn prepare(
         })
     };
     let (mut text, record) = fit_prompt(cwd, store, plan, mode, delegated, &prompt)?;
-    if delegated || plan.job.is_some() {
+    if plan.is_helper() {
+        let scope = if plan.helper_writes() {
+            "Make only the requested changes in this dedicated workspace."
+        } else {
+            "This is a read-only consultation. Do not edit files or change the checkout."
+        };
+        let role = plan.role.as_deref().unwrap_or("helper");
+        text = format!(
+            "You are a direct helper acting as {role}. {scope} Work independently. Do not delegate, start or control jobs, approve, deliver or publish. Report your findings, supporting evidence and remaining uncertainty in your final answer.\n\n{text}"
+        );
+    } else if delegated || plan.job.is_some() {
         let role = plan.role.as_deref().unwrap_or(&plan.purpose);
         let contacts = contacts(plan);
         text = format!(
@@ -126,7 +136,7 @@ pub(super) fn prepare(
 
 fn contacts(plan: &Plan) -> &'static str {
     if plan.step.as_deref() == Some(super::PLAN) && plan.purpose == crate::commands::start::LEAD {
-        "Delegate only through the assigned packet workflow after review. Never launch workers directly. \
+        "Delegate implementation through the assigned packet workflow after review. Use `super-code run --helper --tier standard --summary` for direct read-only consultations. \
          Find active runs with `super-code sessions`. Reach the master with `super-code message lead <TEXT>`. \
          Only managed code-leads can coordinate across jobs under one master. Find their active run numbers \
          with `super-code sessions --peers`, then send `super-code message --peer <RUN> <TEXT>`."

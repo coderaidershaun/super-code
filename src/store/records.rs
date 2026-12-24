@@ -286,6 +286,11 @@ pub struct NewRun<'a> {
     pub packet: Option<&'a str>,
 }
 
+impl NewRun<'_> {
+    pub(crate) const HELPER: &'static str = "helper";
+    pub(crate) const HELPER_WRITE: &'static str = "helper-write";
+}
+
 /// A value a command sets on one field of a job or packet: text, a number
 /// or a flag, which both back ends can bind.
 pub trait FieldValue: rusqlite::ToSql + postgres::types::ToSql + Sync {}
@@ -411,10 +416,12 @@ impl PacketRecord {
         store: &super::Store,
     ) -> Result<std::fs::File, crate::error::Error> {
         let lock = super::place::lock_folder(self.dir.as_ref(), &format!("packet {}", self.id))?;
-        if store
-            .packet_by_dir(&self.dir)?
-            .is_some_and(|now| now.status == self.status && now.run_id == self.run_id)
-        {
+        if store.packet_by_dir(&self.dir)?.is_some_and(|now| {
+            now.status == self.status
+                && now.run_id == self.run_id
+                && now.validation_hash == self.validation_hash
+                && now.decision == self.decision
+        }) {
             return Ok(lock);
         }
         Err(self.changed())

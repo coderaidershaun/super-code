@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::commands::check::run_command;
 use crate::error::Error;
-use crate::halt;
-use crate::packets::runner::{Place, run_locked};
+use crate::packets::runner::Place;
 use crate::packets::validation::{Check, Level};
 use crate::store::{PacketRecord, Store};
 
@@ -30,8 +30,7 @@ pub(super) struct Gate {
 
 impl Gate {
     /// # Errors
-    /// The halt `packet-missing` when a validation file cannot be read, and the
-    /// errors of the store.
+    /// Errors reading the confirmed validation or the store.
     pub(super) fn of(
         store: &Store,
         packets: &[PacketRecord],
@@ -46,7 +45,7 @@ impl Gate {
         };
         for packet in packets {
             let dir = PathBuf::from(&packet.dir);
-            let validation = super::super::confirmed_validation(store, packet)?;
+            let validation = super::super::confirmed_validation(packet)?;
             let records = store.checks(&packet.job, &packet.id)?;
             for (level, check) in validation.checks() {
                 let passed_on_merge = records
@@ -85,8 +84,8 @@ impl Gate {
     /// Runs every check in `tree`; returns each failure with the end of its output.
     ///
     /// # Errors
-    /// The halt `check-cannot-run` when a check cannot be started.
-    pub(super) fn failures(&self, store: &Store, tree: &Path) -> Result<Vec<String>, Error> {
+    /// [`Error::CheckLaunch`] when a check cannot be started.
+    pub(super) fn failures(&self, tree: &Path) -> Result<Vec<String>, Error> {
         let mut failures = Vec::new();
         for gated in &self.checks {
             let env = [
@@ -97,13 +96,7 @@ impl Gate {
                 ),
             ];
             let place = Place { tree, env: &env };
-            let outcome = run_locked(&gated.check, &place, &self.lock).map_err(|error| {
-                let message = format!(
-                    "{}: {} cannot run in the clean-up: {error}",
-                    gated.packet, gated.check.id
-                );
-                halt::raise(store, "check-cannot-run", &message)
-            })?;
+            let outcome = run_command(&gated.packet, &gated.check, &place, &self.lock)?;
             if !outcome.passed {
                 failures.push(format!(
                     "{} {} (`{}`): {}\n{}",

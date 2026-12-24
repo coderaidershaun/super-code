@@ -2,6 +2,7 @@
 //! restarting the CLI so that an abandoned turn leaves its checkout intact.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -229,6 +230,13 @@ pub(in crate::commands) fn save_record(path: &Path, record: &impl Serialize) -> 
 
 pub(in crate::commands) fn save_bytes(path: &Path, data: &[u8]) -> Result<(), Error> {
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&temp, data).map_err(io(&temp))?;
-    fs::rename(&temp, path).map_err(io(path))
+    let mut file = fs::File::create_new(&temp).map_err(io(&temp))?;
+    file.write_all(data)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temp, path))
+        .map_err(|source| {
+            // Preserve the original write error even if the temporary file is gone.
+            let _ = fs::remove_file(&temp);
+            io(path)(source)
+        })
 }

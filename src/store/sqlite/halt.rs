@@ -59,25 +59,19 @@ impl Sqlite {
         self.rows(query, params![all], |row| rows::halt(row))
     }
 
-    /// The oldest halt not yet cleared, if any.
-    ///
-    /// # Errors
-    /// [`Error::Store`] if SQLite fails.
-    pub(in crate::store) fn open_halt(&self) -> Result<Option<OpenHalt>, Error> {
-        Ok(self.halts(false)?.into_iter().next())
-    }
-
-    /// Marks one halt cleared. Returns false when it was not open.
-    ///
-    /// # Errors
-    /// [`Error::Store`] if SQLite fails.
-    pub(in crate::store) fn clear_halt(&self, id: i64) -> Result<bool, Error> {
-        let cleared = self.connection.execute(
-            &format!("UPDATE halt SET cleared_at = {NOW} WHERE id = ?1 AND cleared_at IS NULL"),
-            params![id],
+    pub(in crate::store) fn clear_halts(&self, ids: &[i64], note: &str) -> Result<bool, Error> {
+        let failure = |source| self.failure(source);
+        let tx = self.connection.unchecked_transaction().map_err(failure)?;
+        let sql = format!(
+            "UPDATE halt SET cleared_at = {NOW}, message = message || ?2 \
+             WHERE id = ?1 AND cleared_at IS NULL"
         );
-        cleared
-            .map(|changed| changed == 1)
-            .map_err(|source| self.failure(source))
+        for id in ids {
+            if tx.execute(&sql, params![id, note]).map_err(failure)? != 1 {
+                return Ok(false);
+            }
+        }
+        tx.commit().map_err(failure)?;
+        Ok(true)
     }
 }

@@ -1,6 +1,7 @@
 //! Provides multi-job trials, to support master recovery so that vendor changes,
 //! lost replies and repeated commands never duplicate a job or an active turn.
 
+mod delegation;
 mod limits;
 
 use crate::support::{Fake, assert_has, database, events, job, rejected, wait_until};

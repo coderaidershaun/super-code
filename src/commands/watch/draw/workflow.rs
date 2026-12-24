@@ -31,6 +31,7 @@ const PENDING: Color = Color::Indexed(245);
 struct Progress {
     done: usize,
     paused: bool,
+    waiting: bool,
     note: String,
 }
 
@@ -56,18 +57,13 @@ impl Progress {
         let building = job.packets.iter().any(|p| p.status == "running");
         let done = match status {
             _ if observed == "not_applied" => 7,
-            "finished" if matches!(observed, "busy" | "stopping") => 7,
             "finished" | "applied" => STEPS.len(),
             "removed" if more.is_some_and(|more| more.delivered.is_some()) => STEPS.len(),
             "awaiting_delivery" => 7,
             "verified" | "cleaning" => 6,
             "merged" if complete < total => 3,
             "merged" => 5,
-            "ended" | "running"
-                if total > 0 && total == complete && !data.activity.building(&job.id) =>
-            {
-                4
-            }
+            "ended" | "running" | "confirmed" if total > 0 && total == complete => 4,
             "confirmed" | "running" | "ended" => 3,
             _ if job.base.is_some() => 3,
             _ if total > 0 || more.is_some_and(|more| more.planned) => 2,
@@ -80,6 +76,8 @@ impl Progress {
                 | "stopped"
                 | "stopping"
                 | "removed"
+                | "pausing"
+                | "unavailable"
                 | "paused"
                 | "failed"
                 | "orphaned"
@@ -92,6 +90,10 @@ impl Progress {
                 || (done == 3 && (status == "ended" || (failed && !building)))
                 || !data.halts.is_empty()
                 || data.unreadable.is_some());
+        let waiting = matches!(
+            observed,
+            "wrapping_up" | "awaiting_delivery" | "review" | "assigned" | "revise"
+        ) || (done == 4 && !building);
         let mut note = match STEPS.get(done) {
             None => match more.and_then(|more| more.delivered.as_deref()) {
                 Some("pr") => "Pull request opened",
@@ -101,10 +103,19 @@ impl Progress {
                 _ => "Complete",
             }
             .to_owned(),
+            Some((name, _)) if observed == "pausing" => format!("Pausing at {name}"),
             Some((name, _)) if observed == "stopping" => format!("Stopping at {name}"),
             Some((name, _)) if paused => format!("Paused at {name}"),
-            Some(_) if done == 7 && observed == "busy" => "Delivery in progress".to_owned(),
+            Some(_) if observed == "wrapping_up" && done == 4 => {
+                "Built · waiting for agents".to_owned()
+            }
+            Some(_) if observed == "wrapping_up" && done == 7 => {
+                "Ready · waiting for agents".to_owned()
+            }
+            Some((name, _)) if observed == "wrapping_up" => format!("Waiting at {name}"),
+            Some(_) if done == 7 && observed == "busy" => "Delivery locked".to_owned(),
             Some(_) if done == 7 => "Awaiting delivery choice".to_owned(),
+            Some((name, _)) if waiting => format!("Next · {name}"),
             Some(_) if done == 3 && total > 0 => format!("Build · {complete}/{total} complete"),
             Some((name, _)) => format!("Now · {name}"),
         };
@@ -123,13 +134,20 @@ impl Progress {
                 note.push_str(" · See shortfalls");
             }
         }
-        Self { done, paused, note }
+        Self {
+            done,
+            paused,
+            waiting,
+            note,
+        }
     }
 
     fn step(&self, index: usize, width: usize) -> Vec<Span<'static>> {
         let (name, description) = STEPS[index];
         let (marker, color, style) = if index < self.done {
             ("✓ ", DONE, Style::new())
+        } else if index == self.done && self.waiting && !self.paused {
+            ("◇ ", CURRENT, Style::new().fg(CURRENT))
         } else if index == self.done && !self.paused {
             (
                 "▶ ",

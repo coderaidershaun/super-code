@@ -118,7 +118,7 @@ impl Filter {
     }
 
     fn matches(&self, node: &Node, data: &WatchData, query: &str) -> bool {
-        if self.live && !data.is_live(node) {
+        if self.live && !data.has_open_work(node) {
             return false;
         }
         if query.is_empty() {
@@ -138,6 +138,7 @@ impl Filter {
             row.kind.name(),
             &row.name,
             &row.state,
+            super::view::state_label(&row.state),
             &row.model,
             &row.detail,
         ]

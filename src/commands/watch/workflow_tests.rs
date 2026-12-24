@@ -27,6 +27,9 @@ fn pending_current_completed_and_paused_stages_have_distinct_marks() {
             let mark = &line.spans[0];
             let expected = match i.cmp(&done) {
                 std::cmp::Ordering::Less => ("✓ ", 114),
+                std::cmp::Ordering::Equal if matches!(status, "ended" | "awaiting_delivery") => {
+                    ("◇ ", 220)
+                }
                 std::cmp::Ordering::Equal => ("▶ ", 220),
                 std::cmp::Ordering::Greater => ("○ ", 245),
             };
@@ -57,14 +60,18 @@ fn pending_current_completed_and_paused_stages_have_distinct_marks() {
         &["Paused at Build"],
     );
 
-    // Delivery may be repeated after a branch is kept locally.
+    // Inspecting a delivered job can lock its folder. The receipt still stands.
     data.details.entry("1".into()).or_default().phase = Some("finished".into());
-    for (state, note) in [
-        ("busy", "Delivery in progress"),
-        ("stopping", "Stopping at Deliver"),
+    for (receipt, note) in [
+        ("merged", "Merged"),
+        ("kept", "Branch kept locally"),
+        ("pr_merged", "Pull request merged"),
     ] {
-        data.jobs[0].status = Some(state.into());
-        contains(&job_lines(&data, "1", 76)[0].to_string(), &["7/8", note]);
+        data.details.get_mut("1").unwrap().delivered = Some(receipt.into());
+        for state in ["busy", "stopping", "wrapping_up"] {
+            data.jobs[0].status = Some(state.into());
+            contains(&job_lines(&data, "1", 76)[0].to_string(), &["8/8", note]);
+        }
     }
 }
 
@@ -87,7 +94,7 @@ fn a_demo_can_be_browsed_filtered_and_expanded_on_short_terminals() {
     screen.keys("ppppp\na");
     contains(
         &screen.render(80, 24),
-        &["Live only", "2 live", "CLI and tests", "≈14.2k"],
+        &["Open only", "2 live", "CLI and tests", "≈14.2k"],
     );
     screen.keys("/notfound");
     contains(&screen.render(80, 24), &["No matches", "Enter apply"]);

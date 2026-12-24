@@ -225,7 +225,7 @@ impl<'a> Mending<'a> {
              Each orchestrator's checks passed in its own worktree. On the merged work this \
              fails:\n\n{listed}\n\
              The brief of the job is {dir}/brief.md, and each orchestrator's job and checks \
-             are {dir}/o<k>/job.md and validation.yaml.\n\n\
+             are {dir}/o<k>/job.md and validation.yaml. Consult `super-code check list --packet {dir}/o<k>` for approved command corrections.\n\n\
              Change the files here so that it passes, keeping what each orchestrator built. \
              Do not weaken a test or a check to make it pass, and do not commit: super-code \
              commits your change and then runs every check of the job again.\n\

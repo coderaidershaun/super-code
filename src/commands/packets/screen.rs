@@ -1,6 +1,7 @@
 //! Provides a confirmation screen tied to file hashes, to support job review so that agents
 //! receive exactly the work the person approved.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -118,21 +119,62 @@ pub(super) fn recorded_setup(place: &JobPlace) -> String {
     fs::read_to_string(place.dir.join(SETUP_FILE)).unwrap_or_default()
 }
 
-/// The sha256 of the job's setup, brief and every packet's files, in packet order.
-pub(super) fn job_hash(place: &JobPlace, packets: &[PacketRecord]) -> String {
-    let mut bytes = recorded_setup(place).into_bytes();
-    bytes.push(0);
-    bytes.extend(fs::read(place.dir.join(BRIEF_FILE)).unwrap_or_default());
-    bytes.push(0);
-    for packet in packets {
-        let dir = Path::new(&packet.dir);
-        bytes.extend(format!("{}\n{}\n", packet.id, packet.label).into_bytes());
-        for file in [JOB_FILE, FITTED_FILE, VALIDATION_FILE] {
-            bytes.extend(fs::read(dir.join(file)).unwrap_or_default());
+/// Keep the bytes that contribute to the job hash. A separate read while
+/// saving or printing the checks could approve different commands.
+pub(super) struct Review<'a> {
+    pub(super) hash: String,
+    setup: String,
+    packets: Vec<(&'a PacketRecord, Vec<u8>)>,
+}
+
+impl<'a> Review<'a> {
+    pub(super) fn read(place: &JobPlace, packets: &'a [PacketRecord]) -> Result<Self, Error> {
+        let setup = recorded_setup(place);
+        let mut bytes = setup.as_bytes().to_owned();
+        bytes.push(0);
+        bytes.extend(fs::read(place.dir.join(BRIEF_FILE)).unwrap_or_default());
+        bytes.push(0);
+        let mut reviewed = Vec::with_capacity(packets.len());
+        for packet in packets {
+            let dir = Path::new(&packet.dir);
+            bytes.extend(format!("{}\n{}\n", packet.id, packet.label).into_bytes());
+            for file in [JOB_FILE, FITTED_FILE] {
+                bytes.extend(fs::read(dir.join(file)).unwrap_or_default());
+                bytes.push(0);
+            }
+            let path = dir.join(VALIDATION_FILE);
+            let contents = fs::read(&path).map_err(|source| Error::Io { path, source })?;
+            bytes.extend_from_slice(&contents);
             bytes.push(0);
+            reviewed.push((packet, contents));
         }
+        Ok(Self {
+            hash: sha256(&bytes),
+            setup,
+            packets: reviewed,
+        })
     }
-    sha256(&bytes)
+
+    pub(super) fn preserve(&self) -> Result<BTreeMap<&'a str, String>, Error> {
+        self.packets
+            .iter()
+            .map(|(packet, bytes)| {
+                let hash =
+                    crate::commands::check::preserve_validation(Path::new(&packet.dir), bytes)?;
+                Ok((packet.id.as_str(), hash))
+            })
+            .collect()
+    }
+
+    pub(super) fn screen(&self, place: &JobPlace, end: Vec<String>) -> String {
+        let checks = self.packets.iter().map(|(packet, bytes)| {
+            (
+                *packet,
+                serde_yaml_ng::from_slice(bytes).map_err(|error| error.to_string()),
+            )
+        });
+        screen(place, &self.setup, checks, false, end)
+    }
 }
 
 fn one_line(text: &str) -> String {
@@ -182,9 +224,10 @@ fn packet_lines(packet: &PacketRecord, validation: &Validation, all: bool) -> Ve
 }
 
 /// The whole screen, with `end` as its last lines.
-pub(super) fn screen(
+fn screen<'a>(
     place: &JobPlace,
-    packets: &[PacketRecord],
+    setup: &str,
+    packets: impl ExactSizeIterator<Item = (&'a PacketRecord, Result<Validation, String>)>,
     all: bool,
     end: Vec<String>,
 ) -> String {
@@ -193,9 +236,9 @@ pub(super) fn screen(
         place.job,
         packets.len()
     )];
-    lines.extend(recorded_setup(place).lines().map(str::to_owned));
-    for packet in packets {
-        match read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE)) {
+    lines.extend(setup.lines().map(str::to_owned));
+    for (packet, validation) in packets {
+        match validation {
             Ok(validation) => lines.extend(packet_lines(packet, &validation, all)),
             Err(error) => lines.push(format!("{} validation.yaml: {error}", packet.id)),
         }
@@ -245,13 +288,23 @@ fn record_lines(store: &Store, packet: &PacketRecord) -> Result<Vec<String>, Err
 /// The errors of the store and of stdout.
 pub(super) fn show(place: &JobPlace, store: &Store, all: bool) -> Result<(), Error> {
     let packets = packets_of(place, store)?;
-    let mut text = screen(place, &packets, all, Vec::new());
+    let checks = packets.iter().map(|packet| {
+        let validation = if packet.validation_hash.is_some() {
+            super::confirmed_validation(packet).map_err(|error| error.to_string())
+        } else {
+            read_validation(&Path::new(&packet.dir).join(VALIDATION_FILE))
+                .map_err(|error| error.to_string())
+        };
+        (packet, validation)
+    });
+    let mut text = screen(place, &recorded_setup(place), checks, all, Vec::new());
     for packet in &packets {
         let records = record_lines(store, packet)?;
         if records.is_empty() && packet.status == "written" {
             continue;
         }
         text.push_str(&format!("{} status={}\n", packet.id, packet.status));
+        text.push_str(&crate::commands::check::repair_report(packet)?);
         for line in records {
             text.push_str(&line);
             text.push('\n');

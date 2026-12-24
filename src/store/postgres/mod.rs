@@ -303,6 +303,27 @@ impl Postgres {
             )? {
                 return row.try_get(0).map(Ok);
             }
+            let exclusive = run.step == Some(NewRun::HELPER_WRITE);
+            if exclusive || run.step.is_none() {
+                for row in tx.query(
+                    "SELECT id, cwd FROM run WHERE project = $1 AND status = 'running' \
+                     AND (step = $2 OR ($3 AND step IS NULL))",
+                    &[self.project(), &NewRun::HELPER_WRITE, &exclusive],
+                )? {
+                    if let Err(busy) = run.check_writer(row.try_get(0)?, row.try_get(1)?) {
+                        return Ok(Err(busy));
+                    }
+                }
+            }
+            if run.step == Some(NewRun::HELPER)
+                && let Some(parent) = run.parent
+                && tx.query_opt(
+                    "SELECT id FROM run WHERE project = $1 AND id = $2 AND status = 'running' AND job = $3 AND config = $4 FOR SHARE",
+                    &[self.project(), &parent, &run.job, &run.config],
+                )?.is_none()
+            {
+                return Ok(Err(super::recovery::ended_lead(parent)));
+            }
             if let Some(parent) = run.parent
                 && let Some(row) = tx.query_opt(
                     "SELECT interruption FROM run WHERE project = $1 AND id = $2 FOR SHARE",

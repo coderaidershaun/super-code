@@ -62,6 +62,32 @@ fn main() -> ExitCode {
         return status;
     }
     let cli = Cli::parse();
+    if std::env::var_os(run::REVIEW_VARIABLE).is_some() && !matches!(cli.command, Command::Pause(_))
+    {
+        return finish(Err(Error::CheckRefused {
+            reason: "a validation reviewer can only return its verdict or pause itself".into(),
+        }));
+    }
+    if std::env::var_os(run::HELPER_VARIABLE).is_some()
+        && !matches!(
+            cli.command,
+            Command::Codebase(_)
+                | Command::Smells(_)
+                | Command::Show(_)
+                | Command::Sessions(_)
+                | Command::Pause(_)
+                | Command::Downtime(_)
+                | Command::Message(_)
+                | Command::Reply(_)
+                | Command::Inbox(_)
+                | Command::Watch(_)
+                | Command::Vendors(_)
+        )
+    {
+        return finish(Err(Error::CheckRefused {
+            reason: "a direct helper can inspect work, exchange messages and pause itself. Return decisions and delegation to the caller".into(),
+        }));
+    }
     let here = PathBuf::from(".");
     // Every command but the outline of the folder works from the project.
     let root = super_code::config::root::project_root(&here);

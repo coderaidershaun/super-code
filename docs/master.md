@@ -38,6 +38,25 @@ super-code master limit 1 3
 
 The CLI rejects an increase above three without `--user-approved` and rejects limit changes from recorded agents. The flag records the interactive caller's statement that the user agreed. The count and `limit_approved_at` survive a restart. Another master retains its own limit. Lowering the count closes admission for new jobs until enough slots are free. It preserves existing work.
 
+## Direct helpers
+
+Use a helper when a bounded task needs a separate agent and a recorded answer. Each invocation runs in the foreground. A shell can run several independent calls concurrently. Keep the exit status and run number of each.
+
+```sh
+out=$(mktemp -d) || exit 1
+super-code run --helper --tier standard --summary "Check the parser diff and cite evidence" > "$out/parser.txt" &
+parser=$!
+super-code run --helper --tier small --summary "Find tests covering invalid input" > "$out/coverage.txt" &
+coverage=$!
+wait "$parser" || echo "Check the parser review"
+wait "$coverage" || echo "Check the coverage review"
+cat "$out/parser.txt" "$out/coverage.txt"
+```
+
+An interactive caller starts a standalone run. A code-lead starts a child in its assigned job, using its selected profile and sharing its slot and stop. No new job or packet is created. Resume with `super-code run --resume RUN --summary "Follow up"`. A code-lead can consult a checkout with `--cwd DIR`. Its helpers remain advisory. Use the normal packet workflow for implementation and the [validation commands](../README.md#recover-validation) for approvals.
+
+For standalone edits, supply both `--write` and `--cwd DIR` on the initial call. Choose a dedicated directory outside the project and managed worktrees. A live writer reserves the checkout, including overlapping parent and child directories, even if its recorder goes away. Coordinate across separate stores yourself. Helpers keep their recorded mode on resume. Watch distinguishes `step=helper` from `step=helper-write`. Read-only intent is enforced by instructions and CLI command restrictions. A vendor can still access the filesystem. A master stop applies only to its assigned jobs.
+
 ## Send a message
 
 All commands use the same project store. A run number addresses one recorded invocation across vendors. The vendor's native session ID is useful for resuming a session. A message ID identifies a single note for a reply.
@@ -81,6 +100,8 @@ Return to the original project. Keep its store, job folders, worktrees, credenti
 | --- | --- |
 | `queued` | Wait for an opening with `master wait 1`. Then inspect `master resume 1` for the current action. |
 | `active` runs or a `busy` folder | `master wait 1 --timeout 30` returns on mail, a decision, completion, halt or timeout. Use `--job 3` while other jobs await decisions. Wait again on timeout. |
+| `wrapping_up` | A lead is still connected after delivery or while waiting for a delivery choice, or the remaining packet agents are exiting after their work passed. Other packets can still require attention. The job keeps its slot. Use `master wait 1 --job 3` and check the next action once the run ends. |
+| `pausing` | An interruption has been requested. Wait for the agent to exit before resuming it. |
 | `orphaned` | A recorder has gone away while a related process still holds the checkout. Inspect the process and `watch --once`. Keep the checkout reserved until the writer exits. |
 | Missing lead, `paused` or `failed` | Read `super-code show RUN --events`, `super-code sessions JOB`, prior mail and the checkout. Resolve the cause first. Use the snapshot's `supervise` command for the original job when idle. An ordinary launch skips prior turns. |
 | Full context, unavailable session or quota | Wait for capacity or access to return. A full context or a reported missing session gets a fresh context with recorded history. Use `master launch 1 --retry 3 --fresh` if a saved session is otherwise unusable. |
@@ -95,6 +116,10 @@ Return to the original project. Keep its store, job folders, worktrees, credenti
 
 `watch` groups the runs under their jobs and master. `watch --once` reports live runs and outstanding work, so a clean finish can produce empty output. `master status` keeps the completed history. `recorded_status` is the stored phase. `status` includes observations such as a lost connection before the waiter collects the result. `stage` determines the next action. `unread` counts host mail and `pending` identifies runs with unread notes.
 
+On each `watch --once` run line, `status` describes the agent, `job_status` describes its job and `packet_status` gives the packet outcome when available. When the agent's displayed status differs from its process record, `recorded_status` preserves that record. A packet agent may be `wrapping_up` while other packets are still building. The `step` field identifies helpers and their role. If validation cannot be trusted, `validation` gives the reason in place of pass counts (`changed`, `missing`, `unreadable` or `invalid`).
+
+The master reports `wrapping_up` when all occupied slots are waiting for agents to exit after acceptance. A folder lock alone shows as `busy`. If watch cannot inspect a folder lock it reports that job as `unavailable` and continues to show other jobs and halts. A stop or lost recorder can instead show `stopping` or `orphaned`. Each still counts towards `active_jobs`. A completed delivery returns to `finished` once the last run and lock are gone.
+
 ## Interruption reasons
 
 A recorded agent can report a missing dependency with `super-code pause database`. Use only a reason code. This stops the caller's vendor and needs no extra agent. An external supervisor reads `super-code downtime JOB`. Inside the job `super-code downtime` inherits its number.
@@ -108,7 +133,7 @@ A recorded agent can report a missing dependency with `super-code pause database
 | `interrupted`, `abandoned` | Confirm the old process has exited. Check for partial command effects. |
 | `resume_failed` | A worker's continuation failed. Inspect that run before resuming its outstanding edits. |
 | `stopped` | Respect the master's hold. Only an explicit release allows new work. |
-| `store_lost`, `halted` | Restore the original store or resolve the project fault. Inspect the halt and have the person clear it after checking the work. |
+| `store_lost`, `halted` | Restore the original store or resolve the project fault. Use [independent review](../README.md#recover-validation) for legacy validation faults. Other halts need a person at the terminal. |
 
 A job snapshot includes `lead_agent` and each packet's `agent` alongside the latest run numbers. For interrupted work, `downtime` identifies the agent, turn, cause and time. In `super-code watch` one agent row covers all linked turns. In `watch --once`, `run` is the current call and `agent` remains stable. Use the current run for messages and resumption.
 

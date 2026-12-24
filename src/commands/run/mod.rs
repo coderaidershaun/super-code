@@ -32,7 +32,9 @@ pub use child::vendor_entry;
 pub(in crate::commands) use detached::{Detached, generation, guard_launch};
 pub(in crate::commands) use execute::{Execution, execute};
 pub(in crate::commands) use limits::clean_up_above;
-pub(in crate::commands) use plan::{JOB_VARIABLE, MEND, PLAN, Plan, RESOLVE, inherited_packet};
+pub(in crate::commands) use plan::{
+    JOB_VARIABLE, MEND, PLAN, Plan, RESOLVE, inherited_packet, is_helper_step,
+};
 pub(in crate::commands) use prompt::read_prompt;
 pub(in crate::commands) use pump::Finished;
 pub(in crate::commands) use recorder::Output;
@@ -78,6 +80,14 @@ pub struct RunOptions {
     /// The tier of model to run: small, standard, strong, frontier or challenger
     #[arg(long, conflicts_with_all = ["purpose", "resume"], value_parser = tier_name)]
     tier: Option<String>,
+
+    /// Ask a helper directly with --tier. Helpers are read-only by instruction unless started with --write. Resume with --resume RUN alone.
+    #[arg(long, requires = "tier", conflicts_with_all = ["purpose", "resume", "step", "packet_owner", "checkpoint_after"])]
+    helper: bool,
+
+    /// Allow a standalone helper to edit. Requires --cwd DIR in a separate workspace outside the project and managed worktrees. Conflicts with --role reader.
+    #[arg(long, requires_all = ["helper", "cwd"], conflicts_with = "resume")]
+    write: bool,
 
     /// The skills to give the agent, comma-separated, in place of the purpose's
     #[arg(
@@ -172,6 +182,14 @@ pub struct RunOptions {
     prompt: Option<String>,
 }
 
+/// Helper tools may inspect the project and communicate without controlling workflows.
+#[doc(hidden)]
+pub const HELPER_VARIABLE: &str = "SUPER_CODE_HELPER";
+
+/// A review is one isolated decision. Only its own pause belongs to the reviewer.
+#[doc(hidden)]
+pub const REVIEW_VARIABLE: &str = "SUPER_CODE_VALIDATION_REVIEW";
+
 /// Private exit code for a managed turn that lost its slot before registration.
 #[doc(hidden)]
 pub const DEFERRED_EXIT: u8 = 75;
@@ -229,6 +247,7 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
         store.require_unpaused(parent)?;
     }
     let plan = plan::plan(cwd, &options, &store)?;
+    let _workspace = limits::helper_workspace(cwd, &plan)?;
     limits::refuse_too_many_skills(cwd, options.skills.as_deref())?;
     drop(limits::cleanup_writer(&store, &plan, options.resume)?);
     if let Some(given) = &options.skills {

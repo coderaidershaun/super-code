@@ -117,6 +117,29 @@ impl Postgres {
         )? == 1)
     }
 
+    pub(in crate::store) fn save_decision(
+        &self,
+        packet: &PacketRecord,
+        decision: &Value,
+    ) -> Result<bool, Error> {
+        let sql = "UPDATE packet SET decision = $2 WHERE project = $1 AND job = $3 AND id = $4
+                   AND status = $5 AND run_id IS NOT DISTINCT FROM $6
+                   AND validation_hash IS NOT DISTINCT FROM $7 AND decision IS NOT DISTINCT FROM $8";
+        Ok(self.change(
+            sql,
+            &[
+                self.project(),
+                decision,
+                &packet.job,
+                &packet.id,
+                &packet.status,
+                &packet.run_id,
+                &packet.validation_hash,
+                &packet.decision,
+            ],
+        )? == 1)
+    }
+
     pub(in crate::store) fn transition_job(
         &self,
         job: &str,

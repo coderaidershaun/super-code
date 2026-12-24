@@ -5,7 +5,29 @@ use crate::support::job::{
     CONFIG, JOB_TEXT, VALIDATION, as_orchestrator, commit_base, edit_table, finish, hash_of,
     started, written,
 };
-use crate::support::{assert_has, stdout};
+use crate::support::{assert_has, stdout, streams::claude_stream};
+
+#[test]
+fn a_failed_prompt_check_blocks_only_its_job_until_a_successful_retry() {
+    let fake = written(VALIDATION);
+    fake.write_config(
+        "prompt",
+        "default: {base: {checks: {goal: [major, 'Goal?']}}}\nvendors: {}",
+    );
+    fake.set("stdout", &claude_stream("no verdict"));
+    let failure = fake.refused(&["packets", "ready", "1"], 1);
+    assert_has(&failure, &["prompt-fit-failed", "o1", "packets ready 1"]);
+    assert!(fake.stdout_of(&["halt", "show"]).is_empty());
+    fake.rejects(&["packets", "start", "1"], "not ready");
+    fake.stdout_of(&["run", "--tier", "small", "--summary", "Other work"]);
+    let before = fake.calls();
+    fake.set(
+        "stdout",
+        &claude_stream(r#"{"improve":false,"reasons":[]}"#),
+    );
+    assert!(!hash_of(&fake.packets("ready")).is_empty());
+    assert_eq!(fake.calls(), before + 2);
+}
 
 #[test]
 fn packet_fits_are_locked_and_reused_only_while_all_inputs_match() {

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::commands::decision::step::REVIEW_VALIDATION;
 use crate::error::Error;
 use crate::store::Session;
 use crate::vendors::Interruption;
@@ -18,7 +19,13 @@ impl<'a> Work<'a> {
     }
 
     pub(in crate::commands) fn require_resolved(&self) -> Result<(), Error> {
-        self.interruption().map_or(Ok(()), |run| Err(paused(run)))
+        // An interrupted review owns no edits. The owner can request a
+        // fresh decision, but every interrupted writer still blocks acceptance.
+        self.paused
+            .values()
+            .rev()
+            .find(|run| run.step.as_deref() != Some(REVIEW_VALIDATION))
+            .map_or(Ok(()), |run| Err(paused(run)))
     }
 
     /// Do not replace an interrupted writer with a new assignment. Other
@@ -122,6 +129,9 @@ fn work(
         members.insert(run.run);
         if let Some(previous) = run.resumed_from {
             paused.remove(&previous);
+        }
+        if run.step.as_deref() == Some(REVIEW_VALIDATION) {
+            paused.retain(|_, prior| prior.step != run.step || prior.parent != run.parent);
         }
         if run.interruption.is_some() {
             paused.insert(run.run, run);

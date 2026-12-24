@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use super::{Backend, NewCheck, PacketRecord, Store};
+use super::{Backend, NewCheck, OpenHalt, PacketRecord, Store};
 use crate::error::Error;
 use crate::vendors::Interruption;
 
@@ -60,7 +60,45 @@ pub(super) fn pausing(run: i64) -> Error {
     }
 }
 
+impl OpenHalt {
+    pub(crate) fn reviewable(&self) -> bool {
+        matches!(
+            self.code.as_str(),
+            "validation-changed" | "packet-missing" | "check-cannot-run" | "prompt-fit-failed"
+        )
+    }
+}
+
 impl Store {
+    /// A waiter may only settle the attempt it actually inspected.
+    pub(crate) fn transition_packet(
+        &self,
+        packet: &PacketRecord,
+        next: &str,
+    ) -> Result<bool, Error> {
+        match &self.backend {
+            Backend::Sqlite(records) => records.transition_packet(packet, next),
+            Backend::Postgres(records) => records.transition_packet(packet, next),
+        }
+    }
+
+    /// A block can overtake a review without taking the packet's folder
+    /// lock. Commit a decision only if the same attempt still owns the work.
+    pub(crate) fn save_decision(
+        &self,
+        packet: &PacketRecord,
+        decision: &Value,
+    ) -> Result<(), Error> {
+        let saved = match &self.backend {
+            Backend::Sqlite(db) => db.save_decision(packet, decision),
+            Backend::Postgres(db) => db.save_decision(packet, decision),
+        }?;
+        if !saved {
+            return Err(packet.changed());
+        }
+        Ok(())
+    }
+
     pub(crate) fn require_unpaused(&self, parent: i64) -> Result<(), Error> {
         if self.requested_pause(parent)?.is_some() {
             return Err(pausing(parent));
@@ -73,11 +111,59 @@ impl Store {
     ///
     /// # Errors
     /// Returns the recovery note or store error, keeping uncommitted notes.
-    pub fn open_halt(&self) -> Result<Option<super::OpenHalt>, Error> {
+    pub fn open_halt(&self) -> Result<Option<OpenHalt>, Error> {
         super::lost::record_lost_runs(self)?;
+        Ok(self.halts(false)?.into_iter().find(|halt| {
+            !self
+                .reviewing
+                .iter()
+                .any(|(id, code)| halt.id == *id && halt.code == *code)
+        }))
+    }
+
+    // Only this handle observes the exception. Consuming it prevents a failed
+    // review from leaving an exception on a handle the caller can reuse.
+    pub(crate) fn review_validation_halts<T>(
+        mut self,
+        selected: &[&OpenHalt],
+        review: impl FnOnce(&Self) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        if selected.is_empty() {
+            return Err(Error::HaltClear {
+                reason: "no halt selected".into(),
+            });
+        }
+        if let Some(other) = selected.iter().find(|halt| !halt.reviewable()) {
+            return Err(Error::HaltClear {
+                reason: format!("{} requires terminal confirmation", other.code),
+            });
+        }
+        self.reviewing = selected
+            .iter()
+            .map(|halt| (halt.id, halt.code.clone()))
+            .collect();
+        let approval = review(&self)?;
+        self.reviewing.clear();
+        Ok((self, approval))
+    }
+
+    /// Clears one halt after terminal confirmation. Returns false if it already closed.
+    ///
+    /// # Errors
+    /// Returns the error of the store if it cannot update the halt.
+    pub fn clear_halt(&self, id: i64) -> Result<bool, Error> {
+        self.clear_halts(&[id], None)
+    }
+
+    // One decision covers this exact set. If another caller cleared even
+    // one of them while the reviewer worked, roll back the whole group.
+    pub(crate) fn clear_halts(&self, ids: &[i64], review: Option<i64>) -> Result<bool, Error> {
+        let note = review
+            .map(|run| format!(" [cleared by review run {run}]"))
+            .unwrap_or_default();
         match &self.backend {
-            Backend::Sqlite(db) => db.open_halt(),
-            Backend::Postgres(db) => db.open_halt(),
+            Backend::Sqlite(db) => db.clear_halts(ids, &note),
+            Backend::Postgres(db) => db.clear_halts(ids, &note),
         }
     }
 

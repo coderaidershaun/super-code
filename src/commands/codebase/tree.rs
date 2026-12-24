@@ -113,6 +113,7 @@ impl CodebaseOptions {
 /// to stdout. With `is_for_human`, write the tree to CODEBASE.md instead.
 ///
 /// # Errors
+/// - [`Error::CheckRefused`] if a direct helper requests file output.
 /// - [`Error::Walk`] if the directory walk fails (loop, glob). A path that
 ///   cannot be read is skipped with a warning on stderr.
 /// - [`Error::Io`] if a source file cannot be read for its opening comment
@@ -121,6 +122,11 @@ impl CodebaseOptions {
 /// - [`Error::SymbolicLink`] if `CODEBASE.md` is a symbolic link.
 /// - [`Error::Stdout`] if the tree cannot be written to stdout.
 pub fn run(cwd: &Path, options: CodebaseOptions) -> Result<(), Error> {
+    if options.is_for_human && std::env::var_os(crate::commands::run::HELPER_VARIABLE).is_some() {
+        return Err(Error::CheckRefused {
+            reason: "a direct helper can inspect the tree with `super-code codebase`. Omit --for-human to leave CODEBASE.md unchanged".into(),
+        });
+    }
     let tree = render_tree(cwd, options)?;
 
     if options.is_for_human {

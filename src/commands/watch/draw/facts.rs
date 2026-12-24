@@ -44,7 +44,7 @@ fn tokens_text(spent: &Spent) -> String {
     );
     if spent.uncounted > 0 {
         text.push_str(&format!(
-            "  + {} at work not counted yet",
+            "  + {} not counted yet",
             counted(spent.uncounted, "run", "runs")
         ));
     }
@@ -157,7 +157,9 @@ impl WatchData {
         let running = below
             .iter()
             .filter(|(node, _)| match node {
-                Node::Run(id) => self.current(*id).is_some_and(|run| run.status == "running"),
+                Node::Run(id) => self
+                    .current(*id)
+                    .is_some_and(|run| self.run_state(run) == "running"),
                 _ => false,
             })
             .count();
@@ -169,8 +171,9 @@ impl WatchData {
             facts.push(("master", format!("{} · {}", member.master, member.label)));
         }
         if let Some(run) = self.activity.lead(id)
-            && !self.activity.missing_recorders.contains(&run)
-            && job.status.as_deref() != Some("stopping")
+            && self
+                .run(run)
+                .is_some_and(|lead| self.run_state(lead) == "running")
         {
             facts.push(("code-lead", format!("super-code message {run} <TEXT>")));
         }
@@ -185,6 +188,9 @@ impl WatchData {
             facts.push(("interruption", format!("{} · run {run}", reason.as_str())));
             facts.push(("downtime", format!("super-code downtime {id}")));
         }
+        if job.status.as_deref() == Some("unavailable") {
+            facts.push(("folder", "Cannot inspect the job folder lock.".into()));
+        }
         if job.status.as_deref() == Some("not_applied") {
             facts.push(("resume", format!("super-code clean {id}")));
         }
@@ -192,6 +198,12 @@ impl WatchData {
             facts.push(("stopped", reason.clone()));
         }
         for packet in &job.packets {
+            if let Some(issue) = packet.validation_issue {
+                facts.push((
+                    "validation",
+                    format!("{} · {issue}. Counts hidden.", packet.id),
+                ));
+            }
             if packet.status == "done_with_shortfalls" {
                 facts.push((
                     "shortfall",
@@ -263,24 +275,6 @@ impl WatchData {
         ))
     }
 
-    pub(super) fn run_state<'a>(&self, run: &'a RunRecord) -> &'a str {
-        if self.activity.missing_recorders.contains(&run.run) {
-            "orphaned"
-        } else if run.status == "running"
-            && run
-                .job
-                .as_deref()
-                .and_then(|job| self.job(job))
-                .is_some_and(|job| job.status.as_deref() == Some("stopping"))
-        {
-            "stopping"
-        } else if run.interruption.is_some() {
-            "paused"
-        } else {
-            &run.status
-        }
-    }
-
     /// The `Decisions` part of a run's facts: what the program recorded of
     /// each choice, and beside it, marked, what an agent said.
     fn decision_facts(&self, run: &RunRecord) -> Vec<(&'static str, String)> {
@@ -347,7 +341,7 @@ impl WatchData {
                 "status",
                 format!(
                     "{}  ·  {}",
-                    self.run_state(run),
+                    super::view::state_label(self.run_state(run)),
                     duration_text(self.active_ms(run.run))
                 ),
             ),
@@ -362,6 +356,12 @@ impl WatchData {
             ),
             ("assigned", list_text(&assigned)),
         ];
+        if self.run_state(run) == "wrapping_up" {
+            facts.push((
+                "waiting",
+                "Work recorded. Waiting for this agent to exit.".into(),
+            ));
+        }
         if self.activity.missing_recorders.contains(&run.run) {
             facts.push((
                 "recorder",
@@ -433,7 +433,7 @@ impl WatchData {
             };
             facts.push(("concerns", outcomes));
         }
-        if run.step.is_none()
+        if (run.step.is_none() || crate::commands::run::is_helper_step(run.step.as_deref()))
             && let Some(message) = run
                 .final_message
                 .as_deref()
@@ -471,6 +471,9 @@ impl WatchData {
             let job = self.job(run.job.as_deref()?)?;
             job.packets.iter().find(|data| packet == data.id)
         });
+        if let Some(issue) = packet.and_then(|p| p.validation_issue) {
+            facts.push(("validation", format!("{issue}. Counts hidden.")));
+        }
         if let Some(packet) = packet.filter(|packet| !packet.checks.is_empty()) {
             facts.push(("checks", packet.checks.join("  ")));
         }

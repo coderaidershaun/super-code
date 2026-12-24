@@ -102,7 +102,8 @@ fn cleanup_refuses_a_changed_validation_even_after_the_build_commit() {
         "o1/validation.yaml",
         &VALIDATION.replace("grep -q hello out.txt", "touch changed"),
     );
-    let refused = fake.refused(&["clean", "1"], 3);
+    let refused = fake.refused(&["clean", "1"], 1);
+    assert_eq!(fake.stdout_of(&["halt", "show"]), "");
     assert_has(&refused, &["validation-changed"]);
     assert_eq!(fake.calls(), last);
 }

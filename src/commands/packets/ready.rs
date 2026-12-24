@@ -1,7 +1,6 @@
 //! Provides packet preparation and confirmation, to support review so that changed files
 //! require a new confirmation before launch.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -10,7 +9,7 @@ use super::super::master::revisions;
 use super::super::orchestration::checked_table;
 use super::super::stdout::print_to_stdout;
 use super::choice;
-use super::screen::{SETUP_FILE, SHORT_HASH, Setup, job_hash, screen};
+use super::screen::{Review, SETUP_FILE, SHORT_HASH, Setup};
 use super::{JobPlace, job_error, packets_of};
 use crate::config::orchestration::Confirm;
 use crate::config::{Configs, DEFAULT_NAME, prompt};
@@ -98,9 +97,9 @@ fn refuse_without_skills(place: &JobPlace, named: &[String]) -> Result<(), Error
 }
 
 /// # Errors
-/// [`Error::PacketsInvalid`] when a file breaks a rule, the halts of a faulty
-/// table or policy and `prompt-fit-failed`, and the errors of the store, the
-/// config and stdout.
+/// [`Error::PacketsInvalid`] when a file breaks a rule, [`Error::Job`] for a
+/// failed prompt check, the halts of a faulty table or policy, and the errors
+/// of the store, the config and stdout.
 pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(), Error> {
     halt::refuse_if_open(store)?;
     refuse_if_started(place, store)?;
@@ -138,7 +137,8 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
     let setup = setup.lines.join("\n") + "\n";
     let path = place.dir.join(SETUP_FILE);
     fs::write(&path, setup).map_err(|source| Error::Io { path, source })?;
-    let hash = job_hash(place, &packets);
+    let review = Review::read(place, &packets)?;
+    let hash = &review.hash;
     let mut end = choice::config_lines(place, config, !had_default, asked);
     match asked {
         true => end.extend(choice::choice_lines(&place.job, &hash[..SHORT_HASH])),
@@ -148,15 +148,15 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
                 store,
                 &Confirmation {
                     job: &place.job,
-                    hash: &hash,
+                    hash,
                     said: NO_APPROVAL,
-                    validations: validation_hashes(&packets)?,
+                    validations: review.preserve()?,
                 },
             )?;
             end.extend(choice::start_lines(&place.job, &hash[..SHORT_HASH]));
         }
     }
-    print_to_stdout(&screen(place, &packets, false, end))?;
+    print_to_stdout(&review.screen(place, end))?;
     if revised {
         revisions::reviewed(&place.dir)?;
     }
@@ -164,18 +164,7 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
 }
 
 /// What the job records as said when the table asks no one to approve.
-const NO_APPROVAL: &str = "no approval asked (confirm: none)";
-
-fn validation_hashes(packets: &[PacketRecord]) -> Result<BTreeMap<&str, String>, Error> {
-    packets
-        .iter()
-        .map(|packet| {
-            let path = Path::new(&packet.dir).join(VALIDATION_FILE);
-            let contents = fs::read(&path).map_err(|source| Error::Io { path, source })?;
-            Ok((packet.id.as_str(), sha256(&contents)))
-        })
-        .collect()
-}
+pub(in crate::commands) const NO_APPROVAL: &str = "no approval asked (confirm: none)";
 
 fn record_ready(store: &Store, review: &Confirmation<'_>) -> Result<(), Error> {
     if !store.confirm(review)? {
@@ -213,8 +202,7 @@ fn fit_packet(
     }
     let mut fitted = match fit::try_improve(calls, &setup.receiver, job.trim_end()) {
         Ok(fitted) => fitted,
-        Err(error @ Error::MasterLimit { .. }) => return Err(error),
-        Err(error) => {
+        Err(error @ Error::NoDecision { run, .. }) => {
             if store.master_stopped(&packet.job)?
                 || store
                     .job(&packet.job)?
@@ -225,19 +213,23 @@ fn fit_packet(
                     "stopped during preparation. The job files are kept",
                 ));
             }
-            if let Error::NoDecision { run, .. } = &error
-                && let Some(reason) = store.run(Some(*run))?.interruption
-            {
+            if let Some(reason) = store.run(Some(run))?.interruption {
                 return Err(Error::Paused {
                     job: packet.job.clone(),
-                    run: *run,
+                    run,
                     reason: reason.as_str(),
                     command: "packets ready",
                 });
             }
-            let message = format!("{}: {:#}", packet.id, anyhow::Error::new(error));
-            return Err(halt::raise(store, "prompt-fit-failed", &message));
+            return Err(job_error(
+                &packet.job,
+                &format!(
+                    "prompt-fit-failed: {}: {error}. Resolve the cause and retry `super-code packets ready {}`",
+                    packet.id, packet.job
+                ),
+            ));
         }
+        Err(error) => return Err(error),
     };
     let text = format!("{}\n", fitted.prompt.trim_end());
     fitted.record["fit_context"] = setup.fit_context.clone();
@@ -260,7 +252,8 @@ pub(super) fn confirm(
     revisions::before_review(store, &place.job, &place.dir, true)?;
     let packets = packets_of(place, store)?;
     super::new::require_complete(place, &packets)?;
-    let now = job_hash(place, &packets);
+    let review = Review::read(place, &packets)?;
+    let now = &review.hash;
     let given = hash.trim().to_lowercase();
     if given.len() < SHORT_HASH || !now.starts_with(&given) {
         return Err(job_error(
@@ -282,9 +275,9 @@ pub(super) fn confirm(
         store,
         &Confirmation {
             job: &place.job,
-            hash: &now,
+            hash: now,
             said: said.trim(),
-            validations: validation_hashes(&packets)?,
+            validations: review.preserve()?,
         },
     )?;
     print_to_stdout(&format!(

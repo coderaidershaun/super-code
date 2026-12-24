@@ -76,6 +76,10 @@ pub(super) fn count(
     if let (Some(last), Some(before)) = (last, &before)
         && last.tree_hash.as_deref() == Some(before.as_str())
     {
+        // A repeat can supply fresh evidence for review without spending a round.
+        for check in ran.iter().filter(|check| !check.outcome.passed) {
+            place.store.mark_counted(check.record, 0, tree.as_deref())?;
+        }
         return Ok(vec![format!(
             "Not counted: the work has not changed since round {}.",
             last.counted
@@ -92,6 +96,10 @@ pub(super) fn count(
             .store
             .mark_counted(check.record, round, tree.as_deref())?;
     }
+    escalate(place, round)
+}
+
+fn escalate(place: &PacketPlace, round: i64) -> Result<Vec<String>, Error> {
     let records = place.latest_all()?;
     let limits = limits(place);
     let (block_after, max_rounds) = (i64::from(limits.block_after), i64::from(limits.max_rounds));

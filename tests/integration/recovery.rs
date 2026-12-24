@@ -386,7 +386,8 @@ fn verification_refuses_replaced_checks_and_a_merge_from_an_earlier_attempt() {
     assert_eq!(resume()["next"], "super-code packets verify 1");
     let check = VALIDATION.replace("grep -q hello out.txt", "touch unexpected");
     fake.write_job("o1/validation.yaml", &check);
-    let error = fake.refused(&["packets", "verify", "1"], 3);
+    let error = fake.refused(&["packets", "verify", "1"], 1);
+    assert_eq!(fake.stdout_of(&["halt", "show"]), "");
     assert_has(&error, &["validation-changed", "o1/validation.yaml"]);
     assert!(!fake.path("work-super-code/1/merged/unexpected").exists());
 }

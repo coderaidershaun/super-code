@@ -137,6 +137,7 @@ pub(super) fn sample(done: usize) -> WatchData {
 fn packet(passed: bool) -> PacketData {
     PacketData {
         id: "o1".into(),
+        validation_issue: None,
         label: "Word counter".into(),
         status: if passed { "done" } else { "running" }.into(),
         pattern: Some("freehand".into()),

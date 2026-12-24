@@ -21,7 +21,7 @@ Choose the first matching pattern in steps 1–4, then apply steps 5–7. Prefer
    - Rung 2. Use a fresh worker at the same tier and the next supported effort via `--effort`. Check low, medium, high, xhigh and max in order, skipping unavailable levels. If already at the top, take rung 3.
    - Rung 3. Move up one tier at its configured effort. At frontier take rung 4.
    - Rung 4. Use `best-of-n` only within budget. Run two frontier candidates in separate worktrees. Keep just the one that passes. If both pass, a fresh critic compares them against the brief.
-   - Honor `block_after`, `max_rounds` and the configured block scope. If a must is impossible, its check is wrong or no permitted approach remains, run `super-code check block <ID> --reason "<evidence>"` and stop. A halt ends work immediately.
+   - Honor `block_after`, `max_rounds` and the configured block scope. If a must is impossible or no permitted approach remains, run `super-code check block <ID> --reason "<evidence>"` and stop. A halt ends work immediately.
 
 ## Delegate through the CLI
 
@@ -67,6 +67,8 @@ The CLI sends prompts through `system-1` using the receiver's notes. A major fin
 Use the skills assigned to the purpose or cleanup concern. For an additional need, use `super-skills list` and `super-skills call describe`. Pass the intended complete list through `--skills <name>,<name>`, which replaces the purpose list. Stay within `skills_max` and three individual skills. Pair a `-kit` with at most one more skill. Assign rules to the worker doing that work. Record why any assigned concern skill was omitted.
 
 ## Judge and report
+
+Use `super-code check restore` for missing or changed validation. For a proven command error after an automatic confirmation and recorded failure, request independent review with `super-code check repair ID --run COMMAND --reason WHY --evidence PROOF`. Keep the same requirement. Rerun after approval and cite the review. Never edit validation.yaml during work.
 
 Run `super-code check run` after changes. For observations, inspect the actual result and cite a file location, command or artifact. Reviewers receive the brief and diff independently and return pass, fail or uncertain per requirement, with reproducible evidence. Check changed tests for lost coverage. Resolve material findings, then run `super-code check done`. During cleanup keep changes only through `super-code clean keep`. [4]
 

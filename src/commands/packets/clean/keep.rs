@@ -203,7 +203,7 @@ fn problems(
         return Ok((problems, String::new()));
     }
     let project = project_in(&cleanup.tree, cleanup.place, &cleanup.top);
-    let failures = cleanup.gate.failures(cleanup.store, &project)?;
+    let failures = cleanup.gate.failures(&project)?;
     if !failures.is_empty() {
         return Ok((failures, String::new()));
     }

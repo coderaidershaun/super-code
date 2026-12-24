@@ -1,8 +1,17 @@
 //! Provides packet validation commands, to support orchestrator review so that a packet can
 //! finish only when every must passes.
 
+mod pattern;
+mod repair;
+mod review;
 mod rounds;
 mod run;
+mod validation;
+
+pub(in crate::commands) use repair::repair_report;
+pub(in crate::commands) use review::{Approval, Review, review};
+pub(in crate::commands) use run::run_command;
+pub(in crate::commands) use validation::{confirmed_validation, preserve_validation};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,12 +19,12 @@ use std::path::{Path, PathBuf};
 use super::fields::field;
 use super::stdout::print_to_stdout;
 use super::store_options::StoreOptions;
-use crate::config::policy;
 use crate::error::Error;
 use crate::halt;
 use crate::packets::project_of_packet;
 use crate::packets::validation::{Level, Validation, has_anchor, paths_in};
 use crate::store::{CheckRecord, JobRecord, NewCheck, PacketRecord, Store};
+use pattern::{pattern_name, record_pattern};
 
 /// Run and record the checks of a packet's validation; the job is done only when every must passes.
 #[derive(clap::Args)]
@@ -29,13 +38,17 @@ negotiable that cannot be met is recorded with its reason (`check fail`), and th
 on. A must that cannot be met is blocked (`check block`), which stops the job. `check done`
 runs every command again and accepts the job only when every must passes and every
 negotiable has a result. `check pattern` records the pattern the orchestrator chose by
-policy.md, for `watch` and the final report.")]
+policy.md, for `watch` and the final report.
+
+If validation.yaml is missing or changed, use `check restore`. To correct a faulty
+command, use `check repair ID --run COMMAND --reason WHY --evidence PROOF` after a
+recorded failure. A fresh reviewer must approve. Rerun the check to obtain a result.")]
 pub struct CheckOptions {
     #[command(subcommand)]
     action: Action,
 
     /// The packet folder [default: SUPER_CODE_PACKET]
-    #[arg(long, value_name = "DIR", env = "SUPER_CODE_PACKET")]
+    #[arg(long, global = true, value_name = "DIR", env = "SUPER_CODE_PACKET")]
     packet: Option<PathBuf>,
 
     #[command(flatten)]
@@ -46,6 +59,10 @@ pub struct CheckOptions {
 enum Action {
     /// Print each check with its latest result
     List,
+    /// Restore the exact reviewed validation.yaml and save any changed copy alongside it
+    Restore,
+    /// Ask an independent agent to review a correction to a failed command
+    Repair(repair::Proposal),
     /// Run the checks that have a command: those named, or all of them
     Run {
         /// The checks to run [default: every check with a command]
@@ -89,13 +106,6 @@ enum Action {
     },
 }
 
-fn pattern_name(text: &str) -> Result<String, String> {
-    if crate::config::is_purpose_name(text) {
-        return Ok(text.to_owned());
-    }
-    Err("a pattern is lowercase words joined by hyphens, such as fan-out".to_owned())
-}
-
 /// The packet a check command works on, read and checked.
 pub(super) struct PacketPlace {
     pub(super) store: Store,
@@ -113,17 +123,11 @@ pub(super) struct PacketPlace {
 const WORKING: [&str; 2] = ["confirmed", "running"];
 
 impl PacketPlace {
-    fn open(cwd: &Path, options: &CheckOptions) -> Result<PacketPlace, Error> {
-        let given = options.packet.clone().ok_or(Error::NoPacket)?;
-        let store = options.store.open(cwd)?;
-        let dir = fs::canonicalize(&given).unwrap_or_else(|_| given.clone());
-        let Some(packet) = store.packet_by_dir(&dir.display().to_string())? else {
-            return Err(Error::PacketUnknown { dir: given });
-        };
-        super::packets::require_confirmation(&store, &packet)?;
-        let validation = super::packets::confirmed_validation(&store, &packet)?;
+    fn open(store: Store, packet: PacketRecord) -> Result<PacketPlace, Error> {
+        let dir = PathBuf::from(&packet.dir);
+        let validation = confirmed_validation(&packet)?;
         let Some(job) = store.job(&packet.job)? else {
-            return Err(Error::PacketUnknown { dir: given });
+            return Err(Error::PacketUnknown { dir });
         };
         let tree = match &packet.tree {
             Some(tree) => PathBuf::from(tree),
@@ -316,10 +320,32 @@ impl PacketPlace {
 /// [`Error::CheckRefused`], [`Error::NotDone`], the halts of the packet, and
 /// the errors of the store and of stdout.
 pub fn run(cwd: &Path, options: &CheckOptions) -> Result<(), Error> {
-    let place = PacketPlace::open(cwd, options)?;
+    let given = options.packet.as_ref().ok_or(Error::NoPacket)?;
+    let store = options.store.open(cwd)?;
+    let dir = fs::canonicalize(given).unwrap_or_else(|_| given.clone());
+    let packet = store
+        .packet_by_dir(&dir.display().to_string())?
+        .ok_or_else(|| Error::PacketUnknown { dir: given.clone() })?;
+    // Before start, ready and confirm can still change the checks under
+    // the job lock. Once an owner starts, it uses its packet lock instead.
+    let _preparation = if packet.run_id.is_none()
+        && !matches!(options.action, Action::List | Action::Block { .. })
+    {
+        let project = project_of_packet(Path::new(&packet.dir)).ok_or(Error::NoPacket)?;
+        Some(super::packets::JobPlace::of(&project, &packet.job)?.lock()?)
+    } else {
+        None
+    };
+    super::packets::require_confirmation(&store, &packet)?;
+    if matches!(options.action, Action::Restore) {
+        return validation::restore(&store, &packet);
+    }
+    let place = PacketPlace::open(store, packet)?;
     let _slot = place.check_slot(&options.action)?;
     match &options.action {
         Action::List => list(&place),
+        Action::Restore => unreachable!("restore runs before validation is read"),
+        Action::Repair(proposal) => repair::propose(&place, proposal),
         Action::Run { ids } => run::run_checks(&place, ids),
         Action::Pass { id, evidence } => pass(&place, id, evidence),
         Action::Fail { id, reason } => judge(&place, id, reason, Level::Negotiable),
@@ -332,49 +358,6 @@ pub fn run(cwd: &Path, options: &CheckOptions) -> Result<(), Error> {
             reason,
         } => record_pattern(&place, pattern, adds, *step, reason),
     }
-}
-
-fn record_pattern(
-    place: &PacketPlace,
-    pattern: &str,
-    adds: &[String],
-    step: u32,
-    reason: &str,
-) -> Result<(), Error> {
-    place.refuse_unless_working()?;
-    place.refuse_unless_orchestrator()?;
-    let reason = super::orchestration::short_reason(reason).map_err(refused)?;
-    let project = place.store.folder().parent().unwrap_or(Path::new("."));
-    let steps = policy::choose_steps(&policy::text(project));
-    let Some((_, text)) = steps.iter().find(|(number, _)| *number == step) else {
-        let known: Vec<String> = steps.iter().map(|(number, _)| number.to_string()).collect();
-        return Err(refused(match known.is_empty() {
-            true => format!(
-                "{} numbers no step under `{}`, so no step can be named",
-                policy::FILE,
-                policy::CHOOSE
-            ),
-            false => format!(
-                "step {step} is not a step of `{}` in {}; its steps are {}",
-                policy::CHOOSE,
-                policy::FILE,
-                known.join(", ")
-            ),
-        }));
-    };
-    let chosen = super::orchestration::Chosen {
-        pattern,
-        adds,
-        step,
-        step_text: text,
-        reason: &reason,
-    };
-    super::orchestration::record_pattern(&place.store, &place.packet, &chosen)?;
-    let mut tag = pattern.to_owned();
-    for add in adds {
-        tag.push_str(&format!("+{add}"));
-    }
-    print_to_stdout(&format!("pattern {tag} recorded\n"))
 }
 
 fn list(place: &PacketPlace) -> Result<(), Error> {
@@ -392,15 +375,17 @@ fn list(place: &PacketPlace) -> Result<(), Error> {
             } else {
                 "observe"
             };
-            [
+            let mut fields = vec![
                 field("id", &check.id),
                 field("level", level.as_str()),
                 field("kind", kind),
                 field("result", result),
                 field("check", &check.check),
-            ]
-            .join(" ")
-                + "\n"
+            ];
+            if let Some(command) = &check.run {
+                fields.push(field("run", command));
+            }
+            fields.join(" ") + "\n"
         })
         .collect();
     print_to_stdout(&lines)
@@ -411,6 +396,7 @@ fn refused(reason: String) -> Error {
 }
 
 fn pass(place: &PacketPlace, id: &str, evidence: &str) -> Result<(), Error> {
+    let _lock = place.packet.lock_current(&place.store)?;
     place.refuse_unless_working()?;
     place.refuse_unless_orchestrator()?;
     let (_, check) = place
@@ -443,6 +429,13 @@ fn pass(place: &PacketPlace, id: &str, evidence: &str) -> Result<(), Error> {
 
 /// `fail` for a negotiable and `block` for a must.
 fn judge(place: &PacketPlace, id: &str, reason: &str, level: Level) -> Result<(), Error> {
+    // A required block is a stop. Its database transaction has priority
+    // even while another command holds the folder lock.
+    let _lock = if level == Level::Negotiable {
+        Some(place.packet.lock_current(&place.store)?)
+    } else {
+        None
+    };
     place.refuse_unless_working()?;
     place.refuse_unless_orchestrator()?;
     let (found, _) = place

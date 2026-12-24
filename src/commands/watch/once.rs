@@ -3,8 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::super::fields::identity_fields;
-use super::super::fields::{field, list_or_dash, optional_field};
+use super::super::fields::{field, identity_fields_with_status, list_or_dash, optional_field};
 use super::super::halt::halt_line;
 use super::super::run::CLEAN_ORCHESTRATION;
 use super::activity::{Activity, View};
@@ -12,7 +11,12 @@ use super::data::CheckSummary;
 use super::view::skills_of;
 use crate::commands::master::Observation;
 use crate::error::Error;
-use crate::store::{CleanStep, JobRecord, RunRecord, Store};
+use crate::store::{CleanStep, JobRecord, PacketRecord, RunRecord, Store};
+
+struct ActiveJob {
+    recorded: String,
+    observed: Observation,
+}
 
 /// Keep live run lines first, after any open halt. An assignment that needs
 /// attention stays visible even when it no longer has a live agent.
@@ -38,7 +42,13 @@ pub(super) fn lines(store: &Store) -> Result<String, Error> {
             jobs.push('\n');
         }
         if activity.live(&job.id) {
-            active.insert(job.id, observed);
+            active.insert(
+                job.id,
+                ActiveJob {
+                    recorded: job.status,
+                    observed,
+                },
+            );
         }
     }
     let index: HashMap<_, _> = runs.iter().map(|run| (run.run, run)).collect();
@@ -90,12 +100,23 @@ fn job_line(activity: &Activity, job: &JobRecord, observed: &Observation) -> Opt
         && !activity.unread.contains_key(&job.id)
         && !matches!(
             state,
-            "stopping" | "stopped" | "paused" | "blocked" | "not_applied" | "partial" | "failed"
+            "busy"
+                | "unavailable"
+                | "stopping"
+                | "stopped"
+                | "paused"
+                | "blocked"
+                | "not_applied"
+                | "partial"
+                | "failed"
         )
     {
         return None;
     }
     let mut fields = vec![field("job", &job.id), field("status", state)];
+    if state == "unavailable" {
+        fields.push("folder=unreadable".into());
+    }
     if let Some(reason) = job.stop_reason.as_ref().filter(|_| job.status == "stopped") {
         let stop: serde_json::Value = serde_json::from_str(reason).unwrap_or_default();
         let blocked = match (stop["packet"].as_str(), stop["check"].as_str()) {
@@ -165,25 +186,23 @@ fn packet_fields(
     store: &Store,
     run: &RunRecord,
     observed: Option<&Observation>,
+    packet: Option<&PacketRecord>,
 ) -> Result<Vec<String>, Error> {
     let job_only = || run.job.iter().map(|job| field("job", job)).collect();
-    let Some(id) = &run.packet else {
+    if run.packet.is_none() {
         let mut fields: Vec<String> = job_only();
         if let (Some(observed), CLEAN_ORCHESTRATION) = (observed, run.purpose.as_str()) {
             fields.extend(clean_up_fields(&observed.steps));
         }
         return Ok(fields);
     };
-    let Some(packet) = observed
-        .into_iter()
-        .flat_map(|job| &job.packets)
-        .find(|packet| packet.id == *id)
-    else {
+    let Some(packet) = packet else {
         return Ok(job_only());
     };
     let mut fields = vec![
         format!("job={}", packet.job),
         format!("packet={}", packet.id),
+        field("packet_status", &packet.status),
     ];
     if packet.run_id != Some(run.run) {
         return Ok(fields);
@@ -207,6 +226,9 @@ fn packet_fields(
         }
     ));
     let checks = CheckSummary::load(store, packet)?;
+    if let Some(reason) = checks.unavailable {
+        fields.push(field("validation", reason));
+    }
     if let Some((passed, total)) = checks.musts {
         fields.push(format!("musts={passed}/{total}"));
     }
@@ -223,16 +245,36 @@ fn run_line(
     store: &Store,
     run: &RunRecord,
     activity: &Activity,
-    observed: Option<&Observation>,
+    job: Option<&ActiveJob>,
     assigned: &[String],
 ) -> Result<String, Error> {
+    let observed = job.map(|job| &job.observed);
     let elapsed_s = run.elapsed_ms / 1000;
-    let mut fields = vec![identity_fields(run)];
-    fields.extend(packet_fields(store, run, observed)?);
-    if let Some(observed) = observed
-        && run.step.as_deref() == Some(crate::commands::run::PLAN)
-    {
-        fields.push(field("job_status", &observed.status));
+    let packet = run
+        .packet
+        .as_ref()
+        .and_then(|id| observed?.packets.iter().find(|packet| packet.id == *id));
+    let status = activity.run_state(
+        run,
+        observed.map(|job| job.status.as_str()),
+        packet.map(|p| p.status.as_str()),
+    );
+    let mut fields = vec![identity_fields_with_status(run, status)];
+    fields.extend(packet_fields(store, run, observed, packet)?);
+    if let Some(job) = job {
+        fields.push(field("job_status", &job.observed.status));
+        if job.recorded != job.observed.status {
+            fields.push(field("job_recorded_status", &job.recorded));
+        }
+    }
+    if let Some(step) = &run.step {
+        fields.push(field("step", step));
+    }
+    if let Some(reason) = run.interruption {
+        fields.push(field("interruption", reason.as_str()));
+    }
+    if status != run.status {
+        fields.push(field("recorded_status", &run.status));
     }
     if let Some(job) = &run.job {
         assignment_fields(&mut fields, activity, job);
