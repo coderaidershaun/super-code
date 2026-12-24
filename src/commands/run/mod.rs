@@ -10,6 +10,7 @@ mod plan;
 mod prompt;
 mod pump;
 mod recorder;
+mod recovery;
 mod roster;
 mod skill_reads;
 
@@ -35,8 +36,9 @@ pub(in crate::commands) use plan::{JOB_VARIABLE, MEND, PLAN, Plan, RESOLVE, inhe
 pub(in crate::commands) use prompt::read_prompt;
 pub(in crate::commands) use pump::Finished;
 pub(in crate::commands) use recorder::Output;
+pub(in crate::commands) use recovery::{packet_work, step_work};
 pub(in crate::commands) use roster::{
-    active_other, attempt, family, handoff, interrupted, is_lead, require_idle, writers_idle,
+    active_other, attempt, family, handoff, is_lead, require_idle, writers_idle,
 };
 
 /// Run the coding agent a purpose is configured for, headless with all permissions; stream and record the run.
@@ -123,11 +125,11 @@ pub struct RunOptions {
     prompt_file: Option<PathBuf>,
 
     /// Continue the vendor session of this recorded run, with its purpose, vendor,
-    /// model, effort and directory
+    /// model, effort and directory. Omit the prompt after an interruption to resume the same task.
     #[arg(long, value_name = "RUN", conflicts_with = "purpose")]
     resume: Option<i64>,
 
-    /// Continue the recorded assignment in a fresh session (automatic for a full context)
+    /// Continue the assignment in a fresh session (automatic for full context or an expired or missing session after interruption)
     #[arg(long, requires = "resume")]
     fresh: bool,
 
@@ -155,7 +157,7 @@ pub struct RunOptions {
     /// How a standalone prompt is fitted to its model: none; append, the
     /// fixed texts that config-prompt.yaml names for the model, with no model call;
     /// or improve, a check by system-1 and on yes a rewrite by prompt-improve
-    /// [default: append for a new session]. Agent-to-agent prompts always use improve.
+    /// [default: append for a new session]. New agent-to-agent prompts always use improve.
     #[arg(long, value_enum, value_name = "HOW")]
     fit_prompt: Option<FitMode>,
 
@@ -168,6 +170,17 @@ pub struct RunOptions {
 
     /// The prompt; with `-` or no prompt it is read from stdin
     prompt: Option<String>,
+}
+
+/// Private exit code for a managed turn that lost its slot before registration.
+#[doc(hidden)]
+pub const DEFERRED_EXIT: u8 = 75;
+
+impl RunOptions {
+    #[doc(hidden)]
+    pub fn is_checkpoint(&self) -> bool {
+        self.checkpoint_after.is_some()
+    }
 }
 
 /// The most characters a label may have: it must fit one line of `super-code watch`.
@@ -212,16 +225,18 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
     let cwd = super::profile::project(cwd, &store);
     // Refuse halted work before spending a model call on its prompt.
     crate::halt::refuse_if_open(&store)?;
+    if let Some(parent) = crate::halt::calling_run() {
+        store.require_unpaused(parent)?;
+    }
     let plan = plan::plan(cwd, &options, &store)?;
-    let prompt = prompt::read_prompt(options.prompt.as_deref(), options.prompt_file.as_deref())?;
     limits::refuse_too_many_skills(cwd, options.skills.as_deref())?;
-    drop(limits::cleanup_writer(&store, &plan)?);
+    drop(limits::cleanup_writer(&store, &plan, options.resume)?);
     if let Some(given) = &options.skills {
         // The caller's mistake, not the project's: a refusal, not a halt.
         skills::check_names(given)?;
     }
-    limits::refuse_if_packet_ended(&store, &plan)?;
-    let (prompt, prompt_fit) = prompt::prepare(cwd, &store, &plan, options.fit_prompt, &prompt)?;
+    limits::refuse_if_packet_ended(&store, &plan, options.resume)?;
+    let (prompt, prompt_fit) = prompt::prepare(cwd, &store, &plan, &options)?;
     let prompt = match options.resume {
         Some(id) if plan.session.is_none() => format!(
             "Continue run {id} in a fresh session. Read `super-code show {id} --json` for the prior assignment and report, inspect the checkout, and preserve completed work.\n\n{prompt}"

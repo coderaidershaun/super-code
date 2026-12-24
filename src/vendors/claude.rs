@@ -208,7 +208,7 @@ impl ClaudeStream {
         };
         let usage = usage_of(usage);
         match self.calls.iter_mut().find(|(seen, _)| *seen == id) {
-            Some((_, kept)) => *kept = usage,
+            Some((_, kept)) => *kept = usage.filling_gaps_from(kept),
             None => self.calls.push((id, usage)),
         }
         let tally = self
@@ -221,7 +221,9 @@ impl ClaudeStream {
 
 impl Normaliser for ClaudeStream {
     fn is_child(&self, line: &Value, outcome: &Outcome) -> bool {
-        !line["parent_tool_use_id"].is_null() || outcome.is_native(&line["session_id"])
+        !line["parent_tool_use_id"].is_null()
+            || (line["type"] == "assistant" && line["agent_id"].is_string())
+            || outcome.is_native(&line["session_id"])
     }
 
     fn read(&mut self, line: &Value, outcome: &mut Outcome) -> Vec<Event> {
@@ -234,8 +236,12 @@ impl Normaliser for ClaudeStream {
             outcome.native_session(&line["session_id"]);
             return message_events(line);
         }
-        if line["type"] != "system" || line["subtype"] == "init" {
-            outcome.session(string_at(line, "session_id"));
+        let kind = line["type"].as_str();
+        if matches!(
+            kind,
+            Some("assistant" | "user" | "error" | "rate_limit_event")
+        ) {
+            outcome.session_if_missing(string_at(line, "session_id"));
         }
         // A limited CLI may exit before the final result event.
         if line["type"] == "assistant" {
@@ -243,12 +249,16 @@ impl Normaliser for ClaudeStream {
             outcome.interruption = Interruption::reason(error)
                 .or_else(|| Interruption::reason(&line["message"]["stop_reason"]))
                 .or(outcome.interruption);
-            if !error.is_null() && error != false {
+            if line["aborted"] == true {
+                outcome.interruption = outcome.interruption.or(Some(Interruption::Interrupted));
+                outcome.failed = true;
+            } else if !error.is_null() && error != false {
                 outcome.failed = true;
             }
         }
-        match line.get("type").and_then(Value::as_str) {
+        match kind {
             Some("system") if line.get("subtype").and_then(Value::as_str) == Some("init") => {
+                outcome.session_if_missing(string_at(line, "session_id"));
                 outcome.model = string_at(line, "model");
                 Vec::new()
             }
@@ -259,7 +269,7 @@ impl Normaliser for ClaudeStream {
             Some("error") => {
                 outcome.failed = true;
                 let error = &line["error"];
-                outcome.interruption = Interruption::reason(error).or(outcome.interruption);
+                outcome.interruption = Interruption::reason(line).or(outcome.interruption);
                 let message = string_at(line, "message")
                     .or_else(|| string_at(error, "message"))
                     .or_else(|| output_text(error))
@@ -345,7 +355,10 @@ fn result_events(line: &Value, outcome: &mut Outcome) -> Vec<Event> {
     if let Some(result) = string_at(line, "result").filter(|text| !text.is_empty()) {
         outcome.final_message = Some(result);
     }
-    outcome.cost_usd = line.get("total_cost_usd").and_then(Value::as_f64);
+    outcome.cost_usd = line
+        .get("total_cost_usd")
+        .and_then(Value::as_f64)
+        .or(outcome.cost_usd);
     // `modelUsage` counts the whole process, model by model; `usage` counts
     // only the turns since the last result, and a process that goes on after
     // a result (to read a background task, say) writes a second one.
@@ -357,19 +370,27 @@ fn result_events(line: &Value, outcome: &mut Outcome) -> Vec<Event> {
             .map(model_usage_of)
             .fold(Usage::default(), |sum, usage| sum.plus(&usage));
     } else if let Some(usage) = line.get("usage") {
-        outcome.usage = usage_of(usage);
+        outcome.usage = outcome.usage.plus(&usage_of(usage));
     }
     let subtype = line["subtype"].as_str().unwrap_or_default();
     outcome.failed = line["is_error"] == true || subtype.starts_with("error");
-    let terminal = ["stop_reason", "subtype", "terminal_reason", "error"]
-        .iter()
-        .find_map(|key| Interruption::reason(&line[*key]));
+    let terminal = match line["terminal_reason"].as_str() {
+        Some("blocking_limit" | "rapid_refill_breaker") => Some(Interruption::Context),
+        Some("aborted_streaming" | "aborted_tools") => Some(Interruption::Interrupted),
+        _ => ["stop_reason", "subtype", "terminal_reason", "error"]
+            .iter()
+            .find_map(|key| Interruption::reason(&line[*key])),
+    };
     if !outcome.failed {
+        outcome.session(string_at(line, "session_id"));
         outcome.interruption = terminal;
         return Vec::new();
     }
+    outcome.session_if_missing(string_at(line, "session_id"));
     outcome.interruption = terminal
-        .or_else(|| Interruption::reason(&line["errors"]))
+        .or_else(|| Interruption::reason(line))
+        .or_else(|| Interruption::reason(&line["startup_failure_reason"]))
+        .or_else(|| Interruption::reason(&line["result"]))
         .or(outcome.interruption);
     let errors: Vec<&str> = line
         .get("errors")

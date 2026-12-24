@@ -3,8 +3,43 @@
 
 use super::super::stdout::print_line_to_stdout;
 use crate::error::Error;
-use crate::store::Store;
-use crate::vendors::event::{Event, Stream};
+use crate::store::{OpenHalt, RunEnd, RunStop, Store};
+use crate::vendors::Interruption;
+use crate::vendors::event::{Event, Outcome, Status, Stream};
+
+pub(super) enum Stopped {
+    Interrupted,
+    TimedOut(u64),
+    Halted(OpenHalt),
+    Requested(RunStop),
+    Paused(Interruption),
+}
+
+impl Stopped {
+    pub(super) fn interruption(&self) -> Option<Interruption> {
+        match self {
+            Self::Interrupted => Some(Interruption::Interrupted),
+            Self::TimedOut(_) => Some(Interruption::Timeout),
+            Self::Requested(RunStop::Master) => Some(Interruption::Stopped),
+            Self::Paused(reason) => Some(*reason),
+            Self::Halted(halt) if halt.code == "store-lost" => Some(Interruption::StoreLost),
+            Self::Halted(_) => Some(Interruption::Halted),
+            Self::Requested(_) => None,
+        }
+    }
+
+    pub(super) fn message(&self) -> String {
+        match self {
+            Self::Interrupted => "super-code was interrupted and stopped the vendor".to_owned(),
+            Self::Halted(halt) => format!("stopped by the halt {}: {}", halt.code, halt.message),
+            Self::Requested(reason) => format!("stopped by super-code: {}", reason.reason()),
+            Self::TimedOut(seconds) => {
+                format!("the run passed its timeout of {seconds} s and was stopped")
+            }
+            Self::Paused(reason) => format!("the agent requested a pause ({})", reason.as_str()),
+        }
+    }
+}
 
 /// Always store every event. Internal decisions have their own JSON output.
 pub(in crate::commands) enum Output {
@@ -17,9 +52,8 @@ pub(super) struct Recorder<'a> {
     pub(super) store: &'a Store,
     pub(super) run: i64,
     pub(super) output: Output,
-    /// What the session cost before this run, for a vendor that reports a
-    /// resumed session's whole cost: taken off, so each run holds its own.
-    pub(super) cost_before: Option<(&'a str, f64)>,
+    pub(super) started: std::time::Instant,
+    pub(super) recovering_worker: bool,
 }
 
 /// The cost of the runs `run` resumes, back to the session's first: what a
@@ -46,6 +80,36 @@ pub(super) fn session_cost(
 }
 
 impl Recorder<'_> {
+    pub(super) fn close(
+        &self,
+        status: Status,
+        exit_code: Option<i32>,
+        mut outcome: Outcome,
+    ) -> Result<Status, Error> {
+        // A failed resume cannot certify the edits the interrupted worker
+        // left behind. Keep the new turn eligible for the next continuation.
+        if self.recovering_worker && status == Status::Failed {
+            outcome
+                .interruption
+                .get_or_insert(Interruption::ResumeFailed);
+        }
+        let (status, body) = self.store.finish_and_encode(RunEnd {
+            run: self.run,
+            status,
+            exit_code,
+            duration: self.started.elapsed(),
+            outcome: &outcome,
+        })?;
+        if !matches!(self.output, Output::Silent) {
+            print_line_to_stdout(&body)?;
+        }
+        Ok(status)
+    }
+
+    pub(super) fn pause(&self) -> Result<Option<Stopped>, Error> {
+        Ok(self.store.requested_pause(self.run)?.map(Stopped::Paused))
+    }
+
     /// Store first, then forward the selected events as individual JSON lines.
     ///
     /// # Errors

@@ -5,7 +5,7 @@ use super::super::stdout::print_to_stdout;
 use super::{PacketPlace, refused, rounds};
 use crate::error::Error;
 use crate::halt;
-use crate::packets::runner::{Outcome, Place, run_check};
+use crate::packets::runner::{Outcome, Place, run_locked};
 use crate::packets::validation::{Check, Level};
 
 /// The most lines of a failed command's output shown to the agent.
@@ -20,7 +20,12 @@ pub(super) struct Ran {
 }
 
 /// Runs the command checks named, or all of them, and records each result.
-pub(super) fn run_all(place: &PacketPlace, ids: &[String], phase: &str) -> Result<Vec<Ran>, Error> {
+fn run_all(
+    place: &PacketPlace,
+    ids: &[String],
+    phase: &str,
+    lock: &std::fs::File,
+) -> Result<Vec<Ran>, Error> {
     let chosen: Vec<(Level, &Check)> = match ids.is_empty() {
         true => place
             .validation
@@ -50,7 +55,7 @@ pub(super) fn run_all(place: &PacketPlace, ids: &[String], phase: &str) -> Resul
     };
     let mut ran = Vec::new();
     for (_, check) in chosen {
-        let outcome = run_check(check, &where_).map_err(|error| {
+        let outcome = run_locked(check, &where_, lock).map_err(|error| {
             let message = format!("{}: {} cannot run: {error}", place.packet.id, check.id);
             halt::raise(&place.store, "check-cannot-run", &message)
         })?;
@@ -90,8 +95,9 @@ pub(super) fn report(ran: &[Ran]) -> String {
 pub(super) fn run_checks(place: &PacketPlace, ids: &[String]) -> Result<(), Error> {
     halt::refuse_if_open(&place.store)?;
     place.refuse_unless_working()?;
+    let lock = place.packet.lock_current(&place.store)?;
     let before = rounds::tree_hash(&place.tree);
-    let ran = run_all(place, ids, "work")?;
+    let ran = run_all(place, ids, "work", &lock)?;
     let said = rounds::count(place, &ran, before)?;
     print_to_stdout(&with_meter(place, report(&ran), &said)?)
 }
@@ -127,11 +133,11 @@ pub(super) fn done(place: &PacketPlace) -> Result<(), Error> {
     halt::refuse_if_open(&place.store)?;
     place.refuse_unless_working()?;
     place.refuse_unless_orchestrator()?;
-    let _lock = place.packet.lock_current(&place.store)?;
+    let lock = place.packet.lock_current(&place.store)?;
     crate::commands::run::writers_idle(&place.store, &place.packet, &[])?;
     crate::commands::packets::artefacts::writers_done(&place.store, &place.packet)?;
     let before = rounds::tree_hash(&place.tree);
-    let ran = run_all(place, &[], "done")?;
+    let ran = run_all(place, &[], "done", &lock)?;
     let said = rounds::count(place, &ran, before)?;
     if said.iter().any(|line| line.contains("is blocked")) {
         return print_to_stdout(&with_meter(place, report(&ran), &said)?);

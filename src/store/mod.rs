@@ -6,6 +6,7 @@ mod master;
 pub mod place;
 mod postgres;
 mod records;
+mod recovery;
 mod repo;
 mod rows;
 mod sqlite;
@@ -18,15 +19,14 @@ use std::path::Path;
 use crate::error::Error;
 use crate::vendors::event::{Outcome, Stream, Usage};
 
-use self::place::Kept;
-use self::postgres::Postgres;
-use self::sqlite::Sqlite;
+use self::{place::Kept, postgres::Postgres, sqlite::Sqlite};
 
 pub use self::master::{Assignment, Master, MasterMember};
 pub use self::place::Place;
 pub use self::postgres::Endpoint;
+pub(crate) use self::recovery::{Downtime, Recovery};
 pub use self::sqlite::DATABASE_FILE;
-pub(crate) use self::stop::RunStop;
+pub(crate) use self::{stop::RunStop, transcript::RunEnd};
 
 pub use self::records::{
     CheckRecord, CleanStep, FieldValue, JobField, JobRecord, Message, NewCheck, NewCleanStep,
@@ -38,6 +38,14 @@ pub use self::records::{
 enum Backend {
     Sqlite(Sqlite),
     Postgres(Box<Postgres>),
+}
+
+#[derive(Debug)]
+pub(crate) struct Confirmation<'a> {
+    pub(crate) job: &'a str,
+    pub(crate) hash: &'a str,
+    pub(crate) said: &'a str,
+    pub(crate) validations: std::collections::BTreeMap<&'a str, String>,
 }
 
 /// The project the records belong to, as the records name it.
@@ -141,8 +149,6 @@ operations! {
     fn master_stopped(&self, job: &str) -> Result<bool, Error>;
     /// Stop admission or release only the hold this session inspected.
     fn set_master_stop(&self, master: &Master, stopped: bool) -> Result<(), Error>;
-    /// Claims a job number and its assignment together.
-    fn assign_job(&self, id: &str, dir: &str, assignment: &Assignment) -> Result<bool, Error>;
     /// Lists every run of one job, including ended runs without a session id.
     fn sessions(&self, job: &str) -> Result<Vec<Session>, Error>;
     /// Queues a note only while its participating runs are active.
@@ -168,8 +174,6 @@ operations! {
     fn note_turns(&self, run: i64, usage: &Usage) -> Result<(), Error>;
     /// Records the skill files a run's agent named.
     fn note_skills_read(&self, run: i64, files: &[String]) -> Result<(), Error>;
-    /// Marks a running row killed once both the recorder and vendor are gone.
-    fn close_abandoned_runs(&self) -> Result<(), Error>;
     /// The newest runs first, at most `limit`, only those of `status` when given.
     fn runs(&self, status: Option<&str>, limit: u32) -> Result<Vec<RunRecord>, Error>;
     /// Every run recorded for packet `packet` of job `job`, oldest first.
@@ -182,8 +186,6 @@ operations! {
     fn raise_halt(&self, code: &str, message: &str, run: Option<i64>) -> Result<i64, Error>;
     /// The halts not yet cleared, oldest first; with `all`, every halt.
     fn halts(&self, all: bool) -> Result<Vec<OpenHalt>, Error>;
-    /// The oldest halt not yet cleared, if any.
-    fn open_halt(&self) -> Result<Option<OpenHalt>, Error>;
     /// Clears a halt; false when there is no open halt with that id.
     fn clear_halt(&self, id: i64) -> Result<bool, Error>;
     /// Records a step of a clean-up, in place of an earlier record of the same step.
@@ -234,6 +236,26 @@ operations! {
 }
 
 impl Store {
+    pub(crate) fn confirm(&self, review: &Confirmation<'_>) -> Result<bool, Error> {
+        match &self.backend {
+            Backend::Sqlite(db) => db.confirm(review),
+            Backend::Postgres(db) => db.confirm(review),
+        }
+    }
+
+    /// Reconcile saved database outages before checking process liveness.
+    /// A long-running watcher can stay connected after a recorder loses access.
+    ///
+    /// # Errors
+    /// Returns the recovery note or store error without dropping pending stops.
+    pub fn close_abandoned_runs(&self) -> Result<(), Error> {
+        lost::record_lost_runs(self)?;
+        match &self.backend {
+            Backend::Sqlite(db) => db.close_abandoned_runs(),
+            Backend::Postgres(db) => db.close_abandoned_runs(),
+        }
+    }
+
     /// # Errors
     /// Returns a store error if the note cannot be queued.
     pub fn send_message(
@@ -398,6 +420,7 @@ impl Store {
             project: Project { id, repo, host },
             shown,
         };
+        lost::warn_unscoped_notes(&store);
         lost::record_lost_runs(&store)?;
         Ok(store)
     }

@@ -79,6 +79,11 @@ pub enum Error {
     #[error("the database URL cannot be used: {reason}")]
     DatabaseUrl { reason: String },
 
+    #[error(
+        "master {master} has reached its limit of {limit} active jobs. Wait for a slot with `super-code master wait {master}`, then retry"
+    )]
+    MasterLimit { master: i64, limit: i64 },
+
     #[error("job {job}: {problem}")]
     Job { job: String, problem: String },
 

@@ -4,8 +4,8 @@
 use super::data::{PacketData, WatchData};
 use super::nav::{Kind, Node};
 use super::view::{
-    OPENED, Spent, counted, dash, duration_text, hit_text, model_of, short_count, short_model,
-    skills_of, spend_text, started_text, step_sentence, total_text,
+    Spent, counted, dash, duration_text, hit_text, model_of, short_count, short_model, skills_of,
+    spend_text, started_text, step_sentence, total_text,
 };
 use crate::commands::chosen;
 use crate::store::RunRecord;
@@ -86,7 +86,9 @@ fn counted_from(run: &RunRecord) -> String {
             "Live estimate. Claude reports full output at the end.".to_owned()
         }
         (Some("turns"), "running") => "Live estimate from each model call.".to_owned(),
-        (Some("turns"), _) => "Estimate from model calls. No final total.".to_owned(),
+        (Some("turns"), _) => {
+            "Uses model call estimates where final counts are missing.".to_owned()
+        }
         (Some("end"), _) => "Final vendor total.".to_owned(),
         (_, "running") => "Waiting for the vendor.".to_owned(),
         _ => format!("{} reported no tokens.", run.vendor),
@@ -115,7 +117,7 @@ impl WatchData {
             Node::Job(id) => self.job_facts(node, id),
             Node::Lead(id) => self.lead_facts(id),
             Node::Run(id) => self
-                .run(*id)
+                .current(*id)
                 .map_or_else(Vec::new, |run| self.run_facts(node, run)),
         }
     }
@@ -155,7 +157,7 @@ impl WatchData {
         let running = below
             .iter()
             .filter(|(node, _)| match node {
-                Node::Run(id) => self.run(*id).is_some_and(|run| run.status == "running"),
+                Node::Run(id) => self.current(*id).is_some_and(|run| run.status == "running"),
                 _ => false,
             })
             .count();
@@ -181,6 +183,7 @@ impl WatchData {
             .and_then(|details| details.interruption)
         {
             facts.push(("interruption", format!("{} · run {run}", reason.as_str())));
+            facts.push(("downtime", format!("super-code downtime {id}")));
         }
         if job.status.as_deref() == Some("not_applied") {
             facts.push(("resume", format!("super-code clean {id}")));
@@ -201,10 +204,23 @@ impl WatchData {
                 facts.push(("shortfall", format!("Review · {concern} left unchanged")));
             }
         }
-        let total = self.usage.get(id).map_or(below.len(), |usage| usage.runs);
+        let visible: usize = below
+            .iter()
+            .map(|(node, _)| match node {
+                Node::Run(run) => self.activity.recovery.turns(*run).len(),
+                _ => 0,
+            })
+            .sum();
+        let total = self.usage.get(id).map_or(visible, |usage| usage.runs);
         let mut agents = format!("{}, {} at work", counted(total, "run", "runs"), running);
-        if total > below.len() {
-            agents.push_str(&format!(" · {} shown", below.len()));
+        if total > visible {
+            agents.push_str(&format!(" · {visible} shown"));
+        }
+        if visible > below.len() {
+            agents.push_str(&format!(
+                " · {} shown",
+                counted(below.len(), "agent", "agents")
+            ));
         }
         facts.push(("agents", agents));
         facts.extend(usage(&spent, None));
@@ -297,7 +313,11 @@ impl WatchData {
             .iter()
             .flat_map(|job| &job.packets)
             .flat_map(|packet| &packet.step_ups)
-            .find(|step_up| step_up.taken_by == Some(run.run));
+            .find(|step_up| {
+                step_up
+                    .taken_by
+                    .is_some_and(|id| self.activity.recovery.current(id) == run.run)
+            });
         if let Some(step_up) = took {
             facts.push((
                 "step-up",
@@ -320,24 +340,15 @@ impl WatchData {
 
     /// Show assigned skills first, then only the sections this run has recorded.
     fn run_facts(&self, node: &Node, run: &RunRecord) -> Vec<(&'static str, String)> {
-        let own = WatchData::own_spent(run);
-        let assigned = skills_of(run)
-            .into_iter()
-            .map(|(name, opened)| {
-                if opened {
-                    format!("{OPENED}{name}")
-                } else {
-                    name
-                }
-            })
-            .collect::<Vec<_>>();
+        let own = self.agent_spent(run.run);
+        let (assigned, files) = skills_of(run, self.turns(run.run));
         let mut facts = vec![
             (
                 "status",
                 format!(
                     "{}  ·  {}",
                     self.run_state(run),
-                    duration_text(run.elapsed_ms)
+                    duration_text(self.active_ms(run.run))
                 ),
             ),
             (
@@ -359,6 +370,33 @@ impl WatchData {
         }
         if let Some(reason) = run.interruption {
             facts.push(("interruption", reason.as_str().to_owned()));
+        }
+        let history = &self.activity.recovery;
+        let turns = history.turns(run.run);
+        if turns.len() > 1 {
+            let ids = turns
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(" → ");
+            facts.push((
+                "turns",
+                format!("agent {} · runs {ids}", history.agent(run.run)),
+            ));
+            for id in turns {
+                if let Some(pause) = history.pauses.get(id)
+                    && let Some(ms) = pause.downtime_ms
+                {
+                    facts.push((
+                        "downtime",
+                        format!(
+                            "{} · {} after run {id}",
+                            pause.reason.as_str(),
+                            duration_text(ms)
+                        ),
+                    ));
+                }
+            }
         }
         if let Some(sentence) = step_sentence(run) {
             facts.push(("for", sentence));
@@ -443,8 +481,8 @@ impl WatchData {
         if !run.native_session_ids.is_empty() {
             facts.push(("native sessions", list_text(&run.native_session_ids)));
         }
-        if !run.skills_read.is_empty() {
-            facts.push(("files opened", list_text(&run.skills_read)));
+        if !files.is_empty() {
+            facts.push(("files opened", list_text(&files)));
         }
         if run.step.is_none() {
             facts.extend(self.decision_facts(run));

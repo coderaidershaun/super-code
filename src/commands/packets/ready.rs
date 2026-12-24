@@ -1,6 +1,7 @@
 //! Provides packet preparation and confirmation, to support review so that changed files
 //! require a new confirmation before launch.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -19,7 +20,7 @@ use crate::packets::{
     FITTED_FILE, JOB_FILE, MAX_JOB_WORDS, VALIDATION_FILE, file_hash, read_validation, sha256,
 };
 use crate::skills;
-use crate::store::{PacketRecord, Store};
+use crate::store::{Confirmation, PacketRecord, Store};
 
 /// The first line of the fixed text every orchestrator gets after its job.
 pub(in crate::commands) const FIXED_TEXT_HEAD: &str = "## How this job runs";
@@ -143,7 +144,15 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
         true => end.extend(choice::choice_lines(&place.job, &hash[..SHORT_HASH])),
         false => {
             // No one approves: what this screen shows is what may start.
-            record_ready(place, store, &packets, &hash, NO_APPROVAL)?;
+            record_ready(
+                store,
+                &Confirmation {
+                    job: &place.job,
+                    hash: &hash,
+                    said: NO_APPROVAL,
+                    validations: validation_hashes(&packets)?,
+                },
+            )?;
             end.extend(choice::start_lines(&place.job, &hash[..SHORT_HASH]));
         }
     }
@@ -157,20 +166,25 @@ pub(super) fn ready(place: &JobPlace, store: &Store, config: &str) -> Result<(),
 /// What the job records as said when the table asks no one to approve.
 const NO_APPROVAL: &str = "no approval asked (confirm: none)";
 
-/// Records `hash` as what may start, and each validation file as it is now.
-fn record_ready(
-    place: &JobPlace,
-    store: &Store,
-    packets: &[PacketRecord],
-    hash: &str,
-    said: &str,
-) -> Result<(), Error> {
-    // The job is launchable only after every packet has its validation hash.
-    for packet in packets {
-        let validation = file_hash(&Path::new(&packet.dir).join(VALIDATION_FILE));
-        store.confirm_packet(&packet.job, &packet.id, &validation)?;
+fn validation_hashes(packets: &[PacketRecord]) -> Result<BTreeMap<&str, String>, Error> {
+    packets
+        .iter()
+        .map(|packet| {
+            let path = Path::new(&packet.dir).join(VALIDATION_FILE);
+            let contents = fs::read(&path).map_err(|source| Error::Io { path, source })?;
+            Ok((packet.id.as_str(), sha256(&contents)))
+        })
+        .collect()
+}
+
+fn record_ready(store: &Store, review: &Confirmation<'_>) -> Result<(), Error> {
+    if !store.confirm(review)? {
+        return Err(job_error(
+            review.job,
+            "the job or its packets changed during confirmation. Inspect the job before retrying",
+        ));
     }
-    store.confirm_job(&place.job, hash, said)
+    Ok(())
 }
 
 /// Fits a packet's job.md into fitted.md, unless it was fitted as it is now.
@@ -199,6 +213,7 @@ fn fit_packet(
     }
     let mut fitted = match fit::try_improve(calls, &setup.receiver, job.trim_end()) {
         Ok(fitted) => fitted,
+        Err(error @ Error::MasterLimit { .. }) => return Err(error),
         Err(error) => {
             if store.master_stopped(&packet.job)?
                 || store
@@ -240,7 +255,7 @@ pub(super) fn confirm(
     hash: &str,
     said: &str,
 ) -> Result<(), Error> {
-    let _lock = place.lock()?;
+    let _lock = place.lock_work(store)?;
     refuse_if_started(place, store)?;
     revisions::before_review(store, &place.job, &place.dir, true)?;
     let packets = packets_of(place, store)?;
@@ -263,7 +278,15 @@ pub(super) fn confirm(
             "a packet was never made ready; run `super-code packets ready` first",
         ));
     }
-    record_ready(place, store, &packets, &now, said.trim())?;
+    record_ready(
+        store,
+        &Confirmation {
+            job: &place.job,
+            hash: &now,
+            said: said.trim(),
+            validations: validation_hashes(&packets)?,
+        },
+    )?;
     print_to_stdout(&format!(
         "confirmed job={} hash={} packets={}\n",
         place.job,

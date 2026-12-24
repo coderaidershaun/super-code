@@ -10,6 +10,7 @@ mod codebase;
 mod database;
 mod delegation;
 mod delivery;
+mod downtime;
 mod entry;
 mod languages;
 mod mail;

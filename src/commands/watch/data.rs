@@ -193,14 +193,8 @@ impl WatchData {
         halts: Vec<String>,
         store: String,
     ) -> WatchData {
-        Self::from_records(
-            runs,
-            jobs,
-            halts,
-            store,
-            Activity::default(),
-            HashMap::new(),
-        )
+        let activity = Activity::from_runs(&runs);
+        Self::from_records(runs, jobs, halts, store, activity, HashMap::new())
     }
 
     fn from_records(
@@ -366,7 +360,7 @@ impl WatchData {
         self.jobs
             .iter()
             .flat_map(|job| &job.packets)
-            .find(|packet| packet.run == Some(id))
+            .find(|packet| packet.run == Some(self.activity.recovery.current(id)))
     }
 
     pub fn running_count(&self) -> usize {

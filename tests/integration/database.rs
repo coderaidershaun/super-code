@@ -1,6 +1,10 @@
 //! Provides tests of Postgres isolation and failures, to support private project
 //! records so that a lost database stops the run without exposing credentials.
 
+mod closing;
+mod confirmation;
+mod recovery;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Stdio;
@@ -112,7 +116,10 @@ fn a_database_loss_kills_the_run_and_records_the_halt_on_reconnection() {
     let mut command = fake.command(RUN);
     command.stdout(Stdio::null()).stderr(Stdio::piped());
     let run = command.spawn().unwrap();
-    wait_until("vendor started", || fake.calls() == 1);
+    wait_until("vendor session recorded", || {
+        fake.calls() == 1 && fake.record("1")["session_id"].is_string()
+    });
+    let session = fake.record("1")["session_id"].as_str().unwrap().to_owned();
     let watch = fake.stdout_of(&["watch", "--once"]);
     assert!(watch.contains("status=running"));
     let mut admin = server.client("postgres");
@@ -146,11 +153,7 @@ fn a_database_loss_kills_the_run_and_records_the_halt_on_reconnection() {
         .unwrap();
     let halt = fake.stdout_of(&["halt", "show"]);
     assert!(halt.starts_with("halt=store-lost "), "{halt}");
-    assert_eq!(fake.record("1")["status"], "killed");
-    let events = fake.stdout_of(&["show", "1", "--events"]);
-    let last = events.lines().last().unwrap();
-    assert!(last.contains("could not be reached"), "{last}");
-    assert_eq!(events.matches("could not be reached").count(), 1);
+    recovery::assert_lost(&fake, &session);
 
     // A server that rejects a query is still reachable.
     let rename = "ALTER TABLE run RENAME TO unavailable";
@@ -281,7 +284,12 @@ fn a_new_boot_releases_a_job_even_when_the_process_numbers_are_reused() {
                 .execute_batch(&simulate)
                 .unwrap();
         }
-        assert_eq!(fake.record("1")["status"], "killed");
+        let abandoned = fake.record("1");
+        assert_eq!(abandoned["status"], "killed");
+        assert_eq!(abandoned["interruption"], "abandoned");
+        assert!(abandoned["ended_at"].is_null());
+        assert!(abandoned["duration_ms"].is_number());
+        assert_eq!(abandoned["elapsed_ms"], fake.record("1")["elapsed_ms"]);
         // Both a current boot and a legacy store require the process checks.
         assert_eq!(fake.record("2")["status"], "running");
         assert_eq!(fake.record("3")["status"], "running");

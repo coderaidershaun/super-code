@@ -11,7 +11,7 @@ use super::super::JobPlace;
 use super::super::merge::project_in;
 use super::Cleanup;
 use crate::commands::run::this_binary;
-use crate::commands::run::{Checkpoint, family, interrupted, require_idle};
+use crate::commands::run::{Checkpoint, family, require_idle, step_work};
 use crate::error::Error;
 use crate::halt;
 use crate::store::{Session, Store};
@@ -28,8 +28,7 @@ fn outcome(pending: &Checkpoint, sessions: &[Session]) -> Result<Option<Ran>, Er
     let Some(last) = turns.last() else {
         return Ok(None);
     };
-    let members = family(sessions, last.run);
-    let interrupted = interrupted(&members);
+    let interrupted = step_work(sessions, last.run).interruption();
     if last.status != "completed" || interrupted.is_some() {
         let run = interrupted.unwrap_or(last);
         let command = if last.step.as_deref() == Some(crate::commands::run::MEND) {
@@ -187,6 +186,7 @@ pub(in crate::commands::packets) fn run_in(
             pending
         }
     };
+    cleanup.store.require_job_slot(job)?;
     let (binary, path) = this_binary()?;
     let mut command = Command::new(binary);
     crate::commands::run::guard_launch(&mut command, cleanup.store, job)?;
@@ -198,14 +198,6 @@ pub(in crate::commands::packets) fn run_in(
     if let Some(previous) = pending.turns(&sessions).last() {
         require_idle(cleanup.store, job)?;
         command.arg("--resume").arg(previous.run.to_string());
-        // A provider can reject a saved conversation. After a failed
-        // continuation, the next explicit retry can use a new session.
-        let failed_resume = previous.resumed_from.is_some()
-            && previous.status == "failed"
-            && previous.interruption.is_none();
-        if previous.session_id.is_none() || failed_resume {
-            command.arg("--fresh");
-        }
         prompt.push_str(&format!(
             "\n\nContinue the interrupted step from run {}. Use `super-code sessions {job}` to find all prior agents, \
              `super-code show <RUN>` to review their results, `super-code inbox --peek <RUN>` for pending notes and `git status` for edits. \
@@ -250,6 +242,15 @@ pub(in crate::commands::packets) fn run_in(
     if launched.is_none() || launched == pending.turns(&sessions).last().map(|run| run.run) {
         if let Some(stop) = cleanup.store.run_stop(job, None, 0, None)? {
             return Err(super::super::job_error(job, stop.reason()));
+        }
+        cleanup.store.require_job_slot(job)?;
+        // A sibling may have finished between the child's refusal and our
+        // slot check. Keep the checkpoint ready for the next attempt.
+        if status.code() == Some(i32::from(crate::commands::run::DEFERRED_EXIT)) {
+            return Err(super::super::job_error(
+                job,
+                "the master was at its job limit when the run tried to start. Retry this step",
+            ));
         }
         let said = fs::read_to_string(file("stderr")).unwrap_or_default();
         let message = format!(

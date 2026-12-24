@@ -6,7 +6,7 @@ Run coding jobs across vendor CLIs and follow them in one terminal. Use `/super-
 
 Install Git, [super-skills](https://github.com/coderaidershaun/super-skills) and the vendor CLIs you plan to use. Sign in to those CLIs. Start jobs only in a trusted project. Agent CLIs can execute commands with broad permissions.
 
-For `/super-master`, run `cargo install --path . --locked` in this clone. If you already have 0.2.0, follow the upgrade steps below first. The crates.io command `cargo install super-code --locked` installs the latest published release. Version 0.2.0 predates the master commands.
+Install with `cargo install super-code --locked`. If you have an older installation, follow the upgrade steps below first. To build a local checkout, run `cargo install --path . --locked` in the clone.
 
 ```sh
 # In your project, choose one setup.
@@ -28,7 +28,7 @@ With no routing flag a fresh install mixes all three. Codex coordinates the buil
 
 A job keeps its selected config name across commands and worktrees. Use `super-code start --config NAME "<request>"` to override the local choice for a job. Children inherit the selection. Custom profiles inherit missing purposes from the project default, then the built-in config. Check the resolved routes on the ready screen.
 
-**Upgrading from 0.2.0.** Install the current source with `cargo install --path . --locked --force` in this clone to get the unreleased master commands. Finish active jobs and back up the store before opening it with the new binary. The first open upgrades SQLite from schema 14 to 20 or PostgreSQL from 7 to 16. Upgrade all clients sharing the store together. Older clients refuse newer schemas.
+**Upgrading from 0.2.0.** Finish active jobs and back up the store before opening it with the new binary. Run `cargo install super-code --locked` and upgrade all clients sharing the store together. First use upgrades SQLite from schema 14 to 21 or PostgreSQL from 7 to 17. Older clients refuse newer schemas.
 
 Run `init` with your chosen provider to refresh unedited 0.2.0 entries. Review existing `policy.md` and `config-prompt.yaml` against the [shipped files](src/config). Save local changes before using `init --force`, which replaces the policy and selected entry files. To adopt the delivery question, set `apply: ask` in `.super-code/config-orchestration.yaml`. Update super-skills before adding `git-commit` to a route.
 
@@ -41,6 +41,10 @@ In Claude Code or Antigravity, start with `/super-master`. In Codex use `$super-
 ```
 
 The interactive master saves the request, assigns independent jobs and handles approval and delivery. Each job gets its own recorded `code-lead`, profile, packet orchestrators and worktrees. A code-lead can coordinate directly with other code-leads on the same master. Multiple jobs can spend credits concurrently. Assign dependent work once its inputs are available.
+
+**A master runs up to three jobs at a time by default.** An active code-lead and its workers count as one job. A running worker or foreground verification can still hold the slot after the lead exits. Queue additional assignments with `master add`. When a slot opens, `super-code master launch 1` starts the next unstarted jobs. A plain launch skips jobs that already have a lead.
+
+Only after the user explicitly agrees to a higher count for this master, record that choice with `super-code master limit 1 4 --user-approved` (for four jobs). Recorded agents cannot change this setting. `super-code master limit 1 3` restores the default. Lowering the limit lets existing work finish. See [concurrency and approval](docs/master.md#concurrency-and-approval).
 
 Use `/super-master list` to recover a lost number. Return to the original project with `/super-master resume 1`. The commands below inspect saved records without starting a model.
 
@@ -179,7 +183,7 @@ Choose a tier for the task. The [default](src/config/default.yaml), [single-prov
 
 `super-code` starts the vendor's own CLI for each recorded run. A Codex orchestrator can give work to Antigravity or Claude, and the reverse works through the same `run --tier` command. Native delegation is disabled where the CLI supports it. Other agents receive explicit instructions to use Super Code. These checks help prevent mistakes. Agents retain their shell privileges.
 
-The `/super-code` request, each packet and delegated worker prompts pass through the checks in `.super-code/config-prompt.yaml`, including delegated resumes. A major issue can trigger `prompt-improve`. The CLI rejects rewrites that lose or invent protected tokens or change a recognized restriction. It appends the receiver's fixed instructions afterwards. Structural checks cannot establish that every paraphrase means the same thing. Review the stored decision, original prompt and validation evidence. See the [prompt research notes](docs/prompt-research.md).
+The `/super-code` request, each packet and delegated worker prompts pass through the checks in `.super-code/config-prompt.yaml`, including new instructions on a delegated resume. Resuming an interrupted assignment unchanged uses the recorded instructions and skips another model check. A major issue can trigger `prompt-improve`. The CLI rejects rewrites that lose or invent protected tokens or change a recognized restriction. It appends the receiver's fixed instructions afterwards. Structural checks cannot establish that every paraphrase means the same thing. Review the stored decision, original prompt and validation evidence. See the [prompt research notes](docs/prompt-research.md).
 
 A failed fit during `packets ready` halts preparation. A detected provider limit pauses it for a retry. A failed delegated check refuses the worker launch so its caller can fix the route and retry. On the initial request the lead receives the original with a warning. Internal schema decisions have fixed prompts and do not recursively trigger prompt checks. A standalone `run` defaults to appending model guidance and accepts `--fit-prompt improve`. A parent agent cannot skip the delegated check with `--fit-prompt none`.
 
@@ -189,7 +193,7 @@ super-code message 12 "Keep the public interface unchanged and run the regressio
 super-code inbox --peek 12 --all
 ```
 
-`sessions` returns one JSON line per run in the job, including finished and interrupted runs. It lists parent and `resumed_from` links, checkout, role, status, CLI, model, effort, vendor session ID when available, interruption reason and unread count. `native_session_ids` lists any child conversations reported by a vendor outside Super Code. Inspect them through the parent’s trace. Only recorded Super Code runs have a **run number** for messages. An interactive host can steer a live agent. A recorded agent can steer its descendants in the same job, contact its parent and send advisory messages to peers. Managed code-leads can also reach each other across jobs of the same master.
+`sessions` returns one JSON line per run in the job, including finished and interrupted runs. It lists the stable `agent` number, parent and `resumed_from` links, checkout, role, status, CLI, model, effort, vendor session ID when available, interruption reason and unread count. `native_session_ids` lists any child conversations reported by a vendor outside Super Code. Inspect them through the parent’s trace. Only recorded Super Code runs have a **run number** for messages. An interactive host can steer a live agent. A recorded agent can steer its descendants in the same job, contact its parent and send advisory messages to peers. Managed code-leads can also reach each other across jobs of the same master.
 
 ```sh
 # Inside a recorded run
@@ -213,26 +217,34 @@ This is cooperative communication. A vendor may be busy or finish before polling
 
 ## Recover interrupted work
 
-For a single job, use `/super-code resume 3` in a new session or `super-code resume 3` to inspect its stage. For a managed job, return to its [master](docs/master.md#recover-without-duplicating-work). When a provider reports a quota, context or turn limit, leave the worktrees and job folder in place. See [reliability checks](docs/reliability.md) for how the CLI protects them. Inspect the recorded output before spending another turn. A provider can stop before it supplies a session ID. The local run number still identifies its work.
+For a single job, use `/super-code resume 3` in a new session or `super-code resume 3` to inspect its stage. For a managed job, return to its [master](docs/master.md#recover-without-duplicating-work). Leave the store, job folder, Git history and worktrees intact. Inspect the recorded output before spending another turn. See [reliability checks](docs/reliability.md) for the recovery tests.
 
 ```sh
 super-code packets wait 3 --timeout 30
+super-code downtime 3
 super-code sessions 3
 super-code show 12 --events
 super-code inbox --peek 12 --all
 ```
 
-After a quota resets, rerun the command for the interrupted stage. Super Code waits for an explicit retry. A full context can continue immediately in a fresh session.
+When a project database becomes unavailable, a recorded agent can call `super-code pause database`. The recorder logs the reason and stops that turn. Agents can also report `access`, `capacity`, `network` or `unavailable`. Use just the code. Keep credentials, connection strings and logs out of reports. Provider failures can also be detected from the CLI's error or termination fields.
+
+`super-code downtime 3` prints one JSON line per interruption. `agent` identifies the first run of the conversation. `run` identifies the interrupted turn. `reason` and `paused_at` record the cause and time. `estimated` marks a missing recorder whose exit was detected later. `resumed_by`, `resumed_at` and `downtime_ms` stay null until a linked continuation starts. This measures the wait between calls, including any delay before a person restarts the job. A one-off decision without a linked successor can keep null fields.
+
+After fixing the cause, run the saved next step. The CLI waits for an explicit retry. Interrupted attempts preserve their remaining rounds. If the **Super Code store** itself failed, reconnect to the original store and inspect `super-code halt show`. Recovery imports local records and keeps the project halted until a person clears the fault at a terminal.
 
 | Where it stopped | What to run |
 | --- | --- |
+| Code-lead of a managed job | Follow `super-code master resume 1`, for example `super-code master launch 1 --retry 3` |
 | Fitting packet prompts | `super-code packets ready 3` |
 | Launch or a paused packet | `super-code packets start 3` then `super-code packets wait 3` |
-| A worker in an open packet, from its active orchestrator | `super-code run --resume 12 --summary "Inspect the diff and finish the pending check."` |
+| A worker in an open packet, from its active orchestrator | `super-code run --resume 12 --summary` |
 | A repair on the combined tree | `super-code packets verify 3` |
 | Cleanup or conflict resolution during delivery | `super-code clean 3` |
 
-The next owner gets the original assignment, existing checkout and a guide to previous sessions. Check completed workers' reports and merge selected writer trees before judging the packet. A completed packet stays closed. A missing session ID on a limited run or a full context starts a new session with a link to the earlier run. For an expired vendor session, pass `--fresh` to `run --resume` or `packets start`. Give a fresh worker the pending task and point it at earlier evidence.
+Use the latest run number. A linked turn keeps the same agent row in `super-code watch`, including costs, skills and children across turns. `watch --once` shows the current run with its stable agent number, previous run and recovery details. Inspect individual calls with `show RUN --events`.
+
+Super Code reopens the recorded native session in its checkout when possible. A full context, a reported expired session or an interruption without a usable session ID starts a fresh context linked to the same work. Use `--fresh` only if a saved session cannot continue. The worker should inspect partial changes and earlier messages before repeating actions. Completed packets stay closed. Checks and cleanup cannot accept a paused worker's edits until that worker completes.
 
 Cleanup keeps interrupted edits in place. If an agent finishes with edits outside `clean keep`, inspect `clean/unsubmitted-<RUN>.patch` in the job folder. During local delivery, a failed resolution leaves `clean/rejected-<RUN>.patch`. If local changes block a checked resolution, look for `clean/replay-<COMMIT>.patch`. These last two patches include the replay from the original branch tip. Keep patches, prompts and transcripts private. Review a patch and run `git apply --check <path>` in a separate checkout before applying it.
 
@@ -276,6 +288,7 @@ super-code vendors [VENDOR]                  # installed, version, models, effor
 ```
 super-code master start [--config NAME] "<request>"
 super-code master add <M> <LABEL> [--config NAME] "<assignment>"
+super-code master limit <M> <COUNT> [--user-approved]
 super-code master launch <M> [--retry <JOB> [--fresh] [--instruction TEXT]]
 super-code master list | status <M> | resume <M> [--release-stop]
 super-code master wait <M> [--job <JOB>] [--timeout S]
@@ -305,7 +318,9 @@ super-code check fail <N-ID> --reason "<why>" | block <M-ID> --reason "<why>"
 super-code tree new [--label L] | merge <PATH>              # the orchestrator: a worktree per writer
 super-code run --purpose <purpose> [--config NAME] [--label "<few words>"] [--cwd DIR] "<prompt>"
 super-code run ... --prompt-file FILE        # or pipe the prompt on stdin
-super-code run --resume <RUN> [--fresh] "<prompt>"   # continue a recorded run in its checkout
+super-code run --resume <RUN> [--fresh] ["<follow-up>"]   # omit text to continue interrupted work
+super-code pause database|access|capacity|network|unavailable   # recorded caller only
+super-code downtime <JOB>                    # one JSON line per interruption
 super-code decision --prompt "<text>" --format '<JSON Schema>' [--label WORDS] [--config NAME]
 super-code watch --once                      # active runs and work needing attention
 super-code config list | check
@@ -381,7 +396,7 @@ Use `super-code config list` to see project configs and `super-code config check
 | `tool_call` | `id`, `name`, `input` |
 | `tool_result` | `id`, `output`, `is_error` |
 | `error` | `message` |
-| `result` | `run`, `status` (`completed`, `failed`, `killed`), `exit_code`, `session_id`, `model`, `final_message`, `usage`, `cost_usd`, `duration_ms`, optional `interruption` (`capacity`, `context` or `turn_limit`) |
+| `result` | `run`, `status` (`completed`, `failed`, `killed`), `exit_code`, `session_id`, `model`, `final_message`, `usage`, `cost_usd`, `duration_ms`, optional `interruption` (see [reason codes](docs/master.md#interruption-reasons)) |
 
 `usage` holds `input_tokens` (cached tokens left out), `output_tokens`, `cache_read_tokens`, `cache_write_tokens` and `reasoning_tokens` (part of `output_tokens`); `null` means the vendor did not say.
 

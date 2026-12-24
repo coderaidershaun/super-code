@@ -12,7 +12,7 @@ use serde_json::json;
 use super::screen::{Setup, job_hash, recorded_setup};
 use super::{JobPlace, job_error, packets_of};
 use crate::commands::orchestration::checked_table;
-use crate::commands::run::{ORCHESTRATION, attempt, interrupted};
+use crate::commands::run::packet_work;
 use crate::commands::stdout::print_to_stdout;
 use crate::config::orchestration::Confirm;
 use crate::config::policy;
@@ -106,10 +106,7 @@ fn refuse_unless_startable(
 
 /// A paused call can take several continuations to complete one attempt.
 pub(in crate::commands) fn attempts(runs: &[Session], packet: &PacketRecord) -> usize {
-    runs.iter()
-        .filter(|run| run.purpose == ORCHESTRATION && run.packet.as_deref() == Some(&packet.id))
-        .filter(|run| interrupted(&attempt(runs, &packet.id, run.run)).is_none())
-        .count()
+    packet_work(runs, &packet.id).attempts
 }
 
 /// The packets to start once more: those whose orchestrator ended unfinished,
@@ -161,7 +158,7 @@ pub(super) fn start(
     config: &str,
     fresh: bool,
 ) -> Result<(), Error> {
-    let _lock = place.lock()?;
+    let _lock = place.lock_work(store)?;
     let packets = packets_of(place, store)?;
     let prior = store
         .job(&place.job)?
@@ -183,6 +180,13 @@ pub(super) fn start(
         unfinished(place, store, &packets)?
     };
     refuse_unless_startable(place, store, &packets, config, partial || !again.is_empty())?;
+    if again.is_empty()
+        && !packets
+            .iter()
+            .any(|p| p.status == "confirmed" && p.run_id.is_none())
+    {
+        return Err(job_error(&place.job, "no packet is waiting to start"));
+    }
     let policy = policy::text(&place.project);
     // What the job is orchestrated by, kept so jobs can be compared by it.
     let policy_hash = crate::packets::sha256(policy.as_bytes());
@@ -288,9 +292,11 @@ fn start_each(
             return Err(job_error(&place.job, "it stopped during startup"));
         }
         let is_again = again.contains(&packet.id);
-        if let (Some(run), Some(tree), false) = (packet.run_id, &packet.tree, is_again) {
-            // Started by an earlier start, and at work or finished.
-            lines.push_str(&json!({"packet": packet.id, "run": run, "tree": tree}).to_string());
+        if !is_again && (packet.status != "confirmed" || packet.run_id.is_some()) {
+            // A packet-only block can precede even the first launch. Preserve
+            // its empty owner and checkout while starting eligible siblings.
+            let row = json!({"packet": packet.id, "run": packet.run_id, "tree": packet.tree});
+            lines.push_str(&row.to_string());
             lines.push('\n');
             continue;
         }

@@ -120,6 +120,7 @@ impl PacketPlace {
         let Some(packet) = store.packet_by_dir(&dir.display().to_string())? else {
             return Err(Error::PacketUnknown { dir: given });
         };
+        super::packets::require_confirmation(&store, &packet)?;
         let validation = super::packets::confirmed_validation(&store, &packet)?;
         let Some(job) = store.job(&packet.job)? else {
             return Err(Error::PacketUnknown { dir: given });
@@ -139,9 +140,41 @@ impl PacketPlace {
         })
     }
 
+    /// A queued packet has no checkout yet. It may be inspected or blocked,
+    /// but a check must never fall back to the person's project directory.
+    fn check_slot(&self, action: &Action) -> Result<Option<fs::File>, Error> {
+        if matches!(action, Action::List | Action::Block { .. })
+            || self.store.master_for_job(&self.packet.job)?.is_none()
+        {
+            return Ok(None);
+        }
+        if self.packet.tree.is_none() || self.packet.run_id.is_none() || self.job.base.is_none() {
+            return Err(refused(format!(
+                "wait for `super-code packets start {}` before checking this assignment",
+                self.packet.job
+            )));
+        }
+        self.store.close_abandoned_runs()?;
+        if self
+            .store
+            .sessions(&self.packet.job)?
+            .iter()
+            .any(|run| run.status == "running" && Some(run.run) == self.caller)
+        {
+            return Ok(None);
+        }
+        let project = project_of_packet(&self.dir).ok_or(Error::NoPacket)?;
+        let job = super::packets::JobPlace::of(&project, &self.packet.job)?;
+        job.lock_work(&self.store).map(Some)
+    }
+
     /// Refuses a change to a packet whose work is over.
     fn refuse_unless_working(&self) -> Result<(), Error> {
         super::master::allow_job(&self.store, &self.packet.job)?;
+        if self.packet.status == "running" {
+            let sessions = self.store.sessions(&self.packet.job)?;
+            super::run::packet_work(&sessions, &self.packet.id).require_resolved()?;
+        }
         if WORKING.contains(&self.packet.status.as_str()) {
             return Ok(());
         }
@@ -284,6 +317,7 @@ impl PacketPlace {
 /// the errors of the store and of stdout.
 pub fn run(cwd: &Path, options: &CheckOptions) -> Result<(), Error> {
     let place = PacketPlace::open(cwd, options)?;
+    let _slot = place.check_slot(&options.action)?;
     match &options.action {
         Action::List => list(&place),
         Action::Run { ids } => run::run_checks(&place, ids),

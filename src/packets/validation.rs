@@ -2,7 +2,7 @@
 //! checks a reader who did not do the work can confirm so that a vague or
 //! unfalsifiable check is refused before any agent starts.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// What correct output of one orchestrator's job looks like.
 #[derive(Deserialize, Debug, Clone)]
@@ -18,7 +18,7 @@ pub struct Validation {
 }
 
 /// One fact about the result, with how it is shown.
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
     pub id: String,
@@ -31,7 +31,7 @@ pub struct Check {
 }
 
 /// What a command check must show.
-#[derive(Deserialize, Debug, Clone, Default)]
+#[derive(Deserialize, Serialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Expect {
     pub exit: Option<i32>,

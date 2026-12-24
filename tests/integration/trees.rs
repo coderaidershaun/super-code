@@ -361,3 +361,89 @@ negotiable:
         ],
     );
 }
+
+#[test]
+fn a_packet_cannot_borrow_another_packets_tree_or_parallel_checkout() {
+    let (fake, packets) = started(VALIDATION, &[]);
+    let (owner, root) = &packets[0];
+    let writer = stdout(as_orchestrator(&fake, "o1", *owner, &["tree", "new"]));
+    // The receipt directory can also contain files left by a file manager.
+    fs::write(fake.job_file("worktrees/.DS_Store"), "metadata").unwrap();
+    let subdir = root.join("source");
+    fs::create_dir(&subdir).unwrap();
+    let alias = fake.project_file("alias");
+    std::os::unix::fs::symlink(root, &alias).unwrap();
+    for path in [root.as_path(), &subdir, &alias, Path::new(writer.trim())] {
+        rejected(
+            as_orchestrator(
+                &fake,
+                "o2",
+                packets[1].0,
+                &[
+                    "run",
+                    "--tier",
+                    "small",
+                    "--cwd",
+                    path.to_str().unwrap(),
+                    "Write",
+                ],
+            ),
+            "belongs to packet o1",
+        );
+    }
+    assert_eq!(fake.calls(), 2);
+    stdout(as_orchestrator(
+        &fake,
+        "o1",
+        *owner,
+        &["run", "--tier", "small", "--cwd", writer.trim(), "Write"],
+    ));
+    assert_eq!(fake.calls(), 3);
+}
+
+#[test]
+fn concurrent_writers_cannot_share_an_external_directory_across_packets() {
+    let (fake, packets) = started(VALIDATION, &[]);
+    let path = fake.path("separate");
+    fs::create_dir(&path).unwrap();
+    let args = [
+        "run",
+        "--tier",
+        "standard",
+        "--cwd",
+        path.to_str().unwrap(),
+        "Write",
+    ];
+    let launch = |index: usize| {
+        let packet = format!("o{}", index + 1);
+        fake.command(&args)
+            .env("SUPER_CODE_PACKET", fake.job_file(&packet))
+            .env("SUPER_CODE_RUN", packets[index].0.to_string())
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    fake.set("hold", "");
+    let mut first = launch(0);
+    let mut second = launch(1);
+    wait_until("one refused writer", || {
+        first.try_wait().unwrap().is_some() || second.try_wait().unwrap().is_some()
+    });
+    fake.release();
+    let results = [
+        first.wait_with_output().unwrap(),
+        second.wait_with_output().unwrap(),
+    ];
+    assert_eq!(results.iter().filter(|r| r.status.success()).count(), 1);
+    let refused = results.iter().find(|r| !r.status.success()).unwrap();
+    assert!(stderr_of(refused).contains("writes in"), "{refused:?}");
+    assert_eq!(fake.calls(), 3);
+
+    fake.set("act", "super-code pause database");
+    assert!(!launch(0).wait().unwrap().success());
+    let denied = launch(1).wait_with_output().unwrap();
+    assert!(!denied.status.success());
+    assert_has(&stderr_of(&denied), &["paused", "database"]);
+    assert_eq!(fake.calls(), 4);
+}

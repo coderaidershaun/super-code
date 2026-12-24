@@ -115,7 +115,7 @@ impl Status {
 
 /// Token counts in one meaning for every vendor: `input_tokens` leaves out
 /// cached tokens, and `reasoning_tokens` are part of `output_tokens`.
-#[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct Usage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -125,6 +125,16 @@ pub struct Usage {
 }
 
 impl Usage {
+    pub(super) fn filling_gaps_from(&self, earlier: &Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens.or(earlier.input_tokens),
+            output_tokens: self.output_tokens.or(earlier.output_tokens),
+            cache_read_tokens: self.cache_read_tokens.or(earlier.cache_read_tokens),
+            cache_write_tokens: self.cache_write_tokens.or(earlier.cache_write_tokens),
+            reasoning_tokens: self.reasoning_tokens.or(earlier.reasoning_tokens),
+        }
+    }
+
     /// True when the vendor gave at least one count.
     #[must_use]
     pub fn has_any(&self) -> bool {
@@ -178,12 +188,38 @@ pub struct Outcome {
     pub failed: bool,
 }
 
+/// The ID will be an argument on the next launch. A malformed value
+/// such as "--last" must never select a different conversation.
+pub(crate) fn valid_session_id(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with('-') && !id.contains(char::is_control) && id.trim() == id
+}
+
 impl Outcome {
+    /// A partial result can leave out whole fields. Keep the turn estimate
+    /// for those fields and mark the combined count as an estimate.
+    pub(crate) fn counts(&self) -> (Usage, Option<&'static str>) {
+        if let Some(turns) = &self.turns {
+            let combined = self.usage.filling_gaps_from(turns);
+            if combined != self.usage {
+                return (combined, Some("turns"));
+            }
+        }
+        (self.usage.clone(), self.usage.has_any().then_some("end"))
+    }
+
     pub(super) fn session(&mut self, id: Option<String>) {
-        if let Some(id) = id.filter(|id| !id.trim().is_empty())
+        if let Some(id) = id.filter(|id| valid_session_id(id))
             && !self.native_session_ids.contains(&id)
         {
             self.session_id = Some(id);
+        }
+    }
+
+    /// A failed startup may report a temporary ID before the CLI can open
+    /// the requested session. Keep the known ID for the next resume.
+    pub(super) fn session_if_missing(&mut self, id: Option<String>) {
+        if self.session_id.is_none() {
+            self.session(id);
         }
     }
 

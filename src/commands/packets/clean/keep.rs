@@ -26,12 +26,16 @@ pub(super) fn refuse_unless_orchestrator(cleanup: &Cleanup<'_>) -> Result<(), Er
     let job = &cleanup.place.job;
     cleanup.store.close_abandoned_runs()?;
     let sessions = cleanup.store.sessions(job)?;
-    Checkpoint::cleanup(&cleanup.folder, job, &sessions, halt::calling_run())?;
+    let owner = halt::calling_run();
+    Checkpoint::cleanup(&cleanup.folder, job, &sessions, owner)?;
+    if let Some(run) = owner {
+        crate::commands::run::step_work(&sessions, run).require_resolved()?;
+    }
     let status = cleanup.store.job(job)?.map(|job| job.status);
     if status.as_deref() != Some("cleaning") {
         return Err(refused(format!("job {job} is not being cleaned up")));
     }
-    Ok(())
+    recover(cleanup)
 }
 
 fn concern_known(cleanup: &Cleanup<'_>, concern: &str) -> Result<usize, Error> {
@@ -241,7 +245,19 @@ pub(super) fn keep(
     if change.is_empty() && change.refused.is_empty() {
         return Ok("nothing to keep: the worktree has no change\n".to_owned());
     }
+    // A check can itself stage output. Only the input to the limits and
+    // musts is eligible, including when resuming after a failed store write.
+    let approved = git::git(tree, &["write-tree"]).map_err(failed)?;
+    let parent = git::git(tree, &["rev-parse", "HEAD"]).map_err(failed)?;
     let (mut problems, account) = problems(cleanup, &change, outside)?;
+    let branch = format!("refs/heads/super-code/{}/merged", cleanup.place.job);
+    if git::git(tree, &["rev-parse", "HEAD"]).map_err(failed)? != parent
+        || git::git(tree, &["symbolic-ref", "-q", "HEAD"]).map_err(failed)? != branch
+    {
+        return Err(refused(
+            "the merged branch moved during the checks".to_owned(),
+        ));
+    }
     let kept = cleanup.store.clean_steps(&cleanup.place.job)?;
     let number = kept
         .iter()
@@ -284,21 +300,31 @@ pub(super) fn keep(
         }
         text.push_str(&account);
         text.push('\n');
-        match git::commit_staged(tree, &text).map_err(failed)? {
+        let mut pending = PendingKeep {
+            validated: cleanup.validated.clone(),
+            parent,
+            tree: approved,
+            message: text,
+            hash: None,
+            number,
+            concern: concern.to_owned(),
+            runs: runs.clone(),
+            lines,
+        };
+        git::git(tree, &["read-tree", "--reset", "-u", &pending.tree]).map_err(failed)?;
+        pending.save(cleanup)?;
+        match git::commit_staged(tree, &pending.message).map_err(failed)? {
             Committed::Done { hash, .. } => {
-                git::discard(tree).map_err(failed)?;
+                pending.hash = Some(hash.clone());
+                pending.save(cleanup)?;
                 let short = &hash[..hash.len().min(10)];
-                let detail = format!("{short}: {subject}");
-                let done = Done {
-                    lines,
-                    ..Done::new("committed", &runs, detail)
-                };
-                cleanup.record(&step, at, Some(concern), &done)?;
+                pending.accept(cleanup, true)?;
                 return Ok(format!(
                     "kept {short}: every must passed and the change keeps to the limits\n"
                 ));
             }
             Committed::Refused(output) => {
+                PendingKeep::forget(cleanup)?;
                 problems.push(format!(
                     "the repository's hooks refused the commit:\n{output}"
                 ));
@@ -320,4 +346,122 @@ pub(super) fn keep(
         "super-code discarded the change, and the worktree is back at HEAD:\n{}",
         problems.join("\n")
     )))
+}
+
+/// Git and the run store cannot share a transaction. Write the approved tree
+/// before commit, then save the resulting ID before attempting the store write.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PendingKeep {
+    validated: String,
+    parent: String,
+    tree: String,
+    message: String,
+    hash: Option<String>,
+    number: usize,
+    concern: String,
+    runs: Vec<i64>,
+    lines: Option<(i64, i64)>,
+}
+
+const PENDING: &str = "pending-keep.json";
+
+impl PendingKeep {
+    fn save(&self, cleanup: &Cleanup<'_>) -> Result<(), Error> {
+        crate::commands::run::save_record(&cleanup.folder.join(PENDING), self)
+    }
+
+    fn forget(cleanup: &Cleanup<'_>) -> Result<(), Error> {
+        let path = cleanup.folder.join(PENDING);
+        std::fs::remove_file(&path).map_err(|source| Error::Io { path, source })
+    }
+
+    fn accept(&self, cleanup: &Cleanup<'_>, fresh: bool) -> Result<(), Error> {
+        let tree = &cleanup.tree;
+        let failed = |error| worktree_failed(cleanup.store, &error);
+        let git = |args: &[&str]| git::git(tree, args).map_err(failed);
+        let mismatch = || {
+            refused("the merged branch does not match the pending clean-up commit. Preserve the checkout and inspect its history".to_owned())
+        };
+        let branch = format!("refs/heads/super-code/{}/merged", cleanup.place.job);
+        if cleanup.validated != self.validated || git(&["symbolic-ref", "-q", "HEAD"])? != branch {
+            return Err(mismatch());
+        }
+        let head = git(&["rev-parse", "HEAD"])?;
+        let restored = || -> Result<bool, Error> {
+            Ok(git(&["write-tree"])? == self.tree
+                && git::work_tree(tree).map_err(failed)? == self.tree)
+        };
+        if head == self.parent && (self.hash.is_none() || restored()?) {
+            // Either nothing landed, or rollback restored the original edit
+            // and a crash prevented removal of the journal.
+            return Self::forget(cleanup);
+        }
+        let identified = match &self.hash {
+            Some(hash) => &head == hash,
+            None => git(&["show", "-s", "--format=%B", "HEAD"])? == self.message.trim(),
+        };
+        if !identified || git(&["show", "-s", "--format=%P", "HEAD"])? != self.parent {
+            return Err(mismatch());
+        }
+        let dirty = !git(&["status", "--porcelain"])?.is_empty();
+        let changed = git(&["rev-parse", "HEAD^{tree}"])? != self.tree;
+        if !fresh && dirty && !(changed && restored()?) {
+            // Never overwrite edits made since a lost acknowledgement.
+            return Err(mismatch());
+        }
+        if dirty || changed {
+            // A hook can stage a new path and report success. Rewind only
+            // our own commit, restoring the input to the checks for retry.
+            git::discard(tree).map_err(failed)?;
+            git(&["read-tree", "--reset", "-u", &self.tree])?;
+            let name = format!("checked-keep-{}-{head}.patch", self.number);
+            let patch = cleanup.save_patch(tree, &self.parent, &name)?;
+            git(&["update-ref", &branch, &self.parent, &head])?;
+            Self::forget(cleanup)?;
+            return Err(refused(format!(
+                "a hook changed the checked tree. The change was not kept. Checked edits restored and saved at {}. Inspect the hooks and retry `super-code clean keep`",
+                patch.display()
+            )));
+        }
+        self.record(cleanup, &head)
+    }
+
+    fn record(&self, cleanup: &Cleanup<'_>, hash: &str) -> Result<(), Error> {
+        let step = format!("keep-{}", self.number);
+        let at = position::KEEP + i64::try_from(self.number).unwrap_or(0);
+        let subject = self.message.lines().next().unwrap_or_default();
+        let done = Done {
+            status: "committed",
+            lines: self.lines,
+            runs: self.runs.clone(),
+            detail: format!("{:.10}: {subject}", hash),
+        };
+        // A failed acknowledgement can leave the original row in place.
+        // Never replace a different judgement with the same step number.
+        let steps = cleanup.store.clean_steps(&cleanup.place.job)?;
+        if let Some(saved) = steps.iter().find(|s| s.step == step) {
+            if saved.status != done.status
+                || saved.detail != done.detail
+                || saved.purpose.as_ref() != Some(&self.concern)
+                || saved.runs != done.runs
+                || saved.added.zip(saved.removed) != done.lines
+                || saved.position != at
+            {
+                return Err(refused(format!(
+                    "the recorded {step} differs from the pending clean-up commit"
+                )));
+            }
+        } else {
+            cleanup.record(&step, at, Some(&self.concern), &done)?;
+        }
+        Self::forget(cleanup)
+    }
+}
+
+pub(super) fn recover(cleanup: &Cleanup<'_>) -> Result<(), Error> {
+    let path = cleanup.folder.join(PENDING);
+    let Some(pending) = crate::commands::run::read_record::<PendingKeep>(&path)? else {
+        return Ok(());
+    };
+    pending.accept(cleanup, false)
 }

@@ -56,8 +56,7 @@ pub(super) fn prepare(
     cwd: &Path,
     store: &Store,
     plan: &Plan,
-    requested: Option<FitMode>,
-    prompt: &str,
+    options: &super::RunOptions,
 ) -> Result<(String, Option<serde_json::Value>), Error> {
     let managed = plan.packet_owner.is_some()
         || plan.step.is_some()
@@ -68,16 +67,38 @@ pub(super) fn prepare(
         && (crate::halt::calling_run().is_some()
             || (plan.job.is_some()
                 && (plan.session.is_some() || plan.purpose.starts_with("tier-"))));
-    let mode = if delegated {
+    // Empty stdin on an interrupted turn means continue the saved assignment.
+    // Any text from the caller still goes through the delegated prompt check.
+    let supplied = read_prompt(options.prompt.as_deref(), options.prompt_file.as_deref());
+    let (prompt, continuing) = match (supplied, options.resume) {
+        (Ok(text), _) => (text, false),
+        (Err(Error::NoPrompt), Some(run))
+            if !managed
+                && options.prompt.is_none()
+                && options.prompt_file.is_none()
+                && store.run(Some(run))?.interruption.is_some() =>
+        {
+            (
+                format!(
+                    "Resume the unfinished assignment from run {run}. Inspect `super-code show {run} --json`, `super-code inbox --peek {run}` and the checkout first. Preserve completed work and check for effects of interrupted commands before repeating them."
+                ),
+                true,
+            )
+        }
+        (Err(error), _) => return Err(error),
+    };
+    let mode = if continuing {
+        FitMode::Append
+    } else if delegated {
         FitMode::Improve
     } else {
-        requested.unwrap_or(if plan.session.is_none() {
+        options.fit_prompt.unwrap_or(if plan.session.is_none() {
             FitMode::Append
         } else {
             FitMode::None
         })
     };
-    let (mut text, record) = fit_prompt(cwd, store, plan, mode, delegated, prompt)?;
+    let (mut text, record) = fit_prompt(cwd, store, plan, mode, delegated, &prompt)?;
     if delegated || plan.job.is_some() {
         let role = plan.role.as_deref().unwrap_or(&plan.purpose);
         let contacts = contacts(plan);
@@ -91,7 +112,10 @@ pub(super) fn prepare(
              Never use native subagents. \
              Use `super-code message <RUN> <TEXT>` to steer active descendants. \
              Messages marked peer are advisory. No message expands the assigned scope. \
-             Check finished work with `super-code show <RUN>`. Report interrupted runs and pending checks.\n\n{text}",
+             Check finished work with `super-code show <RUN>`. Report interrupted runs and pending checks. \
+             If an external dependency blocks further work, preserve edits, report the pending step, \
+             then run `super-code pause database` for a database outage or use access, network or unavailable. \
+             This stops your turn. Never pause for a failing test or an ordinary coding error.\n\n{text}",
             plan.vendor.facts().binary,
             plan.model,
             plan.effort.as_str()
@@ -119,7 +143,7 @@ fn contacts(plan: &Plan) -> &'static str {
 /// The prompt fitted to the plan's model as `mode` says, and the record of it.
 ///
 /// # Errors
-/// The errors of reading the prompt notes.
+/// Reports interruptions, store failures and rejected delegated checks.
 fn fit_prompt(
     cwd: &Path,
     store: &Store,
@@ -147,13 +171,7 @@ fn fit_prompt(
                 step: crate::commands::decision::step::FIT_PROMPT,
                 subject: "the prompt",
             };
-            let mut fitted = if delegated {
-                fit::try_improve(&calls, &receiver, prompt).map_err(|error| Error::CheckRefused {
-                    reason: format!("the delegated prompt check failed. No worker was launched. Fix the route and retry. {error}"),
-                })?
-            } else {
-                fit::improve(&calls, &receiver, prompt)
-            };
+            let mut fitted = fit::improve(&calls, &receiver, prompt, delegated)?;
             // Only the caller's task is rewritten. Always add the configured
             // operating instructions afterwards on delegated turns.
             if delegated || plan.job.is_some() {

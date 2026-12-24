@@ -192,7 +192,7 @@ fn sqlite_upgrades_v2_without_losing_history_and_refuses_unknown_versions() {
     assert_eq!(fake.stdout_of(&["halt", "show"]), "");
     fake.stdout_of(&CLAUDE);
     assert_eq!(fake.record("2")["step"], Value::Null);
-    assert_eq!(fake.query::<i64>("PRAGMA user_version"), [20]);
+    assert_eq!(fake.query::<i64>("PRAGMA user_version"), [21]);
     let obsolete =
         "SELECT count(*) FROM pragma_table_info('clean_step') WHERE name = 'commit_hash'";
     assert_eq!(fake.query::<i64>(obsolete), [0]);
@@ -232,7 +232,7 @@ fn sqlite_preserves_mail_and_receipts_when_jobs_gain_an_inbox() {
     let history = events(&fake.stdout_of(&["inbox", "--peek", "1", "--all"]));
     assert_eq!(history[0]["read_at"], "later");
     assert_eq!(history[1], pending[0]);
-    assert_eq!(fake.query::<i64>("PRAGMA user_version"), [20]);
+    assert_eq!(fake.query::<i64>("PRAGMA user_version"), [21]);
 }
 
 #[test]

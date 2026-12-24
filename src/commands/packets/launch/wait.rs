@@ -8,11 +8,11 @@ use serde_json::{Value, json};
 
 use super::{ATTEMPTS, UNFINISHED, attempts};
 use super::{JobPlace, job_error, packets_of};
-use crate::commands::run::{PLAN, attempt, interrupted};
+use crate::commands::run::{PLAN, attempt, packet_work};
 use crate::commands::stdout::print_to_stdout;
 use crate::error::Error;
 use crate::halt;
-use crate::store::{PacketRecord, Session, Store};
+use crate::store::{PacketRecord, Recovery, Session, Store};
 
 const POLL: Duration = Duration::from_secs(2);
 // Covers the blocked owner's one minute to report, plus group shutdown.
@@ -35,13 +35,15 @@ pub(in crate::commands) fn settled_status(
     if members.iter().any(|member| member.status == "running") {
         return None;
     }
-    Some(if interrupted(&members).is_some() {
-        "paused"
-    } else if owner.status == "completed" {
-        "unfinished"
-    } else {
-        "failed"
-    })
+    Some(
+        if packet_work(sessions, &packet.id).interruption().is_some() {
+            "paused"
+        } else if owner.status == "completed" {
+            "unfinished"
+        } else {
+            "failed"
+        },
+    )
 }
 
 fn settle(store: &Store, packet: &PacketRecord, sessions: &[Session]) -> Result<(), Error> {
@@ -140,6 +142,9 @@ fn unfinished_text(place: &JobPlace, sessions: &[Session], packets: &[PacketReco
             .collect();
         let job = &place.job;
         let next = match spent {
+            false if packets.iter().any(|packet| packet.status == "paused") => {
+                "When the interruption is resolved, the start command above will retry this work in the same worktree.".to_owned()
+            }
             false => format!(
                 "Run `super-code packets start {job}` to start each once more in its worktree, \
              where its work so far is kept, then `super-code packets wait {job}` again."
@@ -160,22 +165,30 @@ fn unfinished_text(place: &JobPlace, sessions: &[Session], packets: &[PacketReco
 }
 
 fn handoff(job: &str, sessions: &[Session]) -> String {
+    let history = Recovery::from_sessions(sessions);
     let mut text = format!(
         "Inspect `super-code sessions {job}` for all {} runs and `super-code show <RUN>` for a report.\n",
         sessions.len()
     );
     for run in sessions {
         text.push_str(&format!(
-            "  {} run={} parent={} {} {} session={} unread={}\n",
+            "  {} run={} parent={} {} {} session={} unread={} agent={}",
             run.packet.as_deref().unwrap_or("-"),
             run.run,
             json!(run.parent),
             run.vendor,
-            run.interruption
-                .map_or(run.status.as_str(), |kind| kind.as_str()),
+            run.status,
             json!(run.session_id),
-            run.unread
+            run.unread,
+            history.agent(run.run)
         ));
+        if let Some(previous) = run.resumed_from {
+            text.push_str(&format!(" resumed_from={previous}"));
+        }
+        if let Some(reason) = run.interruption {
+            text.push_str(&format!(" interruption={}", reason.as_str()));
+        }
+        text.push('\n');
         if !run.native_session_ids.is_empty() {
             text.push_str(&format!(
                 "    native sessions reported by run {}: {}\n",
@@ -200,8 +213,10 @@ fn paused_text(job: &str, packets: &[PacketRecord]) -> String {
     }
     if paused {
         text.push_str(&format!(
-            "Once the interruption is resolved, run \
-             `super-code packets start {job}`, then `super-code packets wait {job}`. A full context starts fresh. Completed packets stay closed.\n"
+            "Inspect `super-code downtime {job}`. Once the interruption is resolved, run \
+             `super-code packets start {job}`, then `super-code packets wait {job}`. \
+             Paused owners resume their sessions when available. Full contexts and expired or missing sessions start fresh. \
+             Use `super-code packets start {job} --fresh` only if the saved sessions cannot continue. Completed packets stay closed.\n"
         ));
     }
     text
@@ -272,6 +287,7 @@ pub(in crate::commands::packets) fn wait(
             packets_of(place, store)?
         };
         if !stopped && packets.iter().any(|p| p.status == "confirmed") {
+            crate::commands::master::allow_job(store, &place.job)?;
             return Err(job_error(
                 &place.job,
                 &format!(
@@ -299,8 +315,15 @@ pub(in crate::commands::packets) fn wait(
                 text.push_str(&stop_text(place, &packets, stop));
             }
             if !stopped {
-                text.push_str(&paused_text(&place.job, &packets));
-                text.push_str(&unfinished_text(place, &sessions, &packets));
+                if store.master_stopped(&place.job)? {
+                    text.push_str(&format!(
+                        "The master has paused this job. Keep the worktrees and inspect `super-code resume {}` before continuing.\n",
+                        place.job
+                    ));
+                } else {
+                    text.push_str(&paused_text(&place.job, &packets));
+                    text.push_str(&unfinished_text(place, &sessions, &packets));
+                }
                 if job.as_ref().is_some_and(|job| job.status == "running")
                     && !store.transition_job(&place.job, "running", "ended")?
                 {

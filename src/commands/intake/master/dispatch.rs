@@ -8,6 +8,7 @@ use std::process::Command;
 use serde_json::json;
 
 use super::refuse;
+use super::stage::{Stage, remaining_work};
 use crate::commands::config::configs_of;
 use crate::commands::packets::{JobPlace, job_error};
 use crate::commands::run::{Checkpoint, Detached, PLAN, require_idle, save_bytes, this_binary};
@@ -25,8 +26,11 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
     }
 }
 
-pub(super) fn add(cwd: &Path, store: &Store, assignment: &Assignment) -> Result<(), Error> {
+pub(super) fn add(store: &Store, group: &Master, assignment: &Assignment) -> Result<(), Error> {
     halt::refuse_if_open(store)?;
+    // Reading the assignment can span a complete stop and release.
+    check_command(store, group, "assignment")?;
+    let cwd = Path::new(&group.root);
     let master = assignment.master;
     let jobs = job_dir(cwd, "");
     links::check_destination(cwd, &jobs)?;
@@ -47,12 +51,19 @@ pub(super) fn add(cwd: &Path, store: &Store, assignment: &Assignment) -> Result<
     } else {
         configs_of(cwd)?.resolve(&assignment.config, start::LEAD)?;
         let dir = start::create_job(cwd, store, |id, path| {
-            store.assign_job(id, path, assignment)
+            let claim = store.assign_job_if_current(id, path, assignment, group);
+            // The allocator has just reserved this directory. Remove only
+            // an unclaimed, empty reservation after a refused admission.
+            if matches!(claim, Err(Error::CheckRefused { .. })) && store.job(id)?.is_none() {
+                fs::remove_dir(path).map_err(io(Path::new(path)))?;
+            }
+            claim
         })?;
         crate::packets::job_of_dir(&dir).ok_or_else(|| refuse("expected a numbered job folder"))?
     };
     let place = JobPlace::of(cwd, &job)?;
     let _job = place.lock()?;
+    check_command(store, group, "assignment")?;
     prepare_files(&place, store, assignment)?;
     print_line_to_stdout(
         &json!({
@@ -121,6 +132,7 @@ pub(super) fn launch(
             group.id
         )));
     }
+    store.close_abandoned_runs()?;
     let mut failures = Vec::new();
     for (id, assignment) in jobs {
         if retry.is_some_and(|requested| requested != id) {
@@ -135,6 +147,11 @@ pub(super) fn launch(
             continue;
         }
         halt::refuse_if_open(store)?;
+        match store.require_job_slot(&id) {
+            Ok(()) => {}
+            Err(Error::MasterLimit { .. }) if retry.is_none() => break,
+            Err(error) => return Err(error),
+        }
         let start = || {
             let place = JobPlace::of(Path::new(&group.root), &id)?;
             let lock = place.lock()?;
@@ -177,10 +194,14 @@ pub(super) fn launch(
 }
 
 fn check_generation(store: &Store, group: &Master) -> Result<(), Error> {
+    check_command(store, group, "launch")
+}
+
+fn check_command(store: &Store, group: &Master, action: &str) -> Result<(), Error> {
     let current = super::load(store, Path::new(&group.root), group.id)?;
     if current.stopped || current.generation != group.generation {
         return Err(refuse(format!(
-            "master {} was paused during launch. Inspect `super-code master status {}`",
+            "master {} was paused during {action}. Inspect `super-code master status {}`",
             group.id, group.id
         )));
     }
@@ -214,13 +235,6 @@ fn lead_turn(
     links::check_destination(&place.project, &folder)?;
     fs::create_dir_all(&folder).map_err(io(&folder))?;
     let _claim = Checkpoint::lock(&folder)?;
-    let previous = store
-        .sessions(job)?
-        .into_iter()
-        .rfind(|run| run.step.as_deref() == Some(PLAN));
-    if previous.is_some() && !retry {
-        return Ok(None);
-    }
     if instruction.is_some() && (record.status != "written" || record.base.is_some()) {
         return Err(job_error(
             job,
@@ -228,6 +242,24 @@ fn lead_turn(
         ));
     }
     require_idle(store, job)?;
+    let sessions = store.sessions(job)?;
+    if super::check_packets(&record.status)
+        && remaining_work(&record.status, &store.packets(job)?, &sessions) == Some(Stage::Blocked)
+    {
+        if !retry {
+            return Ok(None);
+        }
+        return Err(job_error(
+            job,
+            "all remaining packets are blocked or out of attempts. Inspect the job with `super-code resume`",
+        ));
+    }
+    let previous = sessions
+        .into_iter()
+        .rfind(|run| run.step.as_deref() == Some(PLAN));
+    if previous.is_some() && !retry {
+        return Ok(None);
+    }
     let mut prompt = format!(
         "{}\n\nMaster {}. Job {job}. Job folder: {}\n\nAssignment\n{}\n",
         include_str!("planner.md").trim_end(),
@@ -275,7 +307,7 @@ fn spawn(
     let mut prompt = pending.prompt.clone();
     if let Some(prior) = previous {
         command.arg("--resume").arg(prior.run.to_string());
-        if fresh || prior.session_id.is_none() {
+        if fresh {
             command.arg("--fresh");
         }
         prompt.push_str(&format!("\nResume supervision after run {}. Run `super-code resume {}` first. Read the prior report and `super-code inbox --peek {} --all`. Keep all finished work and confirm any time-sensitive directions with the master.\n", prior.run, place.job, prior.run));

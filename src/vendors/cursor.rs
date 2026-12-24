@@ -147,9 +147,12 @@ struct CursorStream {
 
 impl Normaliser for CursorStream {
     fn read(&mut self, line: &Value, outcome: &mut Outcome) -> Vec<Event> {
-        outcome.session(string_at(line, "session_id"));
+        outcome.session_if_missing(string_at(line, "session_id"));
         match line.get("type").and_then(Value::as_str) {
             Some("system") => {
+                if line["subtype"] == "init" {
+                    outcome.session_if_missing(string_at(line, "session_id"));
+                }
                 // The display name of the model, not the id that was passed.
                 outcome.model = string_at(line, "model").or(outcome.model.take());
                 Vec::new()
@@ -159,8 +162,9 @@ impl Normaliser for CursorStream {
             Some("result") => result_events(line, outcome),
             Some("error") => {
                 outcome.failed = true;
-                outcome.interruption = super::Interruption::reason(line);
+                outcome.interruption = super::Interruption::reason(line).or(outcome.interruption);
                 let message = string_at(line, "message")
+                    .or_else(|| output_text(&line["error"]))
                     .unwrap_or_else(|| "cursor-agent reported an error".to_owned());
                 vec![Event::Error { message }]
             }
@@ -221,8 +225,7 @@ impl CursorStream {
 }
 
 fn result_events(line: &Value, outcome: &mut Outcome) -> Vec<Event> {
-    outcome.session(string_at(line, "session_id"));
-    outcome.interruption = super::Interruption::reason(&line["stop_reason"])
+    let terminal = super::Interruption::reason(&line["stop_reason"])
         .or_else(|| super::Interruption::reason(&line["subtype"]));
     outcome.final_message = string_at(line, "result");
     if let Some(usage) = line.get("usage") {
@@ -234,13 +237,23 @@ fn result_events(line: &Value, outcome: &mut Outcome) -> Vec<Event> {
             reasoning_tokens: None,
         };
     }
-    if line.get("is_error").and_then(Value::as_bool) != Some(true) {
+    outcome.failed = line["is_error"] == true
+        || line["subtype"]
+            .as_str()
+            .is_some_and(|subtype| subtype.starts_with("error"));
+    if !outcome.failed {
+        outcome.session(string_at(line, "session_id"));
+        outcome.interruption = terminal;
         return Vec::new();
     }
-    outcome.failed = true;
+    outcome.interruption = terminal
+        .or_else(|| super::Interruption::reason(line))
+        .or_else(|| super::Interruption::reason(&line["result"]))
+        .or(outcome.interruption);
     let message = outcome
         .final_message
         .clone()
+        .or_else(|| output_text(&line["error"]))
         .unwrap_or_else(|| "cursor-agent ended with an error".to_owned());
     vec![Event::Error { message }]
 }

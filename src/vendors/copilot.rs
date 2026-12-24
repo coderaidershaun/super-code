@@ -109,7 +109,7 @@ impl Normaliser for CopilotStream {
         let data = line.get("data").unwrap_or(&Value::Null);
         match line.get("type").and_then(Value::as_str) {
             Some("session.start" | "session.resume") => {
-                outcome.session(string_at(data, "sessionId"));
+                outcome.session_if_missing(string_at(data, "sessionId"));
                 outcome.model = string_at(data, "selectedModel");
                 Vec::new()
             }
@@ -129,16 +129,22 @@ impl Normaliser for CopilotStream {
             Some("tool.execution_complete") => self.tool_result(data),
             Some("session.error") => {
                 outcome.failed = true;
-                outcome.interruption = super::Interruption::reason(data);
+                outcome.session_if_missing(string_at(data, "sessionId"));
+                outcome.interruption = super::Interruption::reason(data).or(outcome.interruption);
                 let message = string_at(data, "message")
+                    .or_else(|| output_text(&data["error"]))
                     .unwrap_or_else(|| "copilot reported an error".to_owned());
                 vec![Event::Error { message }]
             }
             // The last line has no `data`: its fields are at the top.
             Some("result") => {
-                outcome.session(string_at(line, "sessionId"));
                 outcome.failed = line.get("exitCode").and_then(Value::as_i64) != Some(0);
-                if !outcome.failed {
+                if outcome.failed {
+                    outcome.session_if_missing(string_at(line, "sessionId"));
+                    outcome.interruption =
+                        super::Interruption::reason(line).or(outcome.interruption);
+                } else {
+                    outcome.session(string_at(line, "sessionId"));
                     outcome.interruption = None;
                 }
                 Vec::new()

@@ -28,6 +28,25 @@ pub(crate) fn try_lock_folder(folder: &Path) -> Result<Option<fs::File>, Error> 
     }
 }
 
+/// Serialize short registrations, but never wait indefinitely on a lock
+/// a calling validation command may already hold.
+pub(crate) fn lock_folder(folder: &Path, what: &str) -> Result<fs::File, Error> {
+    use std::time::{Duration, Instant};
+
+    let started = Instant::now();
+    loop {
+        if let Some(file) = try_lock_folder(folder)? {
+            return Ok(file);
+        }
+        if started.elapsed() >= Duration::from_secs(2) {
+            return Err(Error::CheckRefused {
+                reason: format!("{what} is busy. Retry after the current operation ends"),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// The variable that names the database, below `--database-url` and above
 /// the project's own file; `super-code` sets it for every run it starts.
 pub const URL_VARIABLE: &str = "SUPER_CODE_DATABASE_URL";

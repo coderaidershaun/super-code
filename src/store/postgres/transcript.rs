@@ -4,9 +4,9 @@
 use super::{Param, Postgres};
 use crate::error::Error;
 use crate::store::records::stored_count;
+use crate::store::transcript::{RESULT_COLUMNS, RunEnd, recorded, tally_update};
 use crate::vendors::event::{Outcome, Status, Stream};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
 
 // A recorder is the only writer of its run. Keep one position per stream,
 // not a growing list of old runs. Reconnects must reuse the position of
@@ -82,8 +82,9 @@ impl Postgres {
     /// # Errors
     /// The errors of the store.
     pub(in crate::store) fn note_session(&self, run: i64, outcome: &Outcome) -> Result<(), Error> {
-        let sql = "UPDATE run SET session_id = COALESCE($3, session_id), model_reported = $4, native_session_ids = $5 \
-                   WHERE project = $1 AND id = $2";
+        let sql = "UPDATE run SET session_id = COALESCE($3, session_id), model_reported = COALESCE($4, model_reported), \
+                   native_session_ids = COALESCE(NULLIF($5, '[]'::jsonb), native_session_ids) \
+                   WHERE project = $1 AND id = $2 AND status = 'running'";
         let values: [Param<'_>; 5] = [
             self.project(),
             &run,
@@ -100,55 +101,83 @@ impl Postgres {
     /// The errors of the store.
     pub(in crate::store) fn finish_run(
         &self,
-        run: i64,
-        status: Status,
-        exit_code: Option<i32>,
-        duration: Duration,
-        outcome: &Outcome,
-        result: &str,
-    ) -> Result<(), Error> {
-        let usage = &outcome.usage;
+        end: &RunEnd<'_>,
+    ) -> Result<Option<(Status, String)>, Error> {
+        let RunEnd {
+            run,
+            exit_code,
+            duration,
+            outcome,
+            ..
+        } = *end;
+        let (usage, source) = outcome.counts();
         let duration_ms = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
-        // The vendor's own total, when it gave one, replaces the counts summed
-        // while the run went; when it gave none, those counts stay as they are.
-        let has_total = usage.has_any();
-        let counted = |column: &str, slot: usize| {
-            format!("{column} = CASE WHEN $15 THEN ${slot} ELSE {column} END")
-        };
         let sql = format!(
-            "WITH finished AS (UPDATE run SET ended_at = now(), status = $3, exit_code = $4, duration_ms = $5, \
-             session_id = COALESCE($6, session_id), model_reported = $7, final_message = $8, cost_usd = $9, \
-             {}, {}, {}, {}, {}, interruption = $16, native_session_ids = $17, tokens_from = CASE WHEN $15 THEN 'end' ELSE tokens_from END \
-             WHERE project = $1 AND id = $2 AND status = 'running' RETURNING id) \
-             INSERT INTO event (project, run_id, seq, body) \
-             SELECT $1, id, (SELECT COALESCE(MAX(seq), 0) + 1 FROM event WHERE project = $1 AND run_id = $2), \
-                    $18::text::json FROM finished",
-            counted("tokens_input", 10),
-            counted("tokens_output", 11),
-            counted("tokens_cache_read", 12),
-            counted("tokens_cache_write", 13),
-            counted("tokens_reasoning", 14),
+            "UPDATE run SET ended_at = clock_timestamp(), status = $3, exit_code = $4, duration_ms = $5, \
+             session_id = COALESCE($6, session_id), model_reported = COALESCE($7, model_reported), \
+             final_message = $8, cost_usd = $9, interruption = $16, \
+             native_session_ids = COALESCE(NULLIF($17, '[]'::jsonb), native_session_ids), {} \
+             WHERE project = $1 AND id = $2 AND status = 'running' RETURNING {RESULT_COLUMNS}",
+            tally_update('$', 10),
         );
-        let values: [Param<'_>; 18] = [
-            self.project(),
-            &run,
-            &status.as_str(),
-            &exit_code,
-            &duration_ms,
-            &outcome.session_id,
-            &outcome.model,
-            &outcome.final_message,
-            &outcome.cost_usd,
-            &stored_count(usage.input_tokens),
-            &stored_count(usage.output_tokens),
-            &stored_count(usage.cache_read_tokens),
-            &stored_count(usage.cache_write_tokens),
-            &stored_count(usage.reasoning_tokens),
-            &has_total,
-            &outcome.interruption.map(|reason| reason.as_str()),
-            &serde_json::json!(outcome.native_session_ids),
-            &result,
-        ];
-        self.execute(&sql, &values).map(|_| ())
+        self.call(|client| {
+            let mut tx = client.transaction()?;
+            let keys: [Param<'_>; 2] = [self.project(), &run];
+            // The pause and the close serialize on this row. Master stops
+            // instead update the owning master, so also lock it for reading.
+            let Some(row) = tx.query_opt(
+                "SELECT interruption, job FROM run WHERE project = $1 AND id = $2 \
+                 AND status = 'running' FOR NO KEY UPDATE", &keys,
+            )? else {
+                let prior = tx.query_opt(
+                    "SELECT r.status, e.body::text AS body FROM run r JOIN event e \
+                     ON e.project = r.project AND e.run_id = r.id WHERE r.project = $1 AND r.id = $2 \
+                     AND e.body->>'type' = 'result' ORDER BY e.seq DESC LIMIT 1", &keys,
+                )?;
+                return prior.as_ref().map(recorded).transpose().map(Option::flatten);
+            };
+            let requested: Option<String> = row.try_get(0)?;
+            let job: Option<String> = row.try_get(1)?;
+            let stopped = if let Some(job) = job {
+                tx.query_opt(
+                    "SELECT m.stopped FROM master_job j JOIN master m \
+                     ON m.project = j.project AND m.id = j.master \
+                     WHERE j.project = $1 AND j.job = $2 FOR SHARE OF m",
+                    &[self.project(), &job],
+                )?.map(|row| row.try_get::<_, bool>(0)).transpose()?.unwrap_or(false)
+            } else {
+                false
+            };
+            let terminal = end.resolve(requested.as_deref(), stopped);
+            let values: [Param<'_>; 17] = [
+                self.project(),
+                &run,
+                &terminal.status.as_str(),
+                &exit_code,
+                &duration_ms,
+                &outcome.session_id,
+                &outcome.model,
+                &outcome.final_message,
+                &outcome.cost_usd,
+                &stored_count(usage.input_tokens),
+                &stored_count(usage.output_tokens),
+                &stored_count(usage.cache_read_tokens),
+                &stored_count(usage.cache_write_tokens),
+                &stored_count(usage.reasoning_tokens),
+                &source,
+                &terminal.interruption.map(|reason| reason.as_str()),
+                &serde_json::json!(outcome.native_session_ids),
+            ];
+            let row = tx.query_one(&sql, &values)?;
+            let result = terminal.encode(&row)?;
+            let append = "INSERT INTO event (project, run_id, seq, body) \
+                          SELECT $1, $2, COALESCE(MAX(seq), 0) + 1, $3::text::json \
+                          FROM event WHERE project = $1 AND run_id = $2";
+            if tx.execute(append, &[self.project(), &run, &result])? != 1 {
+                return Ok(None);
+            }
+            tx.commit()?;
+            Ok(Some((terminal.status, result)))
+        })
     }
 }

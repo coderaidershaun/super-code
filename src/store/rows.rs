@@ -207,6 +207,9 @@ pub(super) fn halt<R: Row>(row: &R) -> Result<OpenHalt, R::Error> {
 
 pub(super) fn session<R: Row>(row: &R) -> Result<Session, R::Error> {
     Ok(Session {
+        started_at: row.column("started_at")?,
+        ended_at: row.column("ended_at")?,
+        duration_ms: row.column("duration_ms")?,
         recorder_pid: row.column("recorder_pid")?,
         run: row.column("id")?,
         parent: row.column("parent")?,

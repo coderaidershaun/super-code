@@ -50,11 +50,19 @@ struct Prepared {
 pub(in crate::commands) fn execute(mut execution: Execution<'_>) -> Result<Finished, Error> {
     let store = execution.store;
     halt::refuse_if_open(store)?;
-    let prepared = prepare(&mut execution)?;
+    let mut prepared = prepare(&mut execution)?;
     let run = register(&execution, &prepared)?;
-    // A connection can fail before the vendor even starts.
-    let finished =
-        record(execution, prepared, run).inspect_err(|error| store.note_lost_run(run, error))?;
+    let mut progress = pump::Progress::new(&execution.plan, prepared.skill_files.take());
+    let finished = prepared
+        .record(execution, run, &mut progress)
+        .inspect_err(|error| {
+            store.note_loss_with_outcome(
+                run,
+                error,
+                &progress.billed(),
+                progress.unconfirmed_vendor,
+            );
+        })?;
     match finished.halted {
         Some(halt) => Err(Error::Halted {
             code: halt.code,
@@ -171,87 +179,93 @@ fn register(execution: &Execution<'_>, prepared: &Prepared) -> Result<i64, Error
     )
 }
 
-fn record(execution: Execution<'_>, prepared: Prepared, run: i64) -> Result<Finished, Error> {
-    let Execution {
-        store,
-        plan,
-        prompt,
-        ..
-    } = execution;
-    let facts = plan.vendor.facts();
-    let Prepared {
-        invocation,
-        command,
-        cwd,
-        inexact,
-        skills_version,
-        skill_files,
-    } = prepared;
-    // The first new agent of a packet started after a step-up was told takes it:
-    // a resume is rung 1 of the ladder, below every step-up.
-    if let Some(packet) = &plan.packet
-        && plan.step.is_none()
-        && plan.purpose != ORCHESTRATION
-        && execution.resumed_from.is_none()
-    {
-        store.take_step_up(&packet.job, &packet.id, run)?;
-    }
-    let cost_before = match &plan.session {
-        Some(session) if facts.cost_is_session_total => {
-            let before = recorder::session_cost(store, execution.resumed_from, session)?;
-            Some((session.as_str(), before))
+impl Prepared {
+    fn record(
+        self,
+        execution: Execution<'_>,
+        run: i64,
+        progress: &mut pump::Progress,
+    ) -> Result<Finished, Error> {
+        let Execution {
+            store,
+            plan,
+            prompt,
+            ..
+        } = execution;
+        let facts = plan.vendor.facts();
+        let Prepared {
+            invocation,
+            command,
+            cwd,
+            inexact,
+            skills_version,
+            ..
+        } = self;
+        // The first new agent of a packet started after a step-up was told takes it:
+        // a resume is rung 1 of the ladder, below every step-up.
+        if let Some(packet) = &plan.packet
+            && plan.step.is_none()
+            && plan.purpose != ORCHESTRATION
+            && execution.resumed_from.is_none()
+        {
+            store.take_step_up(&packet.job, &packet.id, run)?;
         }
-        _ => None,
-    };
-    let recorder = Recorder {
-        store,
-        run,
-        output: execution.output,
-        cost_before,
-    };
-    recorder.emit(&Event::Started {
-        run,
-        purpose: plan.purpose.clone(),
-        label: plan.label.clone(),
-        config: plan.config.clone(),
-        config_file: plan.config_file.clone(),
-        vendor: plan.vendor.name().as_str(),
-        model: plan.model.clone(),
-        effort: plan.effort,
-        overridden: plan.overridden.clone(),
-        skills: plan.skills.clone(),
-        skills_version,
-        cwd,
-        command,
-        resumed_from: execution.resumed_from,
-        inexact,
-        prompt_fit: execution.prompt_fit.map(Box::new),
-    })?;
+        progress.cost_before = match &plan.session {
+            Some(session) if facts.cost_is_session_total => {
+                let before = recorder::session_cost(store, execution.resumed_from, session)?;
+                Some((session.clone(), before))
+            }
+            _ => None,
+        };
+        let recorder = Recorder {
+            store,
+            run,
+            output: execution.output,
+            started: std::time::Instant::now(),
+            recovering_worker: plan.recovering_worker,
+        };
+        recorder.emit(&Event::Started {
+            run,
+            purpose: plan.purpose.clone(),
+            label: plan.label.clone(),
+            config: plan.config.clone(),
+            config_file: plan.config_file.clone(),
+            vendor: plan.vendor.name().as_str(),
+            model: plan.model.clone(),
+            effort: plan.effort,
+            overridden: plan.overridden.clone(),
+            skills: plan.skills.clone(),
+            skills_version,
+            cwd,
+            command,
+            resumed_from: execution.resumed_from,
+            inexact,
+            prompt_fit: execution.prompt_fit.map(Box::new),
+        })?;
 
-    let mut args = invocation.args;
-    let stdin = match invocation.prompt_via {
-        PromptVia::Stdin => Some(prompt),
-        PromptVia::Argument(index) => {
-            args[index] = args[index].replace(PROMPT_SLOT, &prompt);
-            None
-        }
-    };
-    let mut env_set = environment(store, run, &plan)?;
-    detached::inherit(plan.generation, &mut env_set);
-    let launch = pump::Launch {
-        binary: facts.binary,
-        args,
-        cwd: &plan.cwd,
-        stdin,
-        env_remove: invocation.env_remove,
-        env_set,
-        timeout_seconds: execution.timeout_seconds,
-        job: plan.job.as_deref(),
-        packet: plan.packet.as_ref().map(|p| p.id.as_str()),
-        session: plan.session.as_deref(),
-        skills: skill_files,
-    };
-    pump::run_to_end(&launch, plan.vendor.normaliser(), &recorder)
+        let mut args = invocation.args;
+        let stdin = match invocation.prompt_via {
+            PromptVia::Stdin => Some(prompt),
+            PromptVia::Argument(index) => {
+                args[index] = args[index].replace(PROMPT_SLOT, &prompt);
+                None
+            }
+        };
+        let mut env_set = environment(store, run, &plan)?;
+        detached::inherit(plan.generation, &mut env_set);
+        let launch = pump::Launch {
+            binary: facts.binary,
+            args,
+            cwd: &plan.cwd,
+            stdin,
+            env_remove: invocation.env_remove,
+            env_set,
+            timeout_seconds: execution.timeout_seconds,
+            job: plan.job.as_deref(),
+            packet: plan.packet.as_ref().map(|p| p.id.as_str()),
+        };
+        pump::run_to_end(&launch, progress, &recorder)
+    }
 }
 
 /// What the agent and every tool it starts are told: its own run, so a run it

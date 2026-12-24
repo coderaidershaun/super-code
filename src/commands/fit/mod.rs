@@ -111,21 +111,76 @@ pub(in crate::commands) fn append(
     })
 }
 
-/// Checks `prompt` with the system-1 model and, when a major check fires,
-/// has the improver rewrite it. Never fails: when a step cannot be done the
-/// prompt goes through unchanged and the note says why.
-pub(in crate::commands) fn improve(calls: &Calls<'_>, receiver: &Receiver, prompt: &str) -> Fitted {
-    match try_improve(calls, receiver, prompt) {
-        Ok(fitted) => fitted,
-        Err(error) => {
-            let error = format!("{:#}", anyhow::Error::new(error)).replace(['\r', '\n'], " ");
-            Fitted::unchanged(
-                prompt,
-                json!({"how": "failed", "error": error}),
-                format!("the prompt check failed, so the prompt goes through unchanged: {error}"),
-            )
+fn fallback(prompt: &str, error: Error) -> Fitted {
+    let error = format!("{:#}", anyhow::Error::new(error)).replace(['\r', '\n'], " ");
+    Fitted::unchanged(
+        prompt,
+        json!({"how": "failed", "error": error}),
+        format!("the prompt check failed, so the prompt goes through unchanged: {error}"),
+    )
+}
+
+/// The initial request already has a job and an interactive lead. Returning
+/// the original task to that lead does not start a model.
+pub(in crate::commands) fn initial(
+    calls: &Calls<'_>,
+    receiver: &Receiver,
+    request: &str,
+) -> Fitted {
+    try_improve(calls, receiver, request).unwrap_or_else(|error| {
+        let mut fitted = fallback(request, error);
+        if let Some(job) = calls.job {
+            fitted.note.push_str(&format!(
+                ". The request is saved. If work is blocked, inspect `super-code resume {job}` before continuing"
+            ));
         }
+        fitted
+    })
+}
+
+/// An optional check can return an unusable answer. A real interruption
+/// must reach the caller before another model is launched.
+pub(in crate::commands) fn improve(
+    calls: &Calls<'_>,
+    receiver: &Receiver,
+    prompt: &str,
+    delegated: bool,
+) -> Result<Fitted, Error> {
+    let error = match try_improve(calls, receiver, prompt) {
+        Ok(fitted) => return Ok(fitted),
+        Err(error) => error,
+    };
+    if let Error::NoDecision { run, .. } = &error
+        && let Some(reason) = calls.store.run(Some(*run))?.interruption
+    {
+        return Err(Error::NoDecision {
+            run: *run,
+            reason: format!(
+                "the prompt check paused ({}). No worker was launched. Retry the original command after recovery",
+                reason.as_str()
+            ),
+        });
     }
+    // Only a failed answer or an unavailable optional route can be skipped.
+    // All storage, admission and process failures keep their original type.
+    match &error {
+        Error::NoDecision { .. }
+        | Error::Config(_)
+        | Error::NotInstalled { .. }
+        | Error::Refused(_)
+        | Error::Skills(_)
+        | Error::FormatNotSchema { .. } => {}
+        Error::Job { .. } | Error::CheckRefused { .. } if delegated => {}
+        _ => return Err(error),
+    }
+    if delegated {
+        return Err(Error::CheckRefused {
+            reason: format!(
+                "the delegated prompt check failed. No worker was launched. Fix the route and retry. {error}"
+            ),
+        });
+    }
+    Ok(fallback(prompt, error))
 }
 
 /// A delegated worker may start only after its configured prompt checks

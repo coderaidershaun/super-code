@@ -4,6 +4,8 @@
 use super::vendors::tools;
 use crate::support::{Fake, assert_has, events, listed_runs, only, stderr_of, types};
 
+mod recovery;
+
 #[test]
 fn a_native_child_finishing_late_cannot_clear_its_parents_pause_or_report() {
     for (vendor, body) in [

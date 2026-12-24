@@ -108,7 +108,7 @@ pub(in crate::commands::packets) fn finish(
             "only the lead may deliver a job after the person chooses",
         ));
     }
-    let _lock = place.lock()?;
+    let _lock = place.lock_work(store)?;
     let _checkout = place.checkout_lock(store)?;
     let job = &place.job;
     let steps = store.clean_steps(job)?;

@@ -1,6 +1,5 @@
-//! Provides the commit that marks a job's validation as met, made by super-code
-//! itself when every must passes on the merged tree, to support a checkpoint between
-//! validated work and the steps that follow so that it never rests on an agent's choice.
+//! Provides a journal for the validated commit, to support retries after a store or Git
+//! interruption so that only the checked work moves on to cleanup.
 
 use std::fs;
 use std::path::Path;
@@ -16,11 +15,13 @@ use crate::packets::BRIEF_FILE;
 use crate::packets::git::{self, Committed};
 use crate::packets::newfiles::NewFiles;
 use crate::store::Store;
+use crate::vendors::Interruption;
 
 /// The longest first line of the message.
 const SUBJECT_LIMIT: usize = 72;
 
 /// What one orchestrator's validation showed on the merged tree.
+#[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Tally {
     pub(super) id: String,
     pub(super) label: String,
@@ -94,6 +95,12 @@ pub(in crate::commands::packets) fn subject_line(first: &str) -> String {
     format!("{cut}...")
 }
 
+struct Subject {
+    title: String,
+    note: String,
+    interruption: Option<(i64, Interruption)>,
+}
+
 /// Only the one-line subject is delegated. A decision runs in a disposable
 /// directory and has no authority to stage, commit or publish the change.
 fn commit_subject(
@@ -102,13 +109,17 @@ fn commit_subject(
     config: &str,
     merged: &Path,
     base: &str,
-) -> Result<(String, String), Error> {
+) -> Result<Subject, Error> {
     let fallback = subject(place);
     let purpose = "git-commit";
     let route = configs_of(&place.project)?.resolve(config, purpose)?;
     // Older configs do not opt into an extra vendor call or a new library.
     if route.file == "built-in" || route.agent.skills.is_empty() {
-        return Ok((fallback, String::new()));
+        return Ok(Subject {
+            title: fallback,
+            note: String::new(),
+            interruption: None,
+        });
     }
     let files = git::git(merged, &["diff", "--name-status", base, "HEAD"])
         .map_err(|error| super::merge::worktree_failed(store, &error))?;
@@ -147,20 +158,27 @@ fn commit_subject(
                 && !candidate.contains(char::is_control)
                 && !candidate.trim_start().starts_with('#')
             {
-                return Ok((
-                    candidate.trim().to_owned(),
-                    format!(" Subject by git-commit run {}.", decision.run),
-                ));
+                return Ok(Subject {
+                    title: candidate.trim().to_owned(),
+                    note: format!(" Subject by git-commit run {}.", decision.run),
+                    interruption: None,
+                });
             }
             decision.run
         }
         Err(Error::NoDecision { run, .. }) => run,
         Err(error) => return Err(error),
     };
-    Ok((
-        fallback,
-        format!(" Used the brief because git-commit run {run} returned no usable subject."),
-    ))
+    let reason = store.run(Some(run))?.interruption;
+    let why = reason.map_or_else(
+        || "returned no usable subject".to_owned(),
+        |reason| format!("was interrupted ({})", reason.as_str()),
+    );
+    Ok(Subject {
+        title: fallback,
+        note: format!(" Used the brief because git-commit run {run} {why}."),
+        interruption: reason.map(|reason| (run, reason)),
+    })
 }
 
 /// The message body comes exclusively from recorded facts.
@@ -217,41 +235,264 @@ pub(super) fn new_files(place: &JobPlace, merged: &Path, base: &str) -> NewFiles
     }
 }
 
-/// Makes the commit on the job's merged branch and records it: its line for
-/// the report, or what the repository's hooks printed when they refused it. A
-/// refusal is a failure of the work, like a must that fails on the merged tree.
-///
-/// # Errors
-/// The halt `worktree-failed`, and the errors of the store.
-pub(super) fn commit(
-    place: &JobPlace,
-    store: &Store,
-    merged: &Path,
-    base: &str,
-    tallies: &[Tally],
-    config: &str,
-) -> Result<Result<String, String>, Error> {
-    let branch = format!("super-code/{}/merged", place.job);
-    let (title, note) = commit_subject(place, store, config, merged, base)?;
-    let text = message(place, &title, tallies, &new_files(place, merged, base));
-    // The lead can stop while the checks or commit subject are being prepared.
-    if let Some(stop) = store.run_stop(&place.job, None, 0, None)? {
-        return Err(super::job_error(&place.job, stop.reason()));
+/// The actual inputs to the command checks, captured before any check can
+/// leave output behind. Keep the index separately to preserve staged edits.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Original {
+    head: String,
+    index: String,
+    files: String,
+}
+
+impl Original {
+    pub(super) fn capture(merged: &Path, store: &Store) -> Result<Self, Error> {
+        let failed = |error| super::merge::worktree_failed(store, &error);
+        Ok(Self {
+            head: git::git(merged, &["rev-parse", "HEAD"]).map_err(failed)?,
+            index: git::git(merged, &["write-tree"]).map_err(failed)?,
+            files: git::work_tree(merged).map_err(failed)?,
+        })
     }
-    let committed = git::commit_change(merged, base, &text)
-        .map_err(|error| super::merge::worktree_failed(store, &error))?;
-    match committed {
-        Committed::Done { hash, rewritten } => {
-            store.set_validated_commit(&place.job, &hash, &branch)?;
-            let mut line = format!("Committed: {hash} on {branch}.{note}");
-            if !rewritten.is_empty() {
-                line.push_str(&format!(
-                    " A hook rewrote {} and they were added.",
-                    rewritten.join(", ")
+}
+
+const PENDING: &str = "pending-validation.json";
+
+/// The subject and checked inputs survive a dead Git client. Only a tree
+/// that passed the checks may be replayed straight into the run store.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Candidate {
+    base: String,
+    branch: String,
+    message: String,
+    original: Original,
+    tallies: Vec<Tally>,
+    hash: Option<String>,
+    verified_tree: Option<String>,
+    note: String,
+    pub(super) interruption: Option<(i64, Interruption)>,
+}
+
+impl Candidate {
+    pub(super) fn plan(
+        place: &JobPlace,
+        store: &Store,
+        merged: &Path,
+        base: &str,
+        tallies: Vec<Tally>,
+        config: &str,
+        original: Original,
+    ) -> Result<Self, Error> {
+        let subject = commit_subject(place, store, config, merged, base)?;
+        let text = message(
+            place,
+            &subject.title,
+            &tallies,
+            &new_files(place, merged, base),
+        );
+        let candidate = Self {
+            base: base.to_owned(),
+            branch: format!("super-code/{}/merged", place.job),
+            message: text,
+            original,
+            tallies,
+            hash: None,
+            verified_tree: None,
+            note: subject.note,
+            interruption: subject.interruption,
+        };
+        candidate.save(place)?;
+        Ok(candidate)
+    }
+
+    fn save(&self, place: &JobPlace) -> Result<(), Error> {
+        crate::commands::run::save_record(&place.dir.join(PENDING), self)
+    }
+
+    fn forget(place: &JobPlace) -> Result<(), Error> {
+        let path = place.dir.join(PENDING);
+        fs::remove_file(&path).map_err(|source| Error::Io { path, source })
+    }
+
+    pub(super) fn pending(
+        place: &JobPlace,
+        store: &Store,
+        merged: &Path,
+        base: &str,
+    ) -> Result<Option<Self>, Error> {
+        let Some(mut saved) = crate::commands::run::read_record::<Self>(&place.dir.join(PENDING))?
+        else {
+            return Ok(None);
+        };
+        let git = |args: &[&str]| {
+            git::git(merged, args).map_err(|e| super::merge::worktree_failed(store, &e))
+        };
+        let mismatch = || {
+            super::job_error(
+                &place.job,
+                "the merged checkout does not match the pending validation. Preserve the checkout and inspect the branch, index and working files before retrying",
+            )
+        };
+        if saved.base != base
+            || saved.branch != format!("super-code/{}/merged", place.job)
+            || git(&["symbolic-ref", "-q", "HEAD"])? != format!("refs/heads/{}", saved.branch)
+        {
+            return Err(mismatch());
+        }
+        let now = Original::capture(merged, store)?;
+        // No commit landed yet, possibly after commit_change's soft reset.
+        // Reuse the subject only for precisely the input we prepared.
+        if saved.hash.is_none() && (now.head == saved.original.head || now.head == base) {
+            if saved.verified_tree.is_some()
+                || now.index != saved.original.index
+                || (now.files != saved.original.files && now.files != saved.original.index)
+            {
+                return Err(mismatch());
+            }
+            return Ok(Some(saved));
+        }
+        let tree = git(&["rev-parse", "HEAD^{tree}"])?;
+        let identified = match &saved.hash {
+            Some(hash) => *hash == now.head,
+            None => {
+                saved.verified_tree.is_none()
+                    && git(&["show", "-s", "--format=%B", "HEAD"])? == saved.message.trim()
+            }
+        };
+        if !identified
+            || git(&["show", "-s", "--format=%P", "HEAD"])? != base
+            || now.files != tree
+            || now.index != tree
+            || saved
+                .verified_tree
+                .as_ref()
+                .is_some_and(|approved| *approved != tree)
+        {
+            return Err(mismatch());
+        }
+        if saved.hash.is_none() {
+            saved.hash = Some(now.head);
+            saved.save(place)?;
+        }
+        Ok(Some(saved))
+    }
+
+    /// A refusal is a failure of the work, like a failing command check.
+    pub(super) fn commit(
+        &mut self,
+        place: &JobPlace,
+        store: &Store,
+        merged: &Path,
+    ) -> Result<Result<(), String>, Error> {
+        if let Some(stop) = store.run_stop(&place.job, None, 0, None)? {
+            return Err(super::job_error(&place.job, stop.reason()));
+        }
+        if self.hash.is_some() {
+            return Ok(Ok(()));
+        }
+        let git = |args: &[&str]| {
+            git::git(merged, args).map_err(|e| super::merge::worktree_failed(store, &e))
+        };
+        let head = git(&["rev-parse", "HEAD"])?;
+        if (head != self.original.head && head != self.base)
+            || git(&["symbolic-ref", "-q", "HEAD"])? != format!("refs/heads/{}", self.branch)
+        {
+            return Err(super::job_error(
+                &place.job,
+                "the merged branch moved before validation",
+            ));
+        }
+        // A later hook refusal must restore the pre-reset branch.
+        if head != self.original.head {
+            git(&["update-ref", "HEAD", &self.original.head, &self.base])?;
+        }
+        let committed = git::commit_change(merged, &self.base, &self.message)
+            .map_err(|error| super::merge::worktree_failed(store, &error))?;
+        match committed {
+            Committed::Done { hash, rewritten } => {
+                self.hash = Some(hash);
+                if !rewritten.is_empty() {
+                    self.note.push_str(&format!(
+                        " A hook rewrote {} and they were added.",
+                        rewritten.join(", ")
+                    ));
+                }
+                self.save(place)?;
+                Ok(Ok(()))
+            }
+            Committed::Refused(output) => {
+                Self::forget(place)?;
+                if self.interruption.is_some() {
+                    // A provider outage should not immediately start a paid repair.
+                    return Err(Error::NotDone {
+                        text: format!(
+                            "The repository's hooks refused the commit: {output}.{} Fix the hook and retry `super-code packets verify {}` when available.",
+                            self.note, place.job
+                        ),
+                    });
+                }
+                Ok(Err(output))
+            }
+        }
+    }
+
+    pub(super) fn record(
+        &mut self,
+        place: &JobPlace,
+        store: &Store,
+        merged: &Path,
+        recheck: impl FnOnce(&[Tally]) -> Result<(), Error>,
+    ) -> Result<String, Error> {
+        let hash = self
+            .hash
+            .as_deref()
+            .ok_or_else(|| super::job_error(&place.job, "no validation commit was made"))?;
+        let failed = |error| super::merge::worktree_failed(store, &error);
+        let git = |args: &[&str]| git::git(merged, args).map_err(failed);
+        let branch = format!("refs/heads/{}", self.branch);
+        let unchanged = || {
+            if git(&["symbolic-ref", "-q", "HEAD"])? != branch
+                || git(&["rev-parse", "HEAD"])? != hash
+                || git(&["show", "-s", "--format=%P", "HEAD"])? != self.base
+            {
+                return Err(super::job_error(
+                    &place.job,
+                    "the merged branch moved during validation",
                 ));
             }
-            Ok(Ok(line))
+            Ok(())
+        };
+        unchanged()?;
+        let tree = git(&["rev-parse", "HEAD^{tree}"])?;
+        if self.verified_tree.is_none() {
+            // A hook can stage changes and succeed on its first try, leaving
+            // no rewritten-file list. Check the actual committed tree.
+            git::discard(merged).map_err(failed)?;
+            if tree != self.original.files {
+                let result = recheck(&self.tallies);
+                unchanged()?;
+                git::discard(merged).map_err(failed)?;
+                if let Err(error) = result {
+                    // A failed recorder or unavailable check has no verdict.
+                    // Keep the candidate and retry only the checks.
+                    if !matches!(error, Error::NotDone { .. }) {
+                        return Err(error);
+                    }
+                    // Restore both the original staged and unstaged inputs.
+                    git(&["read-tree", "--reset", "-u", &self.original.files])?;
+                    git(&["read-tree", "--reset", &self.original.index])?;
+                    git(&["update-ref", &branch, &self.original.head, hash])?;
+                    Self::forget(place)?;
+                    return Err(error);
+                }
+            }
+            self.verified_tree = Some(tree);
+            self.save(place)?;
         }
-        Committed::Refused(output) => Ok(Err(output)),
+        store.set_validated_commit(&place.job, hash, &self.branch)?;
+        Self::forget(place)?;
+        Ok(format!(
+            "Committed: {hash} on {}.{}",
+            self.branch, self.note
+        ))
     }
 }

@@ -7,11 +7,13 @@ use std::path::Path;
 use crate::commands::master::{Folder, LiveJob, Observation, Presence, check_packets};
 use crate::commands::run::PLAN;
 use crate::error::Error;
-use crate::store::{JobRecord, MasterMember, RunRecord, Store};
+use crate::store::{JobRecord, MasterMember, Recovery, RunRecord, Store};
 
 #[derive(Debug, Default)]
 pub(super) struct Activity {
+    pub(super) recovery: Recovery,
     pub(super) empty_masters: BTreeMap<i64, bool>,
+    pub(super) job_limits: HashMap<i64, i64>,
     pub(super) members: HashMap<String, MasterMember>,
     pub(super) unread: HashMap<String, i64>,
     pub(super) missing_recorders: HashSet<i64>,
@@ -26,11 +28,19 @@ pub(super) enum View {
 }
 
 impl Activity {
-    pub(super) fn read(store: &Store, runs: &[RunRecord]) -> Result<Self, Error> {
-        let mut activity = Self {
-            empty_masters: store.master_holds()?.into_iter().collect(),
+    pub(super) fn from_runs(runs: &[RunRecord]) -> Self {
+        Self {
+            recovery: Recovery::from_runs(runs),
             ..Self::default()
-        };
+        }
+    }
+
+    pub(super) fn read(store: &Store, runs: &[RunRecord]) -> Result<Self, Error> {
+        let mut activity = Self::from_runs(runs);
+        for master in store.master_states()? {
+            activity.empty_masters.insert(master.id, master.stopped);
+            activity.job_limits.insert(master.id, master.job_limit);
+        }
         for member in store.master_members()? {
             activity.empty_masters.remove(&member.master);
             activity.members.insert(member.job.clone(), member);
@@ -66,6 +76,16 @@ impl Activity {
         self.live_jobs.get(job)?.lead
     }
 
+    /// A resumed agent keeps its number. Commands still need the latest run.
+    pub(super) fn turn_label(&self, run: i64) -> String {
+        let agent = self.recovery.agent(run);
+        if agent == run {
+            format!("run {run}")
+        } else {
+            format!("agent {agent} · run {run}")
+        }
+    }
+
     pub(super) fn observe(
         &self,
         store: &Store,
@@ -93,14 +113,8 @@ impl Activity {
         } else {
             Vec::new()
         };
-        let mut view = Observation {
-            packets,
-            steps,
-            status: job.status.clone(),
-            interruption: None,
-        };
         let stale = check_packets
-            && view.packets.iter().any(|p| match p.status.as_str() {
+            && packets.iter().any(|p| match p.status.as_str() {
                 "running" => p.run_id.is_none_or(|id| !self.live_runs.contains(&id)),
                 "paused" | "failed" | "unfinished" => true,
                 _ => false,
@@ -122,6 +136,7 @@ impl Activity {
         } else {
             Vec::new()
         };
+        let mut view = Observation::new(packets, steps, &sessions);
         view.project(job, &sessions, presence);
         Ok(view)
     }

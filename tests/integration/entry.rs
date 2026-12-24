@@ -1,6 +1,8 @@
 //! Provides tests of fitting requests and handing them to a lead, to support
 //! job startup so that checks and rewrites leave an accurate record.
 
+mod interruptions;
+
 use crate::support::streams::claude_stream;
 use crate::support::{Fake, assert_has, events, fitted_run, only, stderr_of};
 use serde_json::json;

@@ -60,15 +60,32 @@ pub struct ScreenRow {
 }
 
 impl WatchData {
+    pub(super) fn current(&self, id: i64) -> Option<&RunRecord> {
+        self.run(self.activity.recovery.current(id))
+    }
+
+    pub(super) fn turns(&self, id: i64) -> impl Iterator<Item = &RunRecord> {
+        self.activity
+            .recovery
+            .turns(id)
+            .iter()
+            .filter_map(|id| self.run(*id))
+    }
+
     /// The job or run a run hangs under: the run that started it when the
     /// view holds that run, else its job, else nothing (the home screen).
     pub fn parent_of_run(&self, run: &RunRecord) -> Option<Node> {
-        match run.parent {
-            Some(parent) if parent != run.run && self.run(parent).is_some() => {
-                Some(Node::Run(parent))
+        let root = self.activity.recovery.agent(run.run);
+        let original = self.run(root).unwrap_or(run);
+        // A later caller can be a descendant of this agent. Reparenting
+        // the original turn to that caller would hide both in a cycle.
+        if let Some(parent) = original.parent.and_then(|id| self.run(id)) {
+            let id = self.activity.recovery.agent(parent.run);
+            if id != root && parent.job == original.job {
+                return Some(Node::Run(id));
             }
-            _ => run.job.clone().map(Node::Job),
         }
+        original.job.clone().map(Node::Job)
     }
 
     pub fn parent(&self, node: &Node) -> Option<Node> {
@@ -105,6 +122,9 @@ impl WatchData {
         let mut kids: HashMap<Option<Node>, Vec<(i64, Node)>> = HashMap::new();
         let mut first_run: HashMap<&str, i64> = HashMap::new();
         for run in &self.runs {
+            if self.activity.recovery.agent(run.run) != run.run {
+                continue;
+            }
             if let Some(job) = &run.job {
                 let first = first_run.entry(job).or_insert(run.run);
                 *first = (*first).min(run.run);
@@ -236,12 +256,12 @@ impl WatchData {
             "code-clean-orchestration" => return Kind::CleanUp,
             _ => {}
         }
-        // Only the immediate parent decides this role. Older stores may
-        // contain a cycle, so never recurse through the parent chain.
-        let parent = run
-            .parent
-            .filter(|id| *id != run.run)
-            .and_then(|id| self.run(id));
+        // A host may resume a worker directly. The original parent still
+        // decides its role, even when inspecting a later run by number.
+        let parent = match self.parent_of_run(run) {
+            Some(Node::Run(parent)) => self.run(parent),
+            _ => None,
+        };
         match parent.map(|run| run.purpose.as_str()) {
             Some("code-orchestration" | "code-clean-orchestration") => Kind::Worker,
             Some(_) => Kind::Helper,

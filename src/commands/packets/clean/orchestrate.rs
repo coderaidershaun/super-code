@@ -86,6 +86,9 @@ the file is for.
 - [ ] Time: {minutes} minutes. Agents: at most {max_runs} runs.
 
 Stops:
+- If a worker pauses, keep its checkout and report the reason from `super-code downtime {job}`. \
+Do not keep or discard unfinished work. On return, use `super-code run --resume <RUN> --summary` \
+with the worker's latest run number to continue its assignment before judging the change.
 - IF super-code prints a line that starts with `super-code HALT:`, THEN stop at once, and end \
 with that line.
 

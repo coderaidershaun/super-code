@@ -37,7 +37,8 @@ the next. The demo never opens a store or calls a vendor.
 
 On a terminal, open a master to see its jobs and pending replies. Select a job to
 preview its workflow. Open it to see the agent tree. Job and master totals include
-older runs. The tree shows the newest 2,000 runs plus live runs and their parents.
+older runs. The tree includes the latest 2,000 runs, live runs and linked history.
+Linked continuations share an agent row. Its run number follows the current turn.
 “Jobs done” means all assigned jobs finished. Review the request for dependent work.
 Agent rows show an assigned skill count. Open an agent to see its skills by name.
 A ✓ beside a skill means a tool call referenced one of its files.
@@ -61,10 +62,12 @@ supervises planning, packet work and verification. A missing recorder is flagged
 its process group is still reserved. Next come elapsed_s, session_id, native_session_ids
 when reported, parent (the run whose agent started it), skills (✓ before each opened),
 tokens_from (turns for an estimate, end for the vendor total), tokens_input, tokens_output
-and cost_usd. `-` stands for unknown.
+and cost_usd. The agent number stays fixed across turns. A continuation includes
+resumed_from, and after a pause, recovered_from and downtime_ms. `-` means unknown.
 
 Masters awaiting a first assignment have their own line. Job lines show idle
-assignments, interruptions, pending lead mail and stops. Stopping
+assignments, interruptions, pending lead mail and stops. Inspect earlier interruptions
+with super-code downtime <JOB>. Stopping
 means a run or workflow step is still draining. Use super-code inbox --lead <JOB> to
 read mail and super-code master resume <MASTER> --release-stop to release a stopped master.
 

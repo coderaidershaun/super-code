@@ -9,7 +9,7 @@ use super::super::halt::halt_line;
 use super::super::run::CLEAN_ORCHESTRATION;
 use super::activity::{Activity, View};
 use super::data::CheckSummary;
-use super::view::{OPENED, skills_of};
+use super::view::skills_of;
 use crate::commands::master::Observation;
 use crate::error::Error;
 use crate::store::{CleanStep, JobRecord, RunRecord, Store};
@@ -41,9 +41,16 @@ pub(super) fn lines(store: &Store) -> Result<String, Error> {
             active.insert(job.id, observed);
         }
     }
+    let index: HashMap<_, _> = runs.iter().map(|run| (run.run, run)).collect();
     for run in runs.iter().rev().filter(|r| r.status == "running") {
         let observed = run.job.as_ref().and_then(|id| active.get(id));
-        lines.push_str(&run_line(store, run, &activity, observed)?);
+        let turns = activity
+            .recovery
+            .turns(run.run)
+            .iter()
+            .filter_map(|id| index.get(id).copied());
+        let (assigned, _) = skills_of(run, turns);
+        lines.push_str(&run_line(store, run, &activity, observed, &assigned)?);
         lines.push('\n');
     }
     lines.push_str(&jobs);
@@ -110,17 +117,28 @@ fn job_line(activity: &Activity, job: &JobRecord, observed: &Observation) -> Opt
             "interrupted_run={run} interruption={}",
             reason.as_str()
         ));
+        if let Some(pause) = observed.downtime() {
+            fields.push(format!("agent={}", pause.agent));
+            fields.push(optional_field("paused_at", pause.paused_at.as_ref()));
+            if pause.estimated {
+                fields.push("estimated=true".to_owned());
+            }
+        }
     }
     Some(fields.join(" "))
 }
 
 fn assignment_fields(fields: &mut Vec<String>, activity: &Activity, job: &str) {
-    if let Some(member) = activity.members.get(job) {
+    let member = activity.members.get(job);
+    if let Some(member) = member {
         fields.push(format!("master={}", member.master));
         fields.push(field("assignment", &member.label));
     }
     if let Some(count) = activity.unread.get(job) {
         fields.push(format!("lead_unread={count}"));
+    }
+    if let Some(limit) = member.and_then(|member| activity.job_limits.get(&member.master)) {
+        fields.push(format!("job_limit={limit}"));
     }
 }
 
@@ -199,17 +217,6 @@ fn packet_fields(
     Ok(fields)
 }
 
-/// Each given skill, with the mark of the screen in front of one it opened.
-fn marked_skills(run: &RunRecord) -> Vec<String> {
-    skills_of(run)
-        .into_iter()
-        .map(|(name, opened)| match opened {
-            true => format!("{OPENED}{name}"),
-            false => name,
-        })
-        .collect()
-}
-
 /// What the agent is for first, then where it sits, then what it spent so far:
 /// `tokens_from=turns` while the counts are a tally of its model calls.
 fn run_line(
@@ -217,6 +224,7 @@ fn run_line(
     run: &RunRecord,
     activity: &Activity,
     observed: Option<&Observation>,
+    assigned: &[String],
 ) -> Result<String, Error> {
     let elapsed_s = run.elapsed_ms / 1000;
     let mut fields = vec![identity_fields(run)];
@@ -233,6 +241,7 @@ fn run_line(
         fields.push("recorder=missing".into());
     }
     fields.push(format!("elapsed_s={elapsed_s}"));
+    fields.push(format!("agent={}", activity.recovery.agent(run.run)));
     fields.push(optional_field("session_id", run.session_id.as_ref()));
     if !run.native_session_ids.is_empty() {
         fields.push(field(
@@ -242,7 +251,7 @@ fn run_line(
     }
     fields.extend([
         optional_field("parent", run.parent.as_ref()),
-        field("skills", &list_or_dash(&marked_skills(run))),
+        field("skills", &list_or_dash(assigned)),
         optional_field("tokens_from", run.tokens_from.as_ref()),
         optional_field("tokens_input", run.tokens_input.as_ref()),
         optional_field("tokens_output", run.tokens_output.as_ref()),
@@ -255,6 +264,10 @@ fn run_line(
     }
     if let Some(earlier) = run.resumed_from {
         fields.push(format!("resumed_from={earlier}"));
+        if let Some(pause) = activity.recovery.pauses.get(&earlier) {
+            fields.push(field("recovered_from", pause.reason.as_str()));
+            fields.push(optional_field("downtime_ms", pause.downtime_ms.as_ref()));
+        }
     }
     if let (Some(job), Some(packet)) = (&run.job, &run.packet) {
         let took = store

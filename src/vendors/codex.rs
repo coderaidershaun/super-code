@@ -183,6 +183,11 @@ struct CodexStream {
 
 impl Normaliser for CodexStream {
     fn read(&mut self, line: &Value, outcome: &mut Outcome) -> Vec<Event> {
+        // A native collaborator can finish after the caller. Its reply,
+        // usage and terminal event belong only in the raw log.
+        if outcome.is_native(&line["thread_id"]) {
+            return Vec::new();
+        }
         let item = line.get("item");
         // A spawn can first report its recipients on completion.
         if let Some(item) = item.filter(|item| item["type"] == "collab_tool_call")
@@ -194,7 +199,7 @@ impl Normaliser for CodexStream {
         }
         match (line.get("type").and_then(Value::as_str), item) {
             (Some("thread.started"), _) => {
-                outcome.session(string_at(line, "thread_id"));
+                outcome.session_if_missing(string_at(line, "thread_id"));
                 Vec::new()
             }
             (Some("item.started"), Some(item)) => self.tool_call(item).into_iter().collect(),
@@ -210,14 +215,20 @@ impl Normaliser for CodexStream {
             }
             (Some("error"), _) => {
                 outcome.failed = true;
+                outcome.session_if_missing(string_at(line, "thread_id"));
                 outcome.interruption = Interruption::reason(line);
-                self.error(string_at(line, "message"))
+                self.error(string_at(line, "message").or_else(|| output_text(&line["error"])))
             }
             (Some("turn.failed"), _) => {
                 outcome.failed = true;
+                outcome.session_if_missing(string_at(line, "thread_id"));
                 let error = &line["error"];
-                outcome.interruption = Interruption::reason(error).or(outcome.interruption);
-                self.error(string_at(error, "message").or_else(|| output_text(error)))
+                outcome.interruption = Interruption::reason(line).or(outcome.interruption);
+                self.error(
+                    string_at(error, "message")
+                        .or_else(|| output_text(error))
+                        .or_else(|| string_at(line, "message")),
+                )
             }
             _ => Vec::new(),
         }

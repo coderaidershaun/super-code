@@ -76,7 +76,18 @@ fn signal_group(child: &Child, signal: Signal) -> io::Result<()> {
     match process::kill_process_group(Pid::from_child(child), signal) {
         Ok(()) | Err(Errno::SRCH) => Ok(()),
         #[cfg(target_vendor = "apple")]
-        Err(Errno::PERM) if exited(child)? => Ok(()),
+        Err(Errno::PERM) => {
+            // Darwin can reject the signal just before waitid reports the
+            // exit. Keep the PID reserved and require evidence of the exit.
+            let start = std::time::Instant::now();
+            while !exited(child)? {
+                if start.elapsed() >= std::time::Duration::from_millis(100) {
+                    return Err(Errno::PERM.into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Ok(())
+        }
         Err(error) => Err(error.into()),
     }
 }

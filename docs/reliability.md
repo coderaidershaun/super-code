@@ -38,16 +38,37 @@ PostgreSQL can lose the reply to a successful write. A replay uses the original 
 
 A separate fault-injection trial dropped 16 replies after commit on a disposable PostgreSQL server. The test held the success response until the server reported an idle transaction, closed the local connection and let the CLI reconnect. It exercised creation, assignment, stop, release, job claim, run registration, event, raw line, terminal result, mail, packet creation, ordinary check, escalation, escalation claim, block and halt. Inspection found one intended change at each step. The ordinary test suite includes rollback and replay cases without requiring the proxy.
 
+## Interruption and concurrency audit
+
+| Failure reproduced | Recovery rule | Regression coverage |
+| --- | --- | --- |
+| A provider stops during startup, returns a transient ID, signals a limit with exit code zero or loses a native session. | Inspect termination fields and preserve the original session for retries. Fall back to recorded work on context loss. | [Provider replays](../tests/contract/vendor_failures/recovery.rs) |
+| A vendor returns success just after an agent requests a database pause. | Serialize the pause, master hold and terminal record. Write one outcome for the row and final event. Reconcile partial usage. | [Terminal records](../tests/integration/database/closing.rs), [store recovery](../tests/integration/database/recovery.rs) |
+| A worker is interrupted, its owner exits, or a follow-up itself fails. | Keep the original checkout reserved. Follow both the owner and continuation links before allowing checks, merge or cleanup. | [Downtime](../tests/integration/downtime.rs), [owner and sibling recovery](../tests/integration/recovery/routing.rs), [writer trees](../tests/integration/trees.rs) |
+| An owner or validator dies with a running shell, or a hook changes the checked files. | Drain the command group, keep the repair round and verify the actual committed tree against its receipt before continuing. | [Validation](../tests/integration/recovery/validation.rs), [cleanup](../tests/integration/recovery/cleanup.rs) |
+| A confirmation stops between packet and job writes. | Confirm one reviewed set atomically. Reject incomplete legacy records until reviewed again. | [Approval rollback](../tests/integration/database/confirmation.rs) |
+| Two launches compete for the last slot, a lead exits ahead of its worker, or a user lowers the limit. | Count active jobs once per master. Check admission at registration, keep held checkouts counted and never cancel existing work to enforce a lower limit. | [Master capacity](../tests/integration/master/limits.rs) |
+
+The provider tests replay local CLI output. They exercise command construction, normalization, persistence and recovery without waiting for a live quota reset. A provider must still retain its conversation to resume natively. An agent that can see a project database error while its vendor continues must report the blocker with `super-code pause database`.
+
+### Four jobs and one quota interruption
+
+In a disposable SQLite project, the 0.3.0 CLI launched three code-leads and queued a fourth. It refused both a direct retry of the fourth job and an increase without approval. A local Claude stand-in then reported a usage limit and exited successfully. The master still showed job 1 as paused for `capacity`.
+
+After the simulated reset, `super-code master launch 1 --retry 1` passed the original session ID to the provider. Watch showed agent 1 on run 4. The downtime record linked runs 1 and 4. Recording approval for four let the last job start. Returning to three allowed all four to finish. The fixture recorded five vendor calls across four agents.
+
 ## Upgrade trial
 
-Two disposable repositories started with the published 0.2.0 binary. The source build upgraded SQLite from schema 14 to 20 and PostgreSQL from 7 to 16. On SQLite, a second `init` preserved the original routing and policy files and both sets of refreshed entries. The integrity and foreign-key checks passed. The PostgreSQL project kept its original identity, settings and halt history without creating a SQLite file. Both trials assigned two jobs and checked stop, read-only resume, explicit release and watch without starting any vendor.
+Two disposable repositories started with the installed 0.2.0 binary. Version 0.3.0 upgraded SQLite from schema 14 to 21 and PostgreSQL from 7 to 17. Each project kept its original routing, policy, session ID and recorded events. The new CLI resumed the old run using a local stand-in for the provider. A second `init` succeeded with the updated lead and master entries. SQLite integrity and foreign-key checks passed.
+
+The [store upgrade tests](../tests/contract/backends.rs) also open populated masters from SQLite schema 20 and PostgreSQL schema 16. Both upgrades retain the assignments and hold, start at three slots and leave the approval timestamp empty. Both stores reject a limit above three without a recorded approval time.
 
 ## Assumptions and limits
 
 - The person controls when to spend another turn. A reset time is often unknown. A paused job waits for the [stage command](../README.md#recover-interrupted-work). A new session reuses the checkout and run history when the old context is full or unavailable.
 - For `/super-code`, the interactive session leads. Under `/super-master` it oversees detached code-leads chosen by each job’s profile. Existing jobs keep a config name, so editing that file can affect them.
 - A run number identifies a recorded invocation. A vendor can omit a session ID or stream a native child. Use `sessions JOB --include-lead` for the directory and `show RUN --raw` for provider events. Native children have no independent Super Code run number. Super Code cannot reconstruct events a provider never wrote.
-- Recovery assumes the job folder, store, worktrees and Git objects survive. Keep them together. Back up shared stores and upgrade clients together before opening SQLite schema 20 or PostgreSQL schema 16.
+- Recovery assumes the job folder, store, worktrees and Git objects survive. Keep them together. Back up shared stores and upgrade clients together before opening SQLite schema 21 or PostgreSQL schema 17.
 - A master hold stops recorded agents and prevents stale launches. The recorder drains vendor process groups. A tool deliberately detached into a different session outside the recorder's control may require manual inspection. Quitting watch leaves work running.
 - All cooperating processes must have the same project files and local process view. A shared PostgreSQL server stores records for many projects. It does not turn one checkout into a distributed executor.
 

@@ -1,6 +1,8 @@
 //! Provides the texts of `super-code watch`: rows, crumbs and tree guides, to
 //! support the screen and its tests so that a figure is written one way everywhere.
 
+use std::collections::HashSet;
+
 use ratatui::{style::Style, text::Span};
 
 pub(super) use super::super::usage::Spent;
@@ -148,18 +150,33 @@ pub(in crate::commands::watch) fn counted(count: usize, one: &str, many: &str) -
 /// and for `watch --once`.
 pub(in crate::commands::watch) const OPENED: &str = "✓";
 
-/// Each given skill, and whether a tool call of the run named a file of it.
-pub(in crate::commands::watch) fn skills_of(run: &RunRecord) -> Vec<(String, bool)> {
-    run.skills
+/// Keep the agent's checkmarks across turns and list each file once, in
+/// first-opened order. Each physical run retains its own record.
+pub(in crate::commands::watch) fn skills_of<'a>(
+    run: &RunRecord,
+    turns: impl Iterator<Item = &'a RunRecord>,
+) -> (Vec<String>, Vec<String>) {
+    let mut seen = HashSet::new();
+    let files: Vec<_> = turns
+        .flat_map(|turn| &turn.skills_read)
+        .filter(|file| seen.insert(*file))
+        .cloned()
+        .collect();
+    let assigned = run
+        .skills
         .iter()
         .map(|skill| {
-            let opened = run
-                .skills_read
+            if files
                 .iter()
-                .any(|file| file.split('/').next() == Some(skill.as_str()));
-            (skill.clone(), opened)
+                .any(|file| file.split('/').next() == Some(skill.as_str()))
+            {
+                format!("{OPENED}{skill}")
+            } else {
+                skill.clone()
+            }
         })
-        .collect()
+        .collect();
+    (assigned, files)
 }
 
 /// The word for the step of the workflow a decision belongs to, in place of
@@ -202,16 +219,11 @@ pub(in crate::commands::watch) fn step_sentence(run: &RunRecord) -> Option<Strin
     })
 }
 
-/// `run 12  freehand`.
-fn run_detail(run: &RunRecord) -> String {
-    format!("run {}  {}", run.run, run.purpose)
-}
-
 impl WatchData {
     /// True while the node or a run below it is at work.
     pub fn is_live(&self, node: &Node) -> bool {
         let running = |node: &Node| match node {
-            Node::Run(id) => self.run(*id).is_some_and(|run| run.status == "running"),
+            Node::Run(id) => self.current(*id).is_some_and(|run| run.status == "running"),
             Node::Job(id) => {
                 self.activity.live(id)
                     || self.job(id).is_some_and(|job| {
@@ -281,8 +293,8 @@ impl WatchData {
                 })
             }
             Node::Run(id) => {
-                let run = self.run(*id)?;
-                let spent = WatchData::own_spent(run);
+                let run = self.current(*id)?;
+                let spent = self.agent_spent(*id);
                 let name = super::readable::task(run)
                     .or(run.label.as_deref())
                     .unwrap_or(&run.purpose)
@@ -301,11 +313,11 @@ impl WatchData {
                     state: self.run_state(run).to_owned(),
                     is_live: self.is_live(node),
                     model: short_model(model_of(run)).to_owned(),
-                    time: duration_text(run.elapsed_ms),
+                    time: duration_text(self.active_ms(*id)),
                     tokens: total_text(&spent),
                     spend: spend_text(&spent),
                     hit: hit_text(spent.tokens),
-                    detail: run_detail(run),
+                    detail: format!("{}  {}", self.activity.turn_label(run.run), run.purpose),
                     skill_count: Some(run.skills.len()),
                 })
             }
@@ -326,7 +338,11 @@ impl WatchData {
             .iter()
             .flat_map(|job| &job.packets)
             .flat_map(|packet| &packet.step_ups)
-            .any(|step_up| step_up.taken_by == Some(run.run));
+            .any(|step_up| {
+                step_up
+                    .taken_by
+                    .is_some_and(|id| self.activity.recovery.current(id) == run.run)
+            });
         let mut marks = Vec::new();
         if run.resumed_from.is_some() {
             marks.push(RESUMES.to_owned());

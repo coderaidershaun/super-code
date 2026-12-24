@@ -36,11 +36,11 @@ const RUN_COLUMNS: &str = run_columns!("prompt", "final_message");
 const BRIEF_COLUMNS: &str = run_columns!("''", "left(final_message, 400)");
 
 impl Postgres {
-    pub(in crate::store) fn master_holds(&self) -> Result<Vec<(i64, bool)>, Error> {
+    pub(in crate::store) fn master_states(&self) -> Result<Vec<watch::MasterState>, Error> {
         self.rows(
-            "SELECT id, stopped FROM master WHERE project = $1",
+            "SELECT id, stopped, job_limit FROM master WHERE project = $1",
             &[self.project()],
-            |row| Ok((row.try_get(0)?, row.try_get(1)?)),
+            watch::master,
         )
     }
 
@@ -76,7 +76,7 @@ impl Postgres {
                  duration_ms = GREATEST(0, (EXTRACT(EPOCH FROM now() - started_at) * 1000)::bigint), \
                  interruption = CASE WHEN EXISTS (SELECT 1 FROM master_job a JOIN master m \
                      ON m.project = a.project AND m.id = a.master WHERE a.project = $1 AND a.job = run.job \
-                     AND m.stopped) THEN 'stopped' ELSE interruption END \
+                     AND m.stopped) THEN 'stopped' ELSE COALESCE(interruption, 'abandoned') END \
                  WHERE project = $1 AND id = $2 \
                  AND vendor_pid IS NOT DISTINCT FROM $3 AND status = 'running'",
                 &[self.project(), &row.run, &row.vendor],
@@ -102,20 +102,22 @@ impl Postgres {
         self.rows(&query, &[self.project(), &status, &limit], rows::run)
     }
 
-    /// Add live runs and their ancestors for the monitor. A union keeps
-    /// one row when several workers share a parent.
+    /// A continuation may have a new caller or none. Follow both links
+    /// back to each original parent, even after a recent continuation ends.
     pub(in crate::store) fn runs_in_brief(
         &self,
         limit: u32,
         include_live: bool,
     ) -> Result<Vec<RunRecord>, Error> {
         let query = format!(
-            "WITH RECURSIVE recent AS (SELECT id FROM run WHERE project = $1 ORDER BY id DESC LIMIT $2), \
-             live(id) AS (SELECT id FROM run WHERE project = $1 AND $3 AND status = 'running' \
-             UNION SELECT run.parent FROM run JOIN live ON run.id = live.id \
-             WHERE run.project = $1 AND run.parent IS NOT NULL) \
+            "WITH RECURSIVE recent AS (SELECT id, resumed_from FROM run WHERE project = $1 ORDER BY id DESC LIMIT $2), \
+             linked(id) AS (SELECT id FROM run WHERE project = $1 AND $3 AND status = 'running' \
+             UNION SELECT id FROM recent WHERE $3 AND resumed_from IS NOT NULL \
+             UNION SELECT prior.id FROM linked JOIN run turn ON turn.id = linked.id AND turn.project = $1 \
+             JOIN run prior ON prior.id IN (turn.parent, turn.resumed_from) AND prior.project = $1 \
+             WHERE prior.id < turn.id) \
              SELECT {BRIEF_COLUMNS} FROM run WHERE project = $1 \
-             AND id IN (SELECT id FROM recent UNION SELECT id FROM live) ORDER BY id DESC"
+             AND id IN (SELECT id FROM recent UNION SELECT id FROM linked) ORDER BY id DESC"
         );
         self.rows(
             &query,

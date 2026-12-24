@@ -170,6 +170,14 @@ impl JobPlace {
         })
     }
 
+    /// Hold a slot throughout validation and the gaps between child turns.
+    pub(super) fn lock_work(&self, store: &Store) -> Result<fs::File, Error> {
+        let lock = self.lock()?;
+        store.close_abandoned_runs()?;
+        store.require_job_slot(&self.job)?;
+        Ok(lock)
+    }
+
     /// A waiter can retry contention. Permission and device errors still
     /// need to reach the lead immediately.
     pub(super) fn try_lock(&self) -> Result<Option<fs::File>, Error> {
@@ -265,7 +273,7 @@ pub fn run(cwd: &Path, options: &PacketsOptions) -> Result<(), Error> {
         Action::Ready { job, config } => {
             let place = JobPlace::of(cwd, job)?;
             // Keep the fitted files, setup and selected profile in one launch.
-            let _lock = place.lock()?;
+            let _lock = place.lock_work(&store)?;
             let config = profile::selected(&store, &place.project, &place.dir, config.as_deref())?;
             let result = ready::ready(&place, &store, &config);
             if matches!(result, Ok(()) | Err(Error::Paused { .. })) {
@@ -329,6 +337,24 @@ fn authorize(store: &Store, job: &str, action: &Action) -> Result<(), Error> {
         job,
         "only the interactive master or this job's code-lead can control this job",
     ))
+}
+
+/// Older stores could record a packet before its job's confirmation.
+pub(super) fn require_confirmation(store: &Store, packet: &PacketRecord) -> Result<(), Error> {
+    if packet.status == "confirmed"
+        && store
+            .job(&packet.job)?
+            .is_none_or(|job| job.confirmed_hash.is_none() || job.status == "written")
+    {
+        return Err(job_error(
+            &packet.job,
+            &format!(
+                "confirmation is incomplete. Run `super-code packets ready {}` again",
+                packet.job
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Parse exactly the bytes whose digest the lead confirmed. Every phase

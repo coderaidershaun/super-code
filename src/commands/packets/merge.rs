@@ -100,7 +100,7 @@ fn refuse_pending(place: &JobPlace) -> Result<(), Error> {
 /// [`Error::Job`] while a packet works or a conflict is open, the halt
 /// `worktree-failed`, and the errors of the store and of stdout.
 pub(super) fn merge(place: &JobPlace, store: &Store, resume: bool) -> Result<(), Error> {
-    let _lock = place.lock()?;
+    let _lock = place.lock_work(store)?;
     halt::refuse_if_open(store)?;
     refuse_pending(place)?;
     // Use this same snapshot for the final conditional transition. A
@@ -262,7 +262,7 @@ fn only_copy(place: &JobPlace, store: &Store, top: &Path) -> Option<String> {
 /// [`Error::Job`] while a packet works, or when the result would be lost
 /// without `force`, and the errors of git, the store and stdout.
 pub(super) fn remove(place: &JobPlace, store: &Store, force: bool) -> Result<(), Error> {
-    let _lock = place.lock()?;
+    let _lock = place.lock_work(store)?;
     if !force {
         refuse_pending(place)?;
     }
