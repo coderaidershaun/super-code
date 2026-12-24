@@ -11,7 +11,7 @@ use super::Cleanup;
 use crate::error::Error;
 use crate::packets::coverage::{self, Coverage, Paths};
 use crate::packets::git;
-use crate::packets::runner::{Place, run_check, tail};
+use crate::packets::runner::{Place, run_locked, tail};
 use crate::packets::scope::StagedChange;
 use crate::packets::testfiles::tests_in;
 use crate::packets::validation::Check;
@@ -63,8 +63,8 @@ fn measure(
         tree: &project,
         env: &env,
     };
-    let outcome =
-        run_check(&check, &place).map_err(|error| format!("`{command}` cannot run: {error}"))?;
+    let outcome = run_locked(&check, &place, &cleanup.gate.lock)
+        .map_err(|error| format!("`{command}` cannot run: {error}"))?;
     if !outcome.passed {
         return Err(format!(
             "`{command}` failed: {}\n{}",

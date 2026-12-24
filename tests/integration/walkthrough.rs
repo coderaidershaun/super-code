@@ -134,7 +134,8 @@ fn deliver(init: &[&str], routes: [&str; 8]) {
     assert_eq!(*run, 4);
     fake.stdout_of(&["message", "4", "Cover empty input."]);
     fake.set("sent", "yes");
-    let result = fake.stdout_of(&["packets", "wait", "1", "--timeout", "120"]);
+    fake.wait_for_runs_to_end();
+    let result = fake.packets("wait");
     let trace = || fs::read_to_string(fake.path("state/trace")).unwrap_or_default();
     assert!(result.contains("o1 status=done"), "{result}\n{}", trace());
     let receipt = events(&fake.stdout_of(&["inbox", "--peek", "4", "--all"]));

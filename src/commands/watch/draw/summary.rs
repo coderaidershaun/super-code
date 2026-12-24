@@ -106,8 +106,8 @@ fn title(data: &WatchData, node: &Node, width: usize) -> (Line<'static>, bool) {
             data.job(id).and_then(|job| job.request.as_deref()),
         ),
         Node::Run(id) => (
-            format!("#{id}"),
-            data.run(*id)
+            format!("#{}", data.activity.recovery.current(*id)),
+            data.current(*id)
                 .map(|run| run.label.as_deref().unwrap_or(&run.purpose)),
         ),
     };
@@ -158,7 +158,7 @@ fn lines(
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let run = match node {
-        Node::Run(id) => data.run(*id),
+        Node::Run(id) => data.current(*id),
         _ => None,
     };
     for (label, value) in data.facts(node) {
@@ -247,7 +247,7 @@ fn lines(
                     .below(node)
                     .into_iter()
                     .filter_map(|(child, _)| match child {
-                        Node::Run(id) => data.run(id).filter(|run| run.status == "running"),
+                        Node::Run(id) => data.current(id).filter(|run| run.status == "running"),
                         _ => None,
                     })
                     .peekable();

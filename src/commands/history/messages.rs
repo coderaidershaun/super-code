@@ -96,12 +96,7 @@ pub struct InboxOptions {
 pub fn sessions(cwd: &Path, options: &SessionsOptions) -> Result<(), Error> {
     let store = options.store.open(cwd)?;
     store.close_abandoned_runs()?;
-    if let Some(id) = caller_id()? {
-        let caller = store.run(Some(id))?;
-        if caller.job.as_deref() != Some(&options.job) {
-            return Err(refuse("an agent can only list sessions for its own job"));
-        }
-    }
+    super::recovery::check_job(&store, &options.job)?;
     if options.peers {
         return peers(&store, &options.job);
     }
@@ -127,10 +122,13 @@ pub fn sessions(cwd: &Path, options: &SessionsOptions) -> Result<(), Error> {
             print_line_to_stdout(&line.to_string())?;
         }
     }
-    for session in store.sessions(&options.job)? {
+    let sessions = store.sessions(&options.job)?;
+    let history = crate::store::Recovery::from_sessions(&sessions);
+    for session in sessions {
         let cli = crate::vendors::VendorName::from_stored(&session.vendor)
             .map(|name| name.vendor().facts().binary);
         let mut line = json!(session);
+        line["agent"] = json!(history.agent(session.run));
         line["cli"] = json!(cli);
         print_line_to_stdout(&line.to_string())?;
     }

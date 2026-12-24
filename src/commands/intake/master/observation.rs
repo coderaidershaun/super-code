@@ -1,14 +1,12 @@
 //! Provides the observed state of a job, to support watch and recovery
 //! so that both report the same result before a waiter commits it.
 
-use super::stage::{Stage, planner_stage, planning_interruption};
+use super::stage::{Stage, has_retry, planner_stage, planning_interruption};
 use super::{Presence, check_packets};
 use crate::commands::decision::step;
-use crate::commands::packets::{ATTEMPTS, all_finished, attempts, settled_status};
-use crate::commands::run::{
-    CLEAN_ORCHESTRATION, MEND, PLAN, RESOLVE, attempt, family, interrupted,
-};
-use crate::store::{CleanStep, JobRecord, PacketRecord, Session};
+use crate::commands::packets::{all_finished, settled_status};
+use crate::commands::run::{CLEAN_ORCHESTRATION, MEND, PLAN, RESOLVE, packet_work, step_work};
+use crate::store::{CleanStep, Downtime, JobRecord, PacketRecord, Recovery, Session};
 use crate::vendors::Interruption;
 
 #[derive(Debug)]
@@ -16,10 +14,30 @@ pub(in crate::commands) struct Observation {
     pub(in crate::commands) packets: Vec<PacketRecord>,
     pub(in crate::commands) steps: Vec<CleanStep>,
     pub(in crate::commands) status: String,
+    pub(in crate::commands) history: Recovery,
     pub(in crate::commands) interruption: Option<(i64, Interruption)>,
 }
 
 impl Observation {
+    pub(in crate::commands) fn new(
+        packets: Vec<PacketRecord>,
+        steps: Vec<CleanStep>,
+        sessions: &[Session],
+    ) -> Self {
+        Self {
+            packets,
+            steps,
+            status: String::new(),
+            history: Recovery::from_sessions(sessions),
+            interruption: None,
+        }
+    }
+
+    pub(in crate::commands) fn downtime(&self) -> Option<&Downtime> {
+        let (run, _) = self.interruption?;
+        self.history.pauses.get(&run)
+    }
+
     pub(super) fn unapplied(&self) -> bool {
         self.steps
             .iter()
@@ -32,6 +50,7 @@ impl Observation {
         sessions: &[Session],
         presence: Presence,
     ) {
+        self.status.clone_from(&job.status);
         let phase = job.status.as_str();
         let planning = phase == "written" && presence.master.is_some();
         if check_packets(phase) && (phase != "merged" || !all_finished(&self.packets)) {
@@ -100,16 +119,17 @@ impl Observation {
             }
             return;
         }
-        // Only the latest turn of this stage and its children can block it.
+        // Follow the current step through every continuation.
         // An interrupted initial prompt fit falls back to the original request.
         let turn = sessions.iter().rev().find(|s| match job.status.as_str() {
             "written" => s.packet.is_none() && s.step.as_deref() != Some(step::FIT_REQUEST),
             "merged" => s.step.as_deref() == Some(MEND),
+            "verified" => s.step.as_deref() == Some("git-commit"),
             "cleaning" => s.purpose == CLEAN_ORCHESTRATION || s.step.as_deref() == Some(RESOLVE),
             _ => false,
         });
         let Some(turn) = turn else { return };
-        if let Some(run) = interrupted(&family(sessions, turn.run))
+        if let Some(run) = step_work(sessions, turn.run).interruption()
             && let Some(reason) = run.interruption
         {
             self.interruption = Some((run.run, reason));
@@ -126,10 +146,8 @@ impl Observation {
             if let Some(status) = settled_status(packet, sessions) {
                 packet.status = status.to_owned();
             }
-            // A worker from a previous attempt cannot pause the current owner.
             if packet.status == "paused"
-                && let Some(owner) = packet.run_id
-                && let Some(run) = interrupted(&attempt(sessions, &packet.id, owner))
+                && let Some(run) = packet_work(sessions, &packet.id).interruption()
                 && let Some(reason) = run.interruption
                 && self.interruption.is_none_or(|(id, _)| run.run > id)
             {
@@ -139,13 +157,6 @@ impl Observation {
         let any = |state| self.packets.iter().any(|p| p.status == state);
         self.status = if building {
             "running"
-        } else if any("blocked")
-            || self.packets.iter().any(|p| {
-                matches!(p.status.as_str(), "failed" | "unfinished")
-                    && attempts(sessions, p) >= ATTEMPTS
-            })
-        {
-            "blocked"
         } else if any("written") {
             "review"
         } else if any("confirmed") {
@@ -156,10 +167,12 @@ impl Observation {
             }
         } else if any("paused") {
             "paused"
-        } else if any("failed") || any("unfinished") {
+        } else if has_retry(&self.packets, sessions) {
             "failed"
         } else if all_finished(&self.packets) {
             "ended"
+        } else if any("blocked") || any("failed") || any("unfinished") {
+            "blocked"
         } else {
             "paused"
         }

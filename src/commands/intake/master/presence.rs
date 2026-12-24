@@ -65,7 +65,7 @@ pub(in crate::commands) fn check_packets(phase: &str) -> bool {
 
 impl Presence {
     pub(in crate::commands) fn check_turn(self, phase: &str) -> bool {
-        self.live.is_none() && matches!(phase, "written" | "merged" | "cleaning")
+        self.live.is_none() && matches!(phase, "written" | "merged" | "verified" | "cleaning")
     }
 
     pub(in crate::commands) fn check_lead(self, phase: &str) -> bool {

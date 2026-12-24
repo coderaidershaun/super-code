@@ -12,6 +12,7 @@ struct Overview {
     done: usize,
     unread: i64,
     live: usize,
+    limit: Option<i64>,
     stopped: bool,
     halted: bool,
 }
@@ -41,6 +42,9 @@ impl Overview {
             text.push_str(&format!(" · {} unread", self.unread));
         }
         text.push_str(&format!(" · {} active", self.live));
+        if let Some(limit) = self.limit {
+            text.push_str(&format!(" · limit {limit}"));
+        }
         text
     }
 }
@@ -63,6 +67,7 @@ impl WatchData {
     fn overview(&self, master: i64) -> Option<Overview> {
         let empty = self.activity.empty_masters.get(&master);
         let mut summary = Overview {
+            limit: self.activity.job_limits.get(&master).copied(),
             halted: !self.halts.is_empty(),
             stopped: empty.copied().unwrap_or(false),
             ..Overview::default()
@@ -76,10 +81,14 @@ impl WatchData {
             let state = workflow::state(job);
             let mut line = format!("{id} · {} · {state}", self.job_detail(job));
             if let Some(run) = self.activity.lead(&id) {
-                line.push_str(&format!(" · code-lead #{run}"));
+                line.push_str(&format!(" · code-lead {}", self.activity.turn_label(run)));
             }
             if let Some((run, reason)) = self.details.get(&id).and_then(|more| more.interruption) {
-                line.push_str(&format!(" · #{} {}", run, reason.as_str()));
+                line.push_str(&format!(
+                    " · {} {}",
+                    self.activity.turn_label(run),
+                    reason.as_str()
+                ));
             }
             summary.jobs.push(line);
             summary.done += usize::from(matches!(state, "finished" | "applied"));

@@ -238,6 +238,7 @@ pub(in crate::commands) fn decide(
         let label = attempt_label(ask.label, attempt);
         let plan = Plan {
             step: ask.step.map(str::to_owned),
+            recovering_worker: false,
             purpose: resolved.purpose.clone(),
             label,
             config: resolved.config.clone(),

@@ -2,6 +2,7 @@
 //! agents retain their own identifiers.
 
 mod clean;
+mod confirmation;
 mod endpoint;
 mod halt;
 mod live;
@@ -178,10 +179,42 @@ impl Postgres {
     }
 
     fn failure(&self, source: postgres::Error) -> Error {
-        Error::Database {
+        // A live connection can still lose the ability to record a turn.
+        // These causes reach the local loss note. Never include SQL text or
+        // server-supplied diagnostics, which can quote the rejected data.
+        let cause = match source.code().map(postgres::error::SqlState::code) {
+            Some("42501") => "no permission to record work",
+            Some("25006") => "the database is read-only",
+            Some("58030") => "database I/O failed",
+            Some("57014") => "a database statement timed out or was canceled",
+            Some("53100") => "the database disk is full",
+            Some("53200" | "53300" | "53400") => "the database ran out of resources",
+            Some("55P03") => "a database lock was unavailable",
+            Some("40001" | "40P01") => "a concurrent transaction prevented recording",
+            _ => {
+                return Error::Database {
+                    endpoint: self.endpoint.shown().to_owned(),
+                    cause: endpoint::cause_of(&source),
+                };
+            }
+        };
+        Error::StoreUnreachable {
             endpoint: self.endpoint.shown().to_owned(),
-            cause: endpoint::cause_of(&source),
+            cause: cause.to_owned(),
         }
+    }
+
+    pub(super) fn request_pause(&self, run: i64, reason: &str) -> Result<bool, Error> {
+        let sql =
+            "UPDATE run SET interruption = $3 WHERE project = $1 AND id = $2 AND status = 'running'
+                   AND (interruption IS NULL OR interruption = $3)";
+        self.change(sql, &[self.project(), &run, &reason])
+            .map(|rows| rows == 1)
+    }
+
+    pub(super) fn requested_pause(&self, run: i64) -> Result<Option<String>, Error> {
+        let sql = "SELECT (SELECT interruption FROM run WHERE project = $1 AND id = $2)";
+        self.call(|client| client.query_one(sql, &[self.project(), &run])?.try_get(0))
     }
 
     fn execute(&self, sql: &str, values: &[Param<'_>]) -> Result<u64, Error> {
@@ -270,6 +303,15 @@ impl Postgres {
             )? {
                 return row.try_get(0).map(Ok);
             }
+            if let Some(parent) = run.parent
+                && let Some(row) = tx.query_opt(
+                    "SELECT interruption FROM run WHERE project = $1 AND id = $2 FOR SHARE",
+                    &[self.project(), &parent],
+                )?
+                && row.try_get::<_, Option<String>>(0)?.is_some()
+            {
+                return Ok(Err(super::stop::pausing(parent)));
+            }
             if let Some(job) = run.job
                 && let Some(row) = tx.query_opt(
                     "SELECT j.status, COALESCE(m.stopped, false), m.generation FROM job j \
@@ -295,6 +337,9 @@ impl Postgres {
                 if generation.is_some() && generation != row.try_get::<_, Option<i64>>(2)? {
                     return Ok(Err(super::RunStop::OldLaunch.refusal(job)));
                 }
+                if let Err(full) = self.check_limit(&mut tx, job)? {
+                    return Ok(Err(full));
+                }
             }
             if run.session.is_some() || run.resumed_from.is_some() {
                 // A fresh context changes the vendor session but continues
@@ -313,6 +358,14 @@ impl Postgres {
                 if busy {
                     return Ok(Err(super::records::session_busy()));
                 }
+            }
+            if let Some(previous) = run.resumed_from
+                && let Some(row) = tx.query_opt(
+                    "SELECT id FROM run WHERE project = $1 AND resumed_from = $2 ORDER BY id LIMIT 1",
+                    &[self.project(), &previous],
+                )?
+            {
+                return Ok(Err(super::recovery::already_continued(previous, row.try_get(0)?)));
             }
             let id: i64 = tx.query_one(sql, &values)?.try_get(0)?;
             if let Some(packet) = owner {

@@ -100,3 +100,14 @@ pub(super) fn boot() -> Option<&'static str> {
     })
     .as_deref()
 }
+
+/// A process number can belong to unrelated work after a reboot.
+/// Only positive evidence from the same host supersedes a liveness check.
+pub(super) fn rebooted(recorded: Option<&str>) -> bool {
+    let Some((host, past)) = recorded.and_then(|id| id.rsplit_once(':')) else {
+        return false;
+    };
+    boot()
+        .and_then(|id| id.rsplit_once(':'))
+        .is_some_and(|(current, now)| host == current && past != now)
+}

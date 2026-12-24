@@ -2,6 +2,7 @@
 //! runs and events across restarts.
 
 mod clean;
+mod confirmation;
 mod halt;
 mod live;
 mod master;
@@ -27,7 +28,7 @@ const VIEWS: &str = include_str!("views.sql");
 
 pub const DATABASE_FILE: &str = "runs.db";
 /// Raised with each change of `schema.sql` that an existing store does not have.
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 /// The oldest store that can still be brought up to date.
 const OLDEST_UPGRADABLE: i64 = 2;
 /// What a store of each version lacks that `CREATE TABLE IF NOT EXISTS` cannot
@@ -60,6 +61,13 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("run", "boot_id", "TEXT"),
     ("run", "stop_requested", "INTEGER NOT NULL DEFAULT 0"),
     ("master", "generation", "INTEGER NOT NULL DEFAULT 0"),
+    ("master", "limit_approved_at", "TEXT"),
+    (
+        "master",
+        "job_limit",
+        "INTEGER NOT NULL DEFAULT 3 \
+         CHECK (job_limit > 0 AND (job_limit <= 3 OR limit_approved_at IS NOT NULL))",
+    ),
     ("run", "native_session_ids", "TEXT NOT NULL DEFAULT '[]'"),
     ("check_record", "after_run", "INTEGER"),
     ("step_up", "rung", "INTEGER"),
@@ -271,6 +279,25 @@ impl Sqlite {
         }
     }
 
+    pub(super) fn request_pause(&self, run: i64, reason: &str) -> Result<bool, Error> {
+        let sql = "UPDATE run SET interruption = ?2 WHERE id = ?1 AND status = 'running'
+                   AND (interruption IS NULL OR interruption = ?2)";
+        self.connection
+            .execute(sql, params![run, reason])
+            .map(|rows| rows == 1)
+            .map_err(|source| self.failure(source))
+    }
+
+    pub(super) fn requested_pause(&self, run: i64) -> Result<Option<String>, Error> {
+        self.connection
+            .query_row(
+                "SELECT (SELECT interruption FROM run WHERE id = ?1)",
+                [run],
+                |row| row.get(0),
+            )
+            .map_err(|source| self.failure(source))
+    }
+
     #[must_use]
     pub(super) fn path(&self) -> &Path {
         &self.path
@@ -369,8 +396,28 @@ impl Sqlite {
             return Err(super::records::session_busy());
         }
         let id = tx.last_insert_rowid();
+        if let Some(parent) = run.parent
+            && self.requested_pause(parent)?.is_some()
+        {
+            return Err(super::stop::pausing(parent));
+        }
+        if let Some(previous) = run.resumed_from {
+            let next: Option<i64> = tx
+                .query_row(
+                    "SELECT min(id) FROM run WHERE resumed_from = ?1 AND id < ?2",
+                    params![previous, id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| self.failure(error))?;
+            if let Some(next) = next {
+                return Err(super::recovery::already_continued(previous, next));
+            }
+        }
         if let Some(job) = run.job {
             self.check_registration(job, run.packet, generation)?;
+            // The insert holds SQLite's writer lock. Exclude our own row
+            // so a fourth job cannot count itself as already active.
+            self.require_slot(job, Some(id))?;
         }
         if let Some(packet) = owner {
             let claimed = tx

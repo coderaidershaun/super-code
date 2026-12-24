@@ -1,15 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-24
 
 - Coordinate several code-leads with `/super-master`. Watch a master, pause it and recover its jobs from a fresh session. Recover a standalone job with `/super-code resume N`.
+- Run up to three jobs per master by default. Extra assignments stay queued. Only the interactive master can record an explicitly approved higher count with `master limit M COUNT --user-approved`. The setting applies to that master alone.
+- Keep one agent row across linked turns in `super-code watch`. Inspect each turn with `sessions` and each interruption with `downtime JOB`, including the reason, timestamps and duration. A recorded agent can report a blocking project database outage with `pause database`.
+- Resume interrupted workers in the original checkout with `run --resume RUN`. Preserve partial edits, usage, messages and retry rounds. Use the native session when available and link a fresh context when the old one is full, expired or missing.
+- Recover interrupted validation, repair, cleanup and conflict resolution from saved work. Reject duplicate continuations and overlapping writers. Recheck changes made by Git hooks and recover completed commits without repeating paid decisions.
+- Keep the final transcript consistent with the run record and confirm packets together. Preserve local recovery information during store outages. Stop launches until the original store returns and the project halt is resolved.
 - Send and reply to direct messages between recorded agents across providers. Discover other code-leads with `sessions --peers`. Inspect the interactive inbox with `inbox --lead JOB`.
 - Preserve pending changes to a plan across retries and require a fresh review before approval. Record a run's result with its terminal status, handle lost PostgreSQL replies and keep a draining checkout visible in watch.
 - Set every route at initialization with `--codex`, `--claude` or `--agy`. New projects use all three by default. Existing jobs keep their selected config.
 - Track recorded agents, continuations, unread messages and provider-reported native session IDs. Include the interactive lead with `sessions --include-lead`.
-- Recover interrupted packet launches, quota pauses, repairs, cleanup and conflict resolution in the original checkout. Use `--fresh` for expired worker or packet sessions.
 - Check the combined result after resolving conflicts. Preserve staged files and unrelated stashes during local delivery. Save unsubmitted cleanup edits and undelivered resolutions in patches.
-- Refresh unedited 0.2.0 entries automatically. Upgrade SQLite to schema 20 and PostgreSQL to schema 16 in place. Back up the store and upgrade clients together.
+- Refresh unedited prior entries automatically. Upgrade SQLite to schema 21 and PostgreSQL to schema 17 in place. Back up the store and upgrade clients together.
 
 ## 0.2.0 - 2026-12-12
 

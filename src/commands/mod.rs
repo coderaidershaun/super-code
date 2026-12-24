@@ -15,7 +15,7 @@ pub mod tree;
 pub mod watch;
 
 use console::{fields, links, stdout, store_options};
-pub use history::{halt, messages, show};
+pub use history::{halt, messages, recovery, show};
 pub use intake::{master, orchestrators, start};
 use project::{chosen, orchestration, profile};
 pub use project::{config, init, vendors};

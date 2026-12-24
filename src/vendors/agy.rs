@@ -242,7 +242,7 @@ impl Normaliser for AgyStream {
         }
         match line.get("event").and_then(Value::as_str) {
             Some("init") => {
-                outcome.session(string_at(line, "conversation_id"));
+                outcome.session_if_missing(string_at(line, "conversation_id"));
                 outcome.model = line
                     .pointer("/init/model")
                     .and_then(Value::as_str)
@@ -252,7 +252,7 @@ impl Normaliser for AgyStream {
             Some("step_update") => line
                 .get("step_update")
                 .map(|step| {
-                    outcome.session(string_at(step, "conversation_id"));
+                    outcome.session_if_missing(string_at(step, "conversation_id"));
                     self.count(step, outcome);
                     self.step(step)
                 })
@@ -263,8 +263,8 @@ impl Normaliser for AgyStream {
                 .unwrap_or_default(),
             Some("error") => {
                 outcome.failed = true;
-                outcome.session(string_at(line, "conversation_id"));
-                outcome.interruption = Interruption::reason(&line["error"]);
+                outcome.session_if_missing(string_at(line, "conversation_id"));
+                outcome.interruption = Interruption::reason(line).or(outcome.interruption);
                 let message = output_text(&line["error"])
                     .or_else(|| string_at(line, "message"))
                     .unwrap_or_else(|| "agy reported an error".to_owned());
@@ -380,7 +380,6 @@ fn usage_of(usage: &Value) -> Usage {
 }
 
 fn result_events(result: &Value, outcome: &mut Outcome) -> Vec<Event> {
-    outcome.session(string_at(result, "conversation_id"));
     // A schema run can concatenate several draft answers in `response`.
     // Only the terminal structured value names the answer agy selected.
     outcome.final_message = result
@@ -393,14 +392,21 @@ fn result_events(result: &Value, outcome: &mut Outcome) -> Vec<Event> {
     if let Some(usage) = result.get("usage") {
         outcome.usage = usage_of(usage);
     }
-    outcome.interruption = ["finished_reason", "finish_reason", "status", "error"]
+    let terminal = ["finished_reason", "finish_reason", "status", "error"]
         .iter()
         .find_map(|key| Interruption::reason(&result[*key]));
     outcome.failed = result["status"] != "SUCCESS";
     if !outcome.failed {
+        outcome.session(string_at(result, "conversation_id"));
+        outcome.interruption = terminal;
         return Vec::new();
     }
+    outcome.session_if_missing(string_at(result, "conversation_id"));
+    outcome.interruption = terminal
+        .or_else(|| Interruption::reason(result))
+        .or(outcome.interruption);
     let message = output_text(&result["error"])
+        .or_else(|| string_at(result, "message"))
         .unwrap_or_else(|| "agy ended without success and gave no error".to_owned());
     vec![Event::Error { message }]
 }

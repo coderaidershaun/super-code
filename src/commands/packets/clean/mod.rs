@@ -200,14 +200,14 @@ pub fn run(cwd: &Path, options: &CleanOptions) -> Result<(), Error> {
                 "only the interactive master or this job's code-lead can resume this cleanup",
             ));
         }
-        let _lock = place.lock()?;
+        let lock = place.lock_work(&store)?;
         let config = crate::commands::profile::selected(
             &store,
             &place.project,
             &place.dir,
             options.config.as_deref(),
         )?;
-        let cleaned = clean(&place, &store, &config)?;
+        let cleaned = clean(&place, &store, &config, lock)?;
         return print_to_stdout(&(cleaned.undone + &cleaned.report));
     };
     let (Action::Plan { job, .. } | Action::Keep { job, .. } | Action::Outcome { job, .. }) =
@@ -218,8 +218,7 @@ pub fn run(cwd: &Path, options: &CleanOptions) -> Result<(), Error> {
     let dir = store.job(job)?.map(|record| PathBuf::from(record.dir));
     let project = dir.as_deref().and_then(|dir| dir.ancestors().nth(3));
     let place = JobPlace::of(project.unwrap_or(cwd), job)?;
-    let cleanup = Cleanup::open(&place, &store, config)?;
-    let _lock = crate::commands::run::Checkpoint::lock(&cleanup.folder)?;
+    let cleanup = Cleanup::open(&place, &store, config, None)?;
     keep::refuse_unless_orchestrator(&cleanup)?;
     let text = match action {
         Action::Plan { plan, concerns, .. } => keep::plan(&cleanup, plan, concerns.as_deref())?,
@@ -268,7 +267,12 @@ impl<'a> Cleanup<'a> {
     /// # Errors
     /// [`Error::Job`] before the validated commit; the halts `worktree-failed`
     /// and `config-orchestration-invalid`; and the errors of the store.
-    fn open(place: &'a JobPlace, store: &'a Store, config: &'a str) -> Result<Cleanup<'a>, Error> {
+    fn open(
+        place: &'a JobPlace,
+        store: &'a Store,
+        config: &'a str,
+        job_lock: Option<fs::File>,
+    ) -> Result<Cleanup<'a>, Error> {
         let (job, top) = started(place, store)?;
         let Some(validated) = store.validated_commit(&place.job)? else {
             return Err(job_error(
@@ -300,12 +304,16 @@ impl<'a> Cleanup<'a> {
         let table = checked_table(&place.project, store)?;
         let base = job.base.clone().unwrap_or_default();
         let change = scope::job_change(&tree, &base, &validated).map_err(failed)?;
-        let gate = Gate::of(store, &packets_of(place, store)?, &base)?;
         let folder = place.dir.join("clean");
         fs::create_dir_all(&folder).map_err(|source| Error::Io {
             path: folder.clone(),
             source,
         })?;
+        let lock = match job_lock {
+            Some(lock) => lock,
+            None => crate::commands::run::Checkpoint::lock(&folder)?,
+        };
+        let gate = Gate::of(store, &packets_of(place, store)?, &base, lock)?;
         Ok(Cleanup {
             place,
             store,
@@ -356,18 +364,25 @@ impl<'a> Cleanup<'a> {
 /// [`Error::Job`] before the validated commit; the halts `worktree-failed`,
 /// `clean-run-failed`, `check-cannot-run` and `config-orchestration-invalid`;
 /// and the errors of the store.
-pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cleaned, Error> {
+pub(super) fn clean(
+    place: &JobPlace,
+    store: &Store,
+    config: &str,
+    lock: fs::File,
+) -> Result<Cleaned, Error> {
     halt::refuse_if_open(store)?;
     crate::commands::master::allow_job(store, &place.job)?;
     runs::drain_previous(place, store)?;
     crate::commands::run::require_idle(store, &place.job)?;
+    store.require_job_slot(&place.job)?;
     if let Some(cleaned) = prepare::resume(place, store)? {
         return Ok(cleaned);
     }
     if let Some(cleaned) = report::resume(place, store)? {
         return Ok(cleaned);
     }
-    let cleanup = Cleanup::open(place, store, config)?;
+    let cleanup = Cleanup::open(place, store, config, Some(lock))?;
+    keep::recover(&cleanup)?;
     let recorded = store.clean_steps(&place.job)?;
     let apply = cleanup.apply;
     store.set_job(&place.job, JobField::Status, &"cleaning")?;
@@ -378,6 +393,7 @@ pub(super) fn clean(place: &JobPlace, store: &Store, config: &str) -> Result<Cle
     };
     if !done("orchestrate") {
         let ran = orchestrate::orchestrate(&cleanup)?;
+        keep::recover(&cleanup)?;
         cleanup.record("orchestrate", position::ORCHESTRATE, None, &ran)?;
     }
     crate::commands::master::allow_job(store, &place.job)?;

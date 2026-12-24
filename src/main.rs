@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use super_code::commands::{
-    check, codebase, config, decision, halt, init, master, messages, orchestrators, packets, run,
-    show, start, tree, vendors, watch,
+    check, codebase, config, decision, halt, init, master, messages, orchestrators, packets,
+    recovery, run, show, start, tree, vendors, watch,
 };
 use super_code::error::{Error, HALT_EXIT};
 
@@ -34,6 +34,8 @@ enum Command {
     Run(Box<run::RunOptions>),
     Show(show::ShowOptions),
     Sessions(messages::SessionsOptions),
+    Pause(recovery::PauseOptions),
+    Downtime(recovery::DowntimeOptions),
     Message(messages::MessageOptions),
     Reply(messages::ReplyOptions),
     Inbox(messages::InboxOptions),
@@ -57,6 +59,9 @@ fn main() -> ExitCode {
     if let Some(status) = run::vendor_entry() {
         return status;
     }
+    if let Some(status) = super_code::packets::runner::validation_entry() {
+        return status;
+    }
     let cli = Cli::parse();
     let here = PathBuf::from(".");
     // Every command but the outline of the folder works from the project.
@@ -70,9 +75,21 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Codebase(options) => finish(codebase::run(&here, options)),
         Command::Smells(options) => finish(codebase::smells(&here, options)),
-        Command::Run(options) => finish(run::run(&cwd, *options)),
+        Command::Run(options) => {
+            let checkpoint = options.is_checkpoint();
+            let result = run::run(&cwd, *options);
+            let deferred = checkpoint && matches!(result, Err(Error::MasterLimit { .. }));
+            let status = finish(result);
+            if deferred {
+                ExitCode::from(run::DEFERRED_EXIT)
+            } else {
+                status
+            }
+        }
         Command::Show(options) => finish(show::run(&cwd, &options)),
         Command::Sessions(options) => finish(messages::sessions(&cwd, &options)),
+        Command::Pause(options) => finish(recovery::pause(&cwd, &options)),
+        Command::Downtime(options) => finish(recovery::downtime(&cwd, &options)),
         Command::Message(options) => finish(messages::send(&cwd, &options)),
         Command::Reply(options) => finish(messages::reply(&cwd, &options)),
         Command::Inbox(options) => finish(messages::inbox(&cwd, &options)),

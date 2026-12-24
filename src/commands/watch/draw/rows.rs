@@ -291,10 +291,10 @@ pub(super) fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &N
         block = block.title_bottom(Line::styled(preview_key, theme::key()).right_aligned());
     }
     if let Node::Run(id) = rows[selected].node
-        && let Some(run) = data.run(id)
+        && let Some(run) = data.current(id)
     {
         let name = run.label.as_deref().unwrap_or(&run.purpose);
-        let hint = format!(" #{id} · {name} ");
+        let hint = format!(" {} · {name} ", data.activity.turn_label(run.run));
         block = block.title_bottom(Line::styled(
             ellipsis(&hint, hint_width.saturating_sub(preview_key.len())),
             theme::id(),
@@ -306,7 +306,7 @@ pub(super) fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &N
         .iter()
         .filter_map(|row| match &row.node {
             Node::Master(_) => None,
-            Node::Run(id) => data.run(*id).map(model_of),
+            Node::Run(id) => data.current(*id).map(model_of),
             Node::Job(id) | Node::Lead(id) => data.lead(id)?.model.as_deref(),
         })
         .map(|model| text_width(short_model(model)))

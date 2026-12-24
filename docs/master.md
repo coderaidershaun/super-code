@@ -23,6 +23,21 @@ Use `--config NAME` on `start` for a group default and on `add` for a single ass
 
 Split by ownership. When a later job needs an earlier commit, defer that assignment until the required files are available. A master's `finished` state means its **assigned** jobs finished. Compare the integrated result to the saved request before declaring the whole task complete.
 
+## Concurrency and approval
+
+Each master can run **three jobs at a time** by default. `master add` can queue more. A lead and all of its packet owners and workers occupy one slot together. A job still occupies its slot if a worker outlives its lead or a foreground command is verifying, repairing, merging, cleaning or delivering its work. A paused, idle job keeps its files and frees its slot.
+
+Read `job_limit`, `active_jobs` and each job's `queued` flag in `master status` or `master resume`. At capacity, keep waiting for mail or a released slot. A timeout only ends the wait. Repeat `master launch` to fill openings in job order. Recover an existing job with its own `supervise` or `next` command. A targeted retry and a direct packet launch respect the same limit.
+
+Only the user can authorize more than three. Agree on the exact count for this master before the interactive session records it. For example, after the user agrees to four jobs for master 1, run the first command below. The second restores the default.
+
+```sh
+super-code master limit 1 4 --user-approved
+super-code master limit 1 3
+```
+
+The CLI rejects an increase above three without `--user-approved` and rejects limit changes from recorded agents. The flag records the interactive caller's statement that the user agreed. The count and `limit_approved_at` survive a restart. Another master retains its own limit. Lowering the count closes admission for new jobs until enough slots are free. It preserves existing work.
+
 ## Send a message
 
 All commands use the same project store. A run number addresses one recorded invocation across vendors. The vendor's native session ID is useful for resuming a session. A message ID identifies a single note for a reply.
@@ -64,11 +79,12 @@ Return to the original project. Keep its store, job folders, worktrees, credenti
 
 | What you see | Next step |
 | --- | --- |
+| `queued` | Wait for an opening with `master wait 1`. Then inspect `master resume 1` for the current action. |
 | `active` runs or a `busy` folder | `master wait 1 --timeout 30` returns on mail, a decision, completion, halt or timeout. Use `--job 3` while other jobs await decisions. Wait again on timeout. |
 | `orphaned` | A recorder has gone away while a related process still holds the checkout. Inspect the process and `watch --once`. Keep the checkout reserved until the writer exits. |
 | Missing lead, `paused` or `failed` | Read `super-code show RUN --events`, `super-code sessions JOB`, prior mail and the checkout. Resolve the cause first. Use the snapshot's `supervise` command for the original job when idle. An ordinary launch skips prior turns. |
-| Full context, unavailable session or quota | A full context can continue in a fresh session with recorded history. For an expired session, use `master launch 1 --retry 3 --fresh`. Wait for provider capacity before retrying. |
-| Interrupted worker | Its packet owner checks partial edits and can use `super-code run --resume RUN "Review the diff and finish the remaining test."`. The replacement has a new run number linked by `resumed_from`. |
+| Full context, unavailable session or quota | Wait for capacity or access to return. A full context or a reported missing session gets a fresh context with recorded history. Use `master launch 1 --retry 3 --fresh` if a saved session is otherwise unusable. |
+| Interrupted worker | The owner inspects partial edits and runs `super-code run --resume RUN --summary` using the latest run number. Supply text only to change the instructions. The next turn keeps the agent identity and links to the previous turn through `resumed_from`. |
 | `recorded_status` is `merged` but the snapshot shows an unfinished packet | The combined tree contains only completed work. Follow `next` to retry outstanding packets within their limits, then merge again before verification. |
 | `revise` or `review` | Continue pending corrections with the targeted retry, or check the current review as described above. |
 | `collect`, `verify`, `clean` or a merge conflict | Follow the saved `next` step or resume the lead when offered. Inspect unresolved files before continuing a merge. Keep any recovered patch private. |
@@ -78,6 +94,25 @@ Return to the original project. Keep its store, job folders, worktrees, credenti
 **Pause safely.** `super-code master stop 1` records the hold first, invalidates older launches, then waits for the recorded agents and busy folders. A timeout leaves the hold in force. Inspect `super-code master status 1` and `super-code watch --once`. Only on an explicit decision to continue, run `super-code master resume 1 --release-stop` once drained. This permits further launches. It starts none. `super-code packets stop JOB` permanently ends that individual job.
 
 `watch` groups the runs under their jobs and master. `watch --once` reports live runs and outstanding work, so a clean finish can produce empty output. `master status` keeps the completed history. `recorded_status` is the stored phase. `status` includes observations such as a lost connection before the waiter collects the result. `stage` determines the next action. `unread` counts host mail and `pending` identifies runs with unread notes.
+
+## Interruption reasons
+
+A recorded agent can report a missing dependency with `super-code pause database`. Use only a reason code. This stops the caller's vendor and needs no extra agent. An external supervisor reads `super-code downtime JOB`. Inside the job `super-code downtime` inherits its number.
+
+| Reason | What to do before continuing |
+| --- | --- |
+| `database`, `access` | Restore the project's database or the required access. A tool error in the conversation alone does not pause an agent. |
+| `network`, `unavailable`, `capacity` | Wait for connectivity, provider availability or the quota reset. |
+| `context`, `session_expired` | Inspect saved messages and changes. A fresh context will use the same checkout and recorded assignment. |
+| `turn_limit`, `timeout` | Check the remaining work and the budget. |
+| `interrupted`, `abandoned` | Confirm the old process has exited. Check for partial command effects. |
+| `resume_failed` | A worker's continuation failed. Inspect that run before resuming its outstanding edits. |
+| `stopped` | Respect the master's hold. Only an explicit release allows new work. |
+| `store_lost`, `halted` | Restore the original store or resolve the project fault. Inspect the halt and have the person clear it after checking the work. |
+
+A job snapshot includes `lead_agent` and each packet's `agent` alongside the latest run numbers. For interrupted work, `downtime` identifies the agent, turn, cause and time. In `super-code watch` one agent row covers all linked turns. In `watch --once`, `run` is the current call and `agent` remains stable. Use the current run for messages and resumption.
+
+The downtime log closes an interval when a linked turn starts. The wait includes time spent on approval or scheduling. If a recorder vanished, `estimated` marks detection time. A null end means there is no linked successor. For example, a one-off decision can be superseded by a later workflow step.
 
 ## Why a shared inbox
 

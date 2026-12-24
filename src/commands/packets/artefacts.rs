@@ -38,6 +38,48 @@ fn writer_of(packet: &str, name: &str) -> bool {
         .is_some_and(|number| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()))
 }
 
+fn is_worktree(name: &str, packets: &[PacketRecord]) -> bool {
+    name == "merged"
+        || packets
+            .iter()
+            .any(|packet| packet.id == name || writer_of(&packet.id, name))
+}
+
+/// Keep the job's worktrees private to their respective packets. An
+/// absolute --cwd or a symlink must not let another packet replace edits.
+pub(in crate::commands) fn require_writer(
+    packet: &PacketRecord,
+    packets: &[PacketRecord],
+    cwd: &Path,
+) -> Result<(), Error> {
+    let Some(folder) = Path::new(&packet.dir).parent() else {
+        return Err(Error::NoPacket);
+    };
+    let dir = folder.join("worktrees");
+    if !dir.try_exists().map_err(io(&dir))? {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&dir).map_err(io(&dir))? {
+        let entry = entry.map_err(io(&dir))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let branch = name.strip_suffix(".creating").unwrap_or(&name);
+        if name == packet.id || writer_of(&packet.id, &name) || !is_worktree(branch, packets) {
+            continue;
+        }
+        let receipt = read(&entry.path())?;
+        if cwd.starts_with(&receipt.path) || receipt.path.starts_with(cwd) {
+            let owner = branch.split_once("-w").map_or(branch, |(owner, _)| owner);
+            return Err(Error::CheckRefused {
+                reason: format!(
+                    "{} belongs to packet {owner}. Use this packet's checkout or `super-code tree new`",
+                    receipt.path.display()
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn remember(folder: &Path, name: &str, tree: &Path, tip: &str) -> Result<(), Error> {
     let path = file(folder, name);
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -328,11 +370,7 @@ pub(super) fn remove(
     for entry in receipts {
         let entry = entry.map_err(io(&dir))?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name != "merged"
-            && !packets
-                .iter()
-                .any(|packet| packet.id == name || writer_of(&packet.id, &name))
-        {
+        if !is_worktree(&name, &packets) {
             continue;
         }
         let receipt = read(&entry.path())?;

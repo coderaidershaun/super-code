@@ -87,6 +87,7 @@ impl Sqlite {
         id: &str,
         dir: &str,
         assignment: &Assignment,
+        generation: i64,
     ) -> Result<bool, Error> {
         let failure = |source| self.failure(source);
         let tx = self.connection.unchecked_transaction().map_err(failure)?;
@@ -103,13 +104,14 @@ impl Sqlite {
         let saved = tx
             .execute(
                 "INSERT INTO master_job (master, job, label, request, config) \
-             SELECT id, ?2, ?3, ?4, ?5 FROM master WHERE id = ?1 AND NOT stopped",
+             SELECT id, ?2, ?3, ?4, ?5 FROM master WHERE id = ?1 AND NOT stopped AND generation = ?6",
                 params![
                     assignment.master,
                     id,
                     assignment.label,
                     assignment.request,
-                    assignment.config
+                    assignment.config,
+                    generation
                 ],
             )
             .map_err(failure)?;
@@ -118,5 +120,41 @@ impl Sqlite {
         }
         tx.commit().map_err(failure)?;
         Ok(true)
+    }
+}
+
+impl Sqlite {
+    pub(in crate::store) fn set_job_limit(
+        &self,
+        group: &Master,
+        limit: i64,
+        at: Option<&str>,
+    ) -> Result<bool, Error> {
+        let sql = "UPDATE master SET job_limit = ?2, limit_approved_at = ?3 \
+                   WHERE id = ?1 AND generation = ?4 AND job_limit = ?5";
+        self.connection
+            .execute(
+                sql,
+                params![group.id, limit, at, group.generation, group.job_limit],
+            )
+            .map(|rows| rows == 1)
+            .map_err(|error| self.failure(error))
+    }
+
+    pub(in crate::store) fn require_slot(
+        &self,
+        job: &str,
+        registering: Option<i64>,
+    ) -> Result<(), Error> {
+        let sql = "SELECT a.master, m.job_limit, j.dir, EXISTS (SELECT 1 FROM run r \
+                   WHERE r.job = j.id AND r.status = 'running') AS live \
+                   FROM master_job a JOIN master m ON m.id = a.master \
+                   JOIN master_job b ON b.master = a.master JOIN job j ON j.id = b.job \
+                   WHERE a.job = ?1 AND b.job != ?1 AND NOT EXISTS (SELECT 1 FROM run r \
+                   WHERE r.job = ?1 AND r.status = 'running' AND r.id IS NOT ?2)";
+        let others = self.rows(sql, params![job, registering], |row| {
+            master::Sibling::read(row)
+        })?;
+        master::Sibling::require_slot(&others)
     }
 }

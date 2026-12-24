@@ -95,13 +95,15 @@ impl Postgres {
         id: &str,
         dir: &str,
         assignment: &Assignment,
+        generation: i64,
     ) -> Result<bool, Error> {
         self.call(|client| {
             let mut tx = client.transaction()?;
             let project = self.project();
-            let args = &[project as super::Param<'_>, &assignment.master];
+            let args = &[project as super::Param<'_>, &assignment.master, &generation];
             let open = tx.query_opt(
-                "SELECT id FROM master WHERE project = $1 AND id = $2 AND NOT stopped FOR UPDATE", args,
+                "SELECT id FROM master WHERE project = $1 AND id = $2 \
+                 AND NOT stopped AND generation = $3 FOR UPDATE", args,
             )?;
             if open.is_none() {
                 return Ok(Err(master::stopped(assignment.master)));
@@ -127,5 +129,56 @@ impl Postgres {
             tx.commit()?;
             Ok(Ok(true))
         })?
+    }
+}
+
+impl Postgres {
+    pub(in crate::store) fn set_job_limit(
+        &self,
+        group: &Master,
+        limit: i64,
+        at: Option<&str>,
+    ) -> Result<bool, Error> {
+        self.write_once(|tx| {
+            self.lock_admission(tx)?;
+            let sql = "UPDATE master SET job_limit = $3, limit_approved_at = $4 \
+                       WHERE project = $1 AND id = $2 AND generation = $5 AND job_limit = $6";
+            tx.execute(
+                sql,
+                &[
+                    self.project(),
+                    &group.id,
+                    &limit,
+                    &at,
+                    &group.generation,
+                    &group.job_limit,
+                ],
+            )
+            .map(|rows| rows == 1)
+        })
+    }
+
+    pub(in crate::store) fn require_slot(&self, job: &str) -> Result<(), Error> {
+        self.call(|client| self.check_limit(client, job))?
+    }
+
+    pub(super) fn check_limit(
+        &self,
+        client: &mut impl postgres::GenericClient,
+        job: &str,
+    ) -> Result<Result<(), Error>, postgres::Error> {
+        let sql = "SELECT a.master, m.job_limit, j.dir, EXISTS (SELECT 1 FROM run r \
+                   WHERE r.project = $1 AND r.job = j.id AND r.status = 'running') AS live \
+                   FROM master_job a JOIN master m ON m.project = a.project AND m.id = a.master \
+                   JOIN master_job b ON b.project = a.project AND b.master = a.master \
+                   JOIN job j ON j.project = b.project AND j.id = b.job \
+                   WHERE a.project = $1 AND a.job = $2 AND b.job <> $2 AND NOT EXISTS (SELECT 1 FROM run r \
+                   WHERE r.project = $1 AND r.job = $2 AND r.status = 'running')";
+        let others = client
+            .query(sql, &[self.project(), &job])?
+            .iter()
+            .map(master::Sibling::read)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(master::Sibling::require_slot(&others))
     }
 }

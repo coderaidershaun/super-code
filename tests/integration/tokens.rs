@@ -90,3 +90,40 @@ fn repeated_agy_steps_count_once_and_codex_waits_for_its_total() {
     assert!(live["tokens_from"].is_null());
     assert!(live["tokens_output"].is_null());
 }
+
+#[test]
+fn an_interrupted_result_preserves_each_reported_counter_and_previous_cost() {
+    use crate::support::{database, events, only};
+    for url in [
+        None,
+        database::server().map(|server| server.new_database("usage")),
+    ] {
+        database::record_new_fakes_in(url.as_deref());
+        let fake = Fake::without_vendor();
+        database::record_new_fakes_in(None);
+        fake.install("claude");
+        let cmd = ["run", "--purpose", "ask-claude", "task"];
+        for (number, partial, output) in
+            [("1", r#","usage":{"output_tokens":53}"#, 53), ("2", "", 47)]
+        {
+            fake.set("stdout", &format!(r#"{CLAUDE_STREAM}{{"type":"result","is_error":true,"result":"Rate limit reached"{partial}}}"#));
+            let failed = fake.super_code(&cmd).assert().code(1);
+            let stream = events(std::str::from_utf8(&failed.get_output().stdout).unwrap());
+            let final_counts = &only(&stream, "result")["usage"];
+            let row = fake.record(number);
+            assert_eq!(row["tokens_from"], "turns");
+            assert_eq!(final_counts["input_tokens"], 7);
+            assert_eq!(final_counts["input_tokens"], row["tokens_input"]);
+            assert_eq!(final_counts["output_tokens"], output);
+            assert_eq!(final_counts["output_tokens"], row["tokens_output"]);
+            assert_eq!(row["tokens_cache_read"], 5000);
+        }
+        fake.set("stdout", r#"{"type":"result","total_cost_usd":0.10,"usage":{"input_tokens":500,"output_tokens":20}}
+{"type":"result","usage":{"input_tokens":5,"output_tokens":1}}"#);
+        fake.stdout_of(&cmd);
+        let row = fake.record("3");
+        assert_eq!(row["tokens_input"], 505);
+        assert_eq!(row["tokens_output"], 21);
+        assert_eq!(row["cost_usd"], 0.1);
+    }
+}

@@ -10,7 +10,7 @@ use crate::store::{MailFilter, Mailbox, Message, NewMessage, Session};
 
 impl Sqlite {
     pub(in crate::store) fn sessions(&self, job: &str) -> Result<Vec<Session>, Error> {
-        let sql = "SELECT id, parent, recorder_pid, resumed_from, packet, purpose, label, status, vendor, \
+        let sql = "SELECT id, started_at, ended_at, duration_ms, parent, recorder_pid, resumed_from, packet, purpose, label, status, vendor, \
                    COALESCE(model_reported, model) AS model, effort, session_id, native_session_ids, cwd, step, role, interruption, \
                    (SELECT count(*) FROM agent_message WHERE recipient = run.id AND read_at IS NULL) AS unread \
                    FROM run WHERE job = ?1 ORDER BY id";

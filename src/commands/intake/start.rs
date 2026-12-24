@@ -156,7 +156,7 @@ pub fn run(cwd: &Path, options: StartOptions) -> Result<(), Error> {
         step: crate::commands::decision::step::FIT_REQUEST,
         subject: "the request",
     };
-    let fitted = fit::improve(&calls, &receiver, request);
+    let fitted = fit::initial(&calls, &receiver, request);
     warn(&format!("note: {}", fitted.note));
     for advice in &fitted.advice {
         warn(&format!("advice: {advice}"));

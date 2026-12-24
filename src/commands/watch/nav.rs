@@ -128,7 +128,7 @@ impl Filter {
             .strip_prefix('#')
             .and_then(|id| id.parse::<i64>().ok())
         {
-            return *node == Node::Run(id);
+            return *node == Node::Run(data.activity.recovery.agent(id));
         }
         let contains = |s: &str| s.to_lowercase().contains(query);
         let Some(row) = data.row_text(node) else {
@@ -156,7 +156,7 @@ impl Filter {
                     .get(job)
                     .is_some_and(|member| contains(&member.label))
             }),
-            Node::Run(id) => data.run(*id).is_some_and(|run| {
+            Node::Run(id) => data.current(*id).is_some_and(|run| {
                 contains(&format!("#{id}"))
                     || contains(&run.vendor)
                     || run.label.as_deref().is_some_and(contains)

@@ -21,9 +21,9 @@ const RUN_COLUMNS: &str = concat!("*, ", elapsed_ms!());
 const BRIEF_MESSAGE: usize = 400;
 
 impl Sqlite {
-    pub(in crate::store) fn master_holds(&self) -> Result<Vec<(i64, bool)>, Error> {
-        self.rows("SELECT id, stopped FROM master", &[], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+    pub(in crate::store) fn master_states(&self) -> Result<Vec<watch::MasterState>, Error> {
+        self.rows("SELECT id, stopped, job_limit FROM master", &[], |row| {
+            watch::master(row)
         })
     }
 
@@ -75,7 +75,8 @@ impl Sqlite {
                 "UPDATE run SET status = 'killed', \
                  duration_ms = max(0, CAST((julianday('now') - julianday(started_at)) * 86400000 AS INTEGER)), \
                  interruption = CASE WHEN EXISTS (SELECT 1 FROM master_job a JOIN master m ON m.id = a.master \
-                     WHERE a.job = run.job AND m.stopped) THEN 'stopped' ELSE interruption END \
+                     WHERE a.job = run.job AND m.stopped) THEN 'stopped' \
+                     ELSE COALESCE(interruption, 'abandoned') END \
                  WHERE id = ?1 AND vendor_pid IS ?2 AND status = 'running'",
                 params![row.run, row.vendor],
             ).map_err(|source| self.failure(source))?;
@@ -99,17 +100,20 @@ impl Sqlite {
         self.rows(&query, params![status, limit], |row| rows::run(row))
     }
 
-    /// Add live runs and their ancestors for the monitor. A union keeps
-    /// one row when several workers share a parent.
+    /// A continuation may have a new caller or none. Follow both links
+    /// back to each original parent, even after a recent continuation ends.
     pub(in crate::store) fn runs_in_brief(
         &self,
         limit: u32,
         include_live: bool,
     ) -> Result<Vec<RunRecord>, Error> {
         let query = format!(
-            "WITH RECURSIVE recent AS (SELECT id FROM run ORDER BY id DESC LIMIT ?1), \
-             live(id) AS (SELECT id FROM run WHERE ?2 AND status = 'running' \
-             UNION SELECT run.parent FROM run JOIN live ON run.id = live.id WHERE run.parent IS NOT NULL) \
+            "WITH RECURSIVE recent AS (SELECT id, resumed_from FROM run ORDER BY id DESC LIMIT ?1), \
+             linked(id) AS (SELECT id FROM run WHERE ?2 AND status = 'running' \
+             UNION SELECT id FROM recent WHERE ?2 AND resumed_from IS NOT NULL \
+             UNION SELECT prior.id FROM linked JOIN run turn ON turn.id = linked.id \
+             JOIN run prior ON prior.id IN (turn.parent, turn.resumed_from) \
+             WHERE prior.id < turn.id) \
              SELECT id, purpose, label, status, vendor, model, effort, config, config_file, \
              overridden, skills, skills_version, inexact, model_reported, session_id, native_session_ids, \
              resumed_from, exit_code, started_at, ended_at, duration_ms, tokens_input, \
@@ -117,7 +121,7 @@ impl Sqlite {
              tokens_from, cost_usd, cwd, command, '' AS prompt, \
              substr(final_message, 1, {BRIEF_MESSAGE}) AS final_message, parent, \
              recorder_pid, job, packet, skills_read, step, skills_from, role, why, interruption, {} \
-             FROM run WHERE id IN (SELECT id FROM recent UNION SELECT id FROM live) \
+             FROM run WHERE id IN (SELECT id FROM recent UNION SELECT id FROM linked) \
              ORDER BY id DESC",
             elapsed_ms!()
         );

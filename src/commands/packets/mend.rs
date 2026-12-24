@@ -8,7 +8,7 @@ use super::super::orchestration::checked_table;
 use super::JobPlace;
 use super::clean::{Setting, minutes, run_in, spend};
 use super::merge::worktree_failed;
-use crate::commands::run::{Checkpoint, require_idle};
+use crate::commands::run::{Checkpoint, read_record, require_idle, save_record};
 use crate::config::orchestration::Rounds;
 use crate::error::Error;
 use crate::packets::git;
@@ -93,6 +93,30 @@ impl<'a> Mending<'a> {
             && tried + 1 < self.rounds.block_after as usize
     }
 
+    /// A recorder may finish just before verification is killed on its
+    /// next check. Count that repair even after its checkpoint was removed.
+    pub(super) fn tried(&self) -> Result<usize, Error> {
+        let completed = read_record(&self.folder.join("repairs.json"))?.unwrap_or(0);
+        if completed >= self.rounds.block_after as usize {
+            return Err(super::job_error(
+                &self.place.job,
+                "the saved repair count is outside the reviewed rounds",
+            ));
+        }
+        Ok(completed)
+    }
+
+    /// An explicit final verdict ends this verification pass. Only a new
+    /// verification requested after that verdict starts another budget.
+    pub(super) fn reset(&self) -> Result<(), Error> {
+        let path = self.folder.join("repairs.json");
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(Error::Io { path, source }),
+        }
+    }
+
     /// Resume before a command can change the checkout or accept half a fix.
     pub(super) fn pending(&self) -> Result<Option<usize>, Error> {
         let Some(saved) = Checkpoint::read(&self.folder)? else {
@@ -165,6 +189,7 @@ impl<'a> Mending<'a> {
         let message =
             format!("super-code: fix {number} of job {job} on the merged tree, for {names}");
         git::commit_all(self.merged, &message, &self.never).map_err(failed)?;
+        save_record(&self.folder.join("repairs.json"), &number)?;
         Checkpoint::complete(&self.folder)?;
         let recorded = ran
             .attempts

@@ -34,7 +34,11 @@ pub(super) fn refuse_too_many_skills(cwd: &Path, skills: Option<&[String]>) -> R
 
 /// Serialize cleanup admission with other writers and the gate. Check the
 /// whole assignment so a restarted owner cannot reset its run allowance.
-pub(super) fn cleanup_writer(store: &Store, plan: &Plan) -> Result<Option<std::fs::File>, Error> {
+pub(super) fn cleanup_writer(
+    store: &Store,
+    plan: &Plan,
+    resume: Option<i64>,
+) -> Result<Option<std::fs::File>, Error> {
     let Some(job) = &plan.job else {
         return Ok(None);
     };
@@ -62,6 +66,7 @@ pub(super) fn cleanup_writer(store: &Store, plan: &Plan) -> Result<Option<std::f
     store.close_abandoned_runs()?;
     let sessions = store.sessions(job)?;
     let pending = Checkpoint::cleanup(&folder, job, &sessions, Some(owner))?;
+    super::step_work(&sessions, owner).require_checkout(&plan.cwd, resume)?;
     let workers = pending.workers(&sessions);
     if let Some(live) = workers.iter().find(|worker| worker.status == "running") {
         return Err(Error::CheckRefused {
@@ -126,7 +131,11 @@ pub(in crate::commands) fn clean_up_above(recent: &[Session], run: i64) -> Optio
 
 /// A packet whose must is blocked, or whose request was stopped, starts
 /// nothing; and a folder of a packet holds one writer at a time.
-pub(super) fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), Error> {
+pub(super) fn refuse_if_packet_ended(
+    store: &Store,
+    plan: &Plan,
+    resume: Option<i64>,
+) -> Result<(), Error> {
     if plan.packet.is_none()
         && let Some(job) = &plan.job
         && let Some(stop) = store.run_stop(job, None, 0, None)?
@@ -139,6 +148,7 @@ pub(super) fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), E
     let Some(packet) = &plan.packet else {
         return Ok(());
     };
+    crate::commands::packets::require_confirmation(store, packet)?;
     if let Some(previous) = plan.packet_owner {
         if plan.purpose != ORCHESTRATION
             || previous != packet.run_id.unwrap_or(0)
@@ -163,10 +173,14 @@ pub(super) fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), E
             ),
         });
     }
-    if plan.purpose == ORCHESTRATION {
+    if plan.purpose == ORCHESTRATION
+        || (plan.step.is_none()
+            && (packet.run_id.is_none() || packet.tree.is_none())
+            && store.master_for_job(&packet.job)?.is_some())
+    {
         return Err(Error::CheckRefused {
             reason: format!(
-                "only `super-code packets start {}` launches this packet's orchestrator",
+                "only `super-code packets start {}` launches this packet's orchestrator and opens its checkout",
                 packet.job
             ),
         });
@@ -182,9 +196,15 @@ pub(super) fn refuse_if_packet_ended(store: &Store, plan: &Plan) -> Result<(), E
     {
         return Err(packet.changed());
     }
+    let packets = store.packets(&packet.job)?;
+    crate::commands::packets::artefacts::require_writer(packet, &packets, &plan.cwd)?;
+    for sibling in &packets {
+        let continuing = resume.filter(|_| sibling.id == packet.id);
+        super::packet_work(&sessions, &sibling.id).require_checkout(&plan.cwd, continuing)?;
+    }
     let writer = sessions.into_iter().find(|run| {
         run.status == "running"
-            && run.packet.as_deref() == Some(&packet.id)
+            && run.packet.is_some()
             && super::roster::overlaps(&plan.cwd, Path::new(&run.cwd))
             && Some(run.run) != packet.run_id
     });
@@ -206,14 +226,30 @@ pub(super) fn admit(
     store: &Store,
     plan: &Plan,
     resumed_from: Option<i64>,
-) -> Result<Option<std::fs::File>, Error> {
+) -> Result<Vec<std::fs::File>, Error> {
     if let Some(after) = plan.checkpoint_after {
-        return Checkpoint::claim(store, plan, after, resumed_from).map(Some);
+        return Ok(vec![Checkpoint::claim(store, plan, after, resumed_from)?]);
     }
     let Some(packet) = &plan.packet else {
-        return cleanup_writer(store, plan);
+        return Ok(cleanup_writer(store, plan, resumed_from)?
+            .into_iter()
+            .collect());
     };
-    let lock = packet.lock_current(store)?;
-    refuse_if_packet_ended(store, plan)?;
-    Ok(Some(lock))
+    let mut locks = vec![packet.lock_current(store)?];
+    if plan.packet_owner.is_none() {
+        // Two packets can name the same external --cwd. Hold a shared
+        // admission lock from the final writer check through registration.
+        let job = Path::new(&packet.dir).parent().ok_or(Error::NoPacket)?;
+        let folder = job.join("worktrees");
+        std::fs::create_dir_all(&folder).map_err(|source| Error::Io {
+            path: folder.clone(),
+            source,
+        })?;
+        locks.push(crate::store::place::lock_folder(
+            &folder,
+            "writer registration",
+        )?);
+    }
+    refuse_if_packet_ended(store, plan, resumed_from)?;
+    Ok(locks)
 }

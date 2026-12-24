@@ -42,6 +42,26 @@ pub(in crate::commands) enum Stage {
     Removed,
 }
 
+impl Stage {
+    pub(super) fn needs_slot(self) -> bool {
+        matches!(
+            self,
+            Self::Assigned
+                | Self::Review
+                | Self::Revise
+                | Self::Paused
+                | Self::Failed
+                | Self::Confirmed
+                | Self::Partial
+                | Self::Merge
+                | Self::Conflict
+                | Self::Verify
+                | Self::Clean
+                | Self::Deliver
+        )
+    }
+}
+
 pub(super) struct Evidence<'a> {
     pub(super) presence: Presence,
     pub(super) job: &'a JobRecord,
@@ -49,6 +69,52 @@ pub(super) struct Evidence<'a> {
     pub(super) sessions: &'a [Session],
     pub(super) unapplied: bool,
     pub(super) validated: bool,
+}
+
+/// An exhausted or independently blocked packet does not use up another
+/// packet's retry. Paused turns are continuations and need no retry at all.
+pub(super) fn has_retry(packets: &[PacketRecord], sessions: &[Session]) -> bool {
+    packets.iter().any(|packet| {
+        matches!(packet.status.as_str(), "failed" | "unfinished")
+            && packets::attempts(sessions, packet) < packets::ATTEMPTS
+    })
+}
+
+/// Both dispatch and status must agree when no packet can progress.
+pub(super) fn remaining_work(
+    status: &str,
+    packets: &[PacketRecord],
+    sessions: &[Session],
+) -> Option<Stage> {
+    if packets.is_empty() {
+        return Some(Stage::Missing);
+    }
+    if packets.iter().any(|packet| packet.status == "written") {
+        return Some(Stage::Review);
+    }
+    if packets.iter().any(|packet| packet.status == "confirmed") {
+        return Some(
+            if status == "running" || packets.iter().any(|p| p.run_id.is_some()) {
+                Stage::Partial
+            } else {
+                Stage::Confirmed
+            },
+        );
+    }
+    // Wait commits the projected outcome before a retry or merge.
+    if status == "running" || packets.iter().any(|p| p.status == "running") {
+        return Some(Stage::Collect);
+    }
+    if packets.iter().any(|p| p.status == "paused") {
+        return Some(Stage::Paused);
+    }
+    if has_retry(packets, sessions) {
+        return Some(Stage::Failed);
+    }
+    if !packets::all_finished(packets) {
+        return Some(Stage::Blocked);
+    }
+    None
 }
 
 /// A lead can report a failed decision and exit successfully. A new
@@ -153,41 +219,8 @@ impl Evidence<'_> {
     }
 
     fn packet_stage(&self, status: &str) -> Stage {
-        if self.packets.is_empty() {
-            return Stage::Missing;
-        }
-        if self.packets.iter().any(|packet| packet.status == "blocked") {
-            return Stage::Blocked;
-        }
-        if self.packets.iter().any(|packet| packet.status == "written") {
-            return Stage::Review;
-        }
-        if self
-            .packets
-            .iter()
-            .any(|packet| packet.status == "confirmed")
-        {
-            return if status == "running" || self.packets.iter().any(|p| p.run_id.is_some()) {
-                Stage::Partial
-            } else {
-                Stage::Confirmed
-            };
-        }
-        // Wait commits the projected outcome before a retry or merge.
-        if status == "running" || self.packets.iter().any(|p| p.status == "running") {
-            return Stage::Collect;
-        }
-        if self.packets.iter().any(|p| {
-            matches!(p.status.as_str(), "failed" | "unfinished")
-                && packets::attempts(self.sessions, p) >= packets::ATTEMPTS
-        }) {
-            return Stage::Blocked;
-        }
-        if self.packets.iter().any(|p| p.status == "paused") {
-            return Stage::Paused;
-        }
-        if !packets::all_finished(self.packets) {
-            return Stage::Failed;
+        if let Some(stage) = remaining_work(status, self.packets, self.sessions) {
+            return stage;
         }
         let Some(root) = Path::new(&self.job.dir).ancestors().nth(3) else {
             return Stage::Missing;
@@ -235,7 +268,10 @@ impl Evidence<'_> {
             || self.presence.folder != Folder::Available
             || !super::can_supervise(&self.job.status)
             || (lead.is_none() && stage != Stage::Revise)
-            || matches!(stage, Stage::Blocked | Stage::Review | Stage::Conflict)
+            || matches!(
+                stage,
+                Stage::Blocked | Stage::Review | Stage::Conflict | Stage::Missing
+            )
         {
             return None;
         }

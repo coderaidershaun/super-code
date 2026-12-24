@@ -38,6 +38,11 @@ const MIGRATIONS: &[&str] = &[
     // An interrupted job claim must not retire the folder it just reserved.
     "ALTER TABLE job ADD COLUMN creation_key text;",
     "ALTER TABLE run ADD COLUMN boot_id text;",
+    "ALTER TABLE master ADD COLUMN limit_approved_at text, \
+     ADD COLUMN job_limit bigint NOT NULL DEFAULT 3 \
+     CHECK (job_limit > 0 AND (job_limit <= 3 OR limit_approved_at IS NOT NULL)); \
+     CREATE INDEX active_job ON run (project, job) WHERE status = 'running'; \
+     CREATE INDEX continued_run ON run (project, resumed_from) WHERE resumed_from IS NOT NULL;",
 ];
 
 /// Any number that no other program takes the lock of: the store's changes

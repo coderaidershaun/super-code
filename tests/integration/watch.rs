@@ -43,7 +43,7 @@ fn a_master_shows_its_jobs_and_unread_mail_while_a_stop_drains() {
     assert!(!assigned.is_live(&group));
 
     // Keep the recorder in this process so the stop cannot race the observation.
-    let launch = || {
+    let launch = |resumed_from| {
         store
             .start_run(&super_code::store::NewRun {
                 purpose: "code-lead",
@@ -61,7 +61,7 @@ fn a_master_shows_its_jobs_and_unread_mail_while_a_stop_drains() {
                 cwd: &root,
                 command: &[],
                 session: None,
-                resumed_from: None,
+                resumed_from,
                 parent: None,
                 step: Some("plan"),
                 skills_from: "config",
@@ -72,7 +72,7 @@ fn a_master_shows_its_jobs_and_unread_mail_while_a_stop_drains() {
             })
             .unwrap()
     };
-    let lead = launch();
+    let lead = launch(None);
     let mail = Mailbox::Lead("1");
     let id = store
         .queue_message(&NewMessage {
@@ -135,15 +135,9 @@ fn a_master_shows_its_jobs_and_unread_mail_while_a_stop_drains() {
     assert!(once().contains("job=1 status=stopping"));
     let folder = std::fs::File::open(fake.job_file("")).unwrap();
     folder.try_lock().unwrap();
-    store
-        .finish_run(
-            lead,
-            Status::Completed,
-            Some(0),
-            Duration::ZERO,
-            &Outcome::default(),
-        )
-        .unwrap();
+    let outcome = Outcome::default();
+    let done = |id| store.finish_run(id, Status::Completed, Some(0), Duration::ZERO, &outcome);
+    done(lead).unwrap();
     let draining = load();
     assert_eq!(draining.running_count(), 0);
     assert_eq!(draining.row_text(&group).unwrap().state, "stopping");
@@ -163,7 +157,14 @@ fn a_master_shows_its_jobs_and_unread_mail_while_a_stop_drains() {
     assert!(!plain.contains("job=2") && !plain.contains("status=running"));
     store.mark_read(mail, id).unwrap();
     store.set_master_stop(&snapshot(), false).unwrap();
-    assert_eq!(load().row_text(&first).unwrap().state, "failed");
+    let events = crate::support::events(&fake.stdout_of(&["show", "1", "--events"]));
+    let result = crate::support::only(&events, "result");
+    assert_eq!(result["interruption"], "stopped");
+    assert_eq!(result["status"], "killed");
+    assert_eq!(fake.record("1")["interruption"], "stopped");
+    assert_eq!(load().row_text(&first).unwrap().state, "paused");
+    let planned = launch(Some(lead));
+    done(planned).unwrap();
     fake.write_job("brief.md", "Release the CLI.");
     fake.write_job("orchestrators.txt", "label=Design\n");
     fake.packets("new");
@@ -174,7 +175,7 @@ fn a_master_shows_its_jobs_and_unread_mail_while_a_stop_drains() {
 
     // The same lead supervises the work after planning. Its live session
     // must not leave a completed set of packets looking like an active build.
-    let resumed = launch();
+    let resumed = launch(Some(planned));
     store.set_job("1", JobField::Status, &"running").unwrap();
     store
         .set_packet("1", "o1", PacketField::Status, &"done")

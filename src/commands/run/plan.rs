@@ -11,6 +11,7 @@ use super::RunOptions;
 use crate::commands::profile;
 use crate::error::Error;
 use crate::store::{PacketRecord, Store};
+use crate::vendors::Interruption::{Context, SessionExpired};
 use crate::vendors::{Effort, Vendor, VendorName};
 
 /// What one run is to do.
@@ -37,6 +38,7 @@ pub(in crate::commands) struct Plan {
     pub(in crate::commands) skills_version: Option<String>,
     pub(in crate::commands) cwd: PathBuf,
     pub(in crate::commands) session: Option<String>,
+    pub(in crate::commands) recovering_worker: bool,
     /// The job and packet folder the run works for, from the caller's
     /// environment or, for a resumed run, from its record; the store names
     /// the packet by its id.
@@ -110,6 +112,11 @@ pub(super) fn plan(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Pl
     // Keep this value through prompt input, delegated decisions and skills.
     // Registering against a new generation would undo a stop and release.
     plan.generation = super::generation(store, plan.job.as_deref())?;
+    if plan.generation.is_some()
+        && let Some(job) = &plan.job
+    {
+        store.require_job_slot(job)?;
+    }
     // Decisions use execute directly. A code-lead may launch only the
     // recorded packet owners and verification or cleanup checkpoints.
     if let Some(job) = from_environment(JOB_VARIABLE)
@@ -204,6 +211,7 @@ fn from_config(cwd: &Path, options: &RunOptions, store: &Store) -> Result<Plan, 
         // The agent works where the command was started, not at the project's top.
         cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(".")))?,
         session: None,
+        recovering_worker: false,
         job: from_environment(JOB_VARIABLE),
         generation: None,
         packet: inherited_packet(store)?,
@@ -256,6 +264,9 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
             ),
         });
     }
+    if let Some(job) = &recorded.job {
+        store.require_latest(job, run)?;
+    }
     if recorded.packet.is_none()
         && let (Some(job), Some(parent)) = (&recorded.job, recorded.parent)
     {
@@ -275,14 +286,26 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
             requested: requested.as_str(),
         });
     }
+    let saved = recorded
+        .session_id
+        .filter(|id| crate::vendors::event::valid_session_id(id));
+    // A managed launch brings its own checkpoint or packet handoff even
+    // when the vendor never identified the preceding conversation.
+    let managed = options.packet_owner.is_some() || options.checkpoint_after.is_some();
     let session = if options.fresh
-        || recorded.interruption == Some(crate::vendors::Interruption::Context)
-        || (recorded.interruption.is_some() && recorded.session_id.is_none())
+        || matches!(recorded.interruption, Some(Context | SessionExpired))
+        || (saved.is_none() && (managed || recorded.interruption.is_some()))
     {
         None
     } else {
-        Some(recorded.session_id.ok_or(Error::NoSession { run })?)
+        Some(saved.ok_or(Error::NoSession { run })?)
     };
+    let cwd = absolute(options.cwd.as_deref().unwrap_or(Path::new(&recorded.cwd)))?;
+    if (recorded.job.is_some() || session.is_some()) && cwd != Path::new(&recorded.cwd) {
+        return Err(Error::CheckRefused {
+            reason: format!("run {run} must resume in its original checkout. Omit --cwd"),
+        });
+    }
     let effort = Effort::from_stored(&recorded.effort).ok_or_else(unknown_vendor)?;
     let given = Chosen {
         vendor,
@@ -291,6 +314,13 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
     };
     let (chosen, overridden) = with_overrides(given, options);
     Ok(Plan {
+        recovering_worker: recorded.interruption.is_some()
+            && recorded.job.is_some()
+            && recorded.step.is_none()
+            && !matches!(
+                recorded.purpose.as_str(),
+                super::ORCHESTRATION | super::CLEAN_ORCHESTRATION
+            ),
         step: recorded.step,
         purpose: recorded.purpose,
         label: options.label.clone().or(recorded.label),
@@ -307,7 +337,7 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
         why: options.why.clone(),
         skills_version: recorded.skills_version,
         // A vendor finds a session by the directory it ran in.
-        cwd: absolute(options.cwd.as_deref().unwrap_or(Path::new(&recorded.cwd)))?,
+        cwd,
         session,
         packet_owner: options.packet_owner,
         checkpoint_after: options.checkpoint_after,

@@ -4,6 +4,20 @@
 use super::{Backend, Store, rows::Row};
 use crate::error::Error;
 
+pub(crate) struct MasterState {
+    pub(crate) id: i64,
+    pub(crate) stopped: bool,
+    pub(crate) job_limit: i64,
+}
+
+pub(super) fn master<R: Row>(row: &R) -> Result<MasterState, R::Error> {
+    Ok(MasterState {
+        id: row.column("id")?,
+        stopped: row.column("stopped")?,
+        job_limit: row.column("job_limit")?,
+    })
+}
+
 #[derive(Debug)]
 pub(crate) struct JobUsage {
     pub first: i64,
@@ -57,10 +71,10 @@ pub(super) fn usage<R: Row>(row: &R) -> Result<(String, JobUsage), R::Error> {
 
 impl Store {
     /// Include masters that have not yet assigned a job.
-    pub(crate) fn master_holds(&self) -> Result<Vec<(i64, bool)>, Error> {
+    pub(crate) fn master_states(&self) -> Result<Vec<MasterState>, Error> {
         match &self.backend {
-            Backend::Sqlite(db) => db.master_holds(),
-            Backend::Postgres(db) => db.master_holds(),
+            Backend::Sqlite(db) => db.master_states(),
+            Backend::Postgres(db) => db.master_states(),
         }
     }
 

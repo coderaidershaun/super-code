@@ -132,7 +132,8 @@ pub(super) fn check_tree(
             ));
         }
     }
-    let gate = Gate::of(store, &packets, base)?;
+    let lock = crate::commands::run::Checkpoint::lock(tree)?;
+    let gate = Gate::of(store, &packets, base, lock)?;
     let project = project_in(tree, place, top);
     let failures = gate.failures(store, &project)?;
     if !failures.is_empty() {

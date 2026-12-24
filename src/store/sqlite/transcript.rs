@@ -4,9 +4,9 @@
 use super::{NOW, Sqlite};
 use crate::error::Error;
 use crate::store::records::stored_count;
+use crate::store::transcript::{RESULT_COLUMNS, RunEnd, recorded, tally_update};
 use crate::vendors::event::{Outcome, Status, Stream};
-use rusqlite::params;
-use std::time::Duration;
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 impl Sqlite {
     /// Appends one normalised event, already encoded as a JSON line.
@@ -21,7 +21,12 @@ impl Sqlite {
             ),
             params![run, body],
         );
-        added.map(|_| ()).map_err(|source| self.failure(source))
+        if added.map_err(|source| self.failure(source))? != 1 {
+            return Err(Error::CheckRefused {
+                reason: format!("run {run} did not record its event"),
+            });
+        }
+        Ok(())
     }
 
     /// Appends one line exactly as the vendor wrote it.
@@ -52,8 +57,8 @@ impl Sqlite {
     /// [`Error::Store`] if SQLite fails.
     pub(in crate::store) fn note_session(&self, run: i64, outcome: &Outcome) -> Result<(), Error> {
         let noted = self.connection.execute(
-            "UPDATE run SET session_id = COALESCE(?2, session_id), model_reported = ?3, \
-             native_session_ids = ?4 WHERE id = ?1",
+            "UPDATE run SET session_id = COALESCE(?2, session_id), model_reported = COALESCE(?3, model_reported), \
+             native_session_ids = COALESCE(NULLIF(?4, '[]'), native_session_ids) WHERE id = ?1 AND status = 'running'",
             params![
                 run,
                 outcome.session_id,
@@ -70,38 +75,52 @@ impl Sqlite {
     /// [`Error::Store`] if SQLite fails.
     pub(in crate::store) fn finish_run(
         &self,
-        run: i64,
-        status: Status,
-        exit_code: Option<i32>,
-        duration: Duration,
-        outcome: &Outcome,
-        result: &str,
-    ) -> Result<(), Error> {
-        let usage = &outcome.usage;
+        end: &RunEnd<'_>,
+    ) -> Result<Option<(Status, String)>, Error> {
+        let RunEnd {
+            run,
+            exit_code,
+            duration,
+            outcome,
+            ..
+        } = *end;
+        let (usage, source) = outcome.counts();
         let duration_ms = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
-        // The vendor's own total, when it gave one, replaces the counts summed
-        // while the run went; when it gave none, those counts stay as they are.
-        let has_total = usage.has_any();
-        let counted = |column: &str, slot: usize| {
-            format!("{column} = CASE WHEN ?14 THEN ?{slot} ELSE {column} END")
-        };
         let failure = |source| self.failure(source);
-        let tx = self.connection.unchecked_transaction().map_err(failure)?;
-        let finished = tx.execute(
+        // Take the writer lock before looking for a concurrent pause.
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
+            .map_err(failure)?;
+        let pause = tx
+            .query_row(
+                "SELECT interruption, EXISTS (SELECT 1 FROM master_job j \
+             JOIN master m ON m.id = j.master WHERE j.job = r.job AND m.stopped) \
+             FROM run r WHERE id = ?1 AND status = 'running'",
+                [run],
+                |row| Ok((row.get::<_, Option<String>>(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(failure)?;
+        let Some((requested, stopped)) = pause else {
+            return tx.query_row(
+                "SELECT r.status, e.body FROM run r JOIN event e ON e.run_id = r.id \
+                 WHERE r.id = ?1 AND json_extract(e.body, '$.type') = 'result' ORDER BY e.seq DESC LIMIT 1",
+                [run],
+                |row| recorded(row),
+            ).optional().map(Option::flatten).map_err(failure);
+        };
+        let terminal = end.resolve(requested.as_deref(), stopped);
+        let result = tx.query_row(
             &format!(
                 "UPDATE run SET ended_at = {NOW}, status = ?2, exit_code = ?3, \
-                 duration_ms = ?4, session_id = COALESCE(?5, session_id), model_reported = ?6, final_message = ?7, \
-                 cost_usd = ?8, interruption = ?15, native_session_ids = ?16, {}, {}, {}, {}, {}, \
-                 tokens_from = CASE WHEN ?14 THEN 'end' ELSE tokens_from END WHERE id = ?1 AND status = 'running'",
-                counted("tokens_input", 9),
-                counted("tokens_output", 10),
-                counted("tokens_cache_read", 11),
-                counted("tokens_cache_write", 12),
-                counted("tokens_reasoning", 13),
+                 duration_ms = ?4, session_id = COALESCE(?5, session_id), model_reported = COALESCE(?6, model_reported), \
+                 final_message = ?7, cost_usd = ?8, interruption = ?15, \
+                 native_session_ids = COALESCE(NULLIF(?16, '[]'), native_session_ids), {} \
+                 WHERE id = ?1 AND status = 'running' RETURNING {RESULT_COLUMNS}",
+                tally_update('?', 9),
             ),
             params![
                 run,
-                status.as_str(),
+                terminal.status.as_str(),
                 exit_code,
                 duration_ms,
                 outcome.session_id,
@@ -113,14 +132,14 @@ impl Sqlite {
                 stored_count(usage.cache_read_tokens),
                 stored_count(usage.cache_write_tokens),
                 stored_count(usage.reasoning_tokens),
-                has_total,
-                outcome.interruption.map(|reason| reason.as_str()),
+                source,
+                terminal.interruption.map(|reason| reason.as_str()),
                 serde_json::json!(outcome.native_session_ids).to_string(),
             ],
-        );
-        if finished.map_err(failure)? == 1 {
-            self.add_event(run, result)?;
-        }
-        tx.commit().map_err(failure)
+            |row| terminal.encode(row),
+        ).map_err(failure)?;
+        self.add_event(run, &result)?;
+        tx.commit().map_err(failure)?;
+        Ok(Some((terminal.status, result)))
     }
 }

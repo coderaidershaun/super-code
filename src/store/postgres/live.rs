@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::{Param, Postgres};
 use crate::error::Error;
-use crate::store::lost::{Loss, STORE_LOST};
+use crate::store::lost::{self, Loss, STORE_LOST};
 use crate::store::records::stored_count;
 use crate::vendors::event::Usage;
 
@@ -26,35 +26,16 @@ impl Postgres {
             let mut stopped = Vec::new();
             let mut cause = None;
             for loss in losses {
-                // The server may have committed both outcome and result
-                // just before its acknowledgement was lost.
-                let active: bool = tx.query_one(
-                    "SELECT status = 'running' OR (status = 'killed' AND ended_at IS NULL) \
-                     FROM run WHERE project = $1 AND id = $2 FOR UPDATE",
-                    &[self.project(), &loss.run],
-                )?.try_get(0)?;
-                if !active {
+                if !self.finish_lost(&mut tx, loss.run, loss.seconds, Some(loss))? {
                     continue;
                 }
                 stopped.push(loss.run.to_string());
                 cause = Some(loss.cause.as_str());
-                tx.execute(
-                    "UPDATE run SET status = 'killed', ended_at = to_timestamp($3) \
-                     WHERE project = $1 AND id = $2",
-                    &[self.project(), &loss.run, &loss.seconds],
-                )?;
-                tx.execute(
-                    "INSERT INTO event (project, run_id, seq, body) \
-                     SELECT $1, $2, COALESCE(MAX(seq), 0) + 1, $3::text::json \
-                     FROM event WHERE project = $1 AND run_id = $2 \
-                     HAVING COUNT(*) FILTER (WHERE body::text = $3) = 0",
-                    &[self.project(), &loss.run, &loss.event],
-                )?;
             }
             let Some(cause) = cause else {
                 return tx.commit();
             };
-            let reason = crate::store::lost::reason(&stopped, cause);
+            let reason = lost::reason(&stopped, cause);
             tx.execute(
                 "INSERT INTO halt (project, code, message) SELECT $1, $2, $3 \
                  WHERE NOT EXISTS (SELECT 1 FROM halt WHERE project = $1 AND code = $2 AND message = $3)",
@@ -62,6 +43,67 @@ impl Postgres {
             )?;
             tx.commit()
         })
+    }
+
+    /// Only a pending note can refine an earlier abandonment. An already
+    /// committed result wins even if the recorder never heard back.
+    fn finish_lost(
+        &self,
+        tx: &mut postgres::Transaction<'_>,
+        run: i64,
+        seconds: f64,
+        note: Option<&Loss>,
+    ) -> Result<bool, postgres::Error> {
+        let sql = format!(
+            "UPDATE run SET status = 'killed', interruption = 'store_lost', \
+             ended_at = GREATEST(started_at, to_timestamp($3)), \
+             duration_ms = GREATEST(0, (EXTRACT(EPOCH FROM to_timestamp($3) - started_at) * 1000)::bigint), \
+             session_id = COALESCE($4, session_id), \
+             tokens_input = COALESCE($6, tokens_input), tokens_output = COALESCE($7, tokens_output), \
+             tokens_cache_read = COALESCE($8, tokens_cache_read), tokens_cache_write = COALESCE($9, tokens_cache_write), \
+             tokens_reasoning = COALESCE($10, tokens_reasoning), tokens_from = COALESCE($11, tokens_from), \
+             cost_usd = COALESCE($12, cost_usd) \
+             WHERE project = $1 AND id = $2 AND (status = 'running' \
+             OR ($5 AND status = 'killed' AND ended_at IS NULL)) RETURNING {}",
+            lost::RESULT_COLUMNS
+        );
+        let session = note.and_then(|loss| loss.session.as_deref());
+        let (usage, source, cost) = note.map(Loss::spend).unwrap_or_default();
+        let Some(row) = tx.query_opt(
+            &sql,
+            &[
+                self.project(),
+                &run,
+                &seconds,
+                &session,
+                &note.is_some(),
+                &stored_count(usage.input_tokens),
+                &stored_count(usage.output_tokens),
+                &stored_count(usage.cache_read_tokens),
+                &stored_count(usage.cache_write_tokens),
+                &stored_count(usage.reasoning_tokens),
+                &source,
+                &cost,
+            ],
+        )?
+        else {
+            // Keep a note for a missing row when a database is being restored.
+            if note.is_some() {
+                tx.query_one(
+                    "SELECT id FROM run WHERE project = $1 AND id = $2",
+                    &[self.project(), &run],
+                )?;
+            }
+            return Ok(false);
+        };
+        let append = "INSERT INTO event (project, run_id, seq, body) \
+                      SELECT $1, $2, COALESCE(MAX(seq), 0) + 1, $3::text::json \
+                      FROM event WHERE project = $1 AND run_id = $2";
+        if let Some(note) = note {
+            tx.execute(append, &[self.project(), &run, &note.event()])?;
+        }
+        tx.execute(append, &[self.project(), &run, &lost::result(&row)?])?;
+        Ok(true)
     }
 
     /// Notes the tokens summed so far from the vendor's report of each model
@@ -107,11 +149,10 @@ impl Postgres {
     /// # Errors
     /// The errors of the store.
     pub(in crate::store) fn kill_lost_run(&self, run: i64, seconds: f64) -> Result<(), Error> {
-        self.execute(
-            "UPDATE run SET status = 'killed', ended_at = to_timestamp($3) \
-             WHERE project = $1 AND id = $2 AND status = 'running'",
-            &[self.project(), &run, &seconds],
-        )
-        .map(|_| ())
+        self.call(|client| {
+            let mut tx = client.transaction()?;
+            self.finish_lost(&mut tx, run, seconds, None)?;
+            tx.commit()
+        })
     }
 }

@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use super::{Backend, NewCheck, PacketRecord, Store};
 use crate::error::Error;
+use crate::vendors::Interruption;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RunStop {
@@ -53,7 +54,54 @@ impl RunStop {
     }
 }
 
+pub(super) fn pausing(run: i64) -> Error {
+    Error::CheckRefused {
+        reason: format!("run {run} is paused and cannot start more agents"),
+    }
+}
+
 impl Store {
+    pub(crate) fn require_unpaused(&self, parent: i64) -> Result<(), Error> {
+        if self.requested_pause(parent)?.is_some() {
+            return Err(pausing(parent));
+        }
+        Ok(())
+    }
+
+    /// Another recorder can lose database access while this connection
+    /// remains healthy. Import its pending halt before allowing another turn.
+    ///
+    /// # Errors
+    /// Returns the recovery note or store error, keeping uncommitted notes.
+    pub fn open_halt(&self) -> Result<Option<super::OpenHalt>, Error> {
+        super::lost::record_lost_runs(self)?;
+        match &self.backend {
+            Backend::Sqlite(db) => db.open_halt(),
+            Backend::Postgres(db) => db.open_halt(),
+        }
+    }
+
+    pub(crate) fn request_pause(&self, run: i64, reason: Interruption) -> Result<(), Error> {
+        let recorded = match &self.backend {
+            Backend::Sqlite(db) => db.request_pause(run, reason.as_str()),
+            Backend::Postgres(db) => db.request_pause(run, reason.as_str()),
+        }?;
+        if recorded {
+            return Ok(());
+        }
+        Err(Error::CheckRefused {
+            reason: format!("run {run} already ended or reported a different interruption"),
+        })
+    }
+
+    pub(crate) fn requested_pause(&self, run: i64) -> Result<Option<Interruption>, Error> {
+        let reason = match &self.backend {
+            Backend::Sqlite(db) => db.requested_pause(run),
+            Backend::Postgres(db) => db.requested_pause(run),
+        }?;
+        Ok(reason.as_deref().and_then(Interruption::from_stored))
+    }
+
     /// A skill lookup can fail before a run has registered. Check its
     /// generation and raise the halt together so a stop cannot slip between.
     pub(crate) fn halt_launch(

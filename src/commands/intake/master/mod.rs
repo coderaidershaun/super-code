@@ -32,6 +32,8 @@ use crate::store::{Assignment, Master, Store};
 Use /super-master in an installed host, or start a master, add one job per independent
 outcome and launch the code-leads. Each supervises its job through verification.
 The interactive master handles approval and delivery decisions.
+A master runs three jobs at a time by default. Re-run master launch when a slot opens.
+Only raise this master's limit after the user approves a specific number of jobs.
 
 Status, wait and resume print a JSON snapshot with each job's next action. None starts
 a vendor. A stop holds all jobs until master resume --release-stop. Run master list to
@@ -67,7 +69,16 @@ enum Action {
         #[arg(long)]
         config: Option<String>,
     },
-    /// Start a detached code-lead to supervise each unstarted assignment
+    /// Set the number of concurrent jobs for this master. Does not launch or stop work
+    Limit {
+        master: i64,
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        count: i64,
+        /// Confirm the user explicitly approved this count. Required above three
+        #[arg(long)]
+        user_approved: bool,
+    },
+    /// Launch unstarted assignments in job order until the master reaches its limit
     Launch {
         master: i64,
         /// Resume just this job's code-lead in its original folder
@@ -201,7 +212,7 @@ pub fn run(cwd: &Path, options: &MasterOptions) -> Result<(), Error> {
             let id =
                 store.create_master(request.trim_end(), &config, &cwd.display().to_string())?;
             let next = format!("super-code master add {id} <LABEL> <ASSIGNMENT>");
-            print_line_to_stdout(&json!({"master":id, "config":config, "next":next}).to_string())
+            print_line_to_stdout(&json!({"master":id, "config":config, "job_limit": Master::DEFAULT_JOB_LIMIT, "next":next}).to_string())
         }
         Action::Add {
             master,
@@ -222,9 +233,18 @@ pub fn run(cwd: &Path, options: &MasterOptions) -> Result<(), Error> {
                 request: read_prompt(request.as_deref(), prompt_file.as_deref())?
                     .trim_end()
                     .to_owned(),
-                config: config.clone().unwrap_or(group.config),
+                config: config.clone().unwrap_or_else(|| group.config.clone()),
             };
-            dispatch::add(cwd, store, &assignment)
+            dispatch::add(store, &group, &assignment)
+        }
+        Action::Limit {
+            master,
+            count,
+            user_approved,
+        } => {
+            let group = load(store, cwd, *master)?;
+            store.set_job_limit(&group, *count, *user_approved)?;
+            status::show(store, &load(store, cwd, *master)?, false)
         }
         Action::Launch {
             master,

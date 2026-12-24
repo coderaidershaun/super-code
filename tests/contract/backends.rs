@@ -308,7 +308,7 @@ fn concurrent_initialization_migrates_once_and_newer_stores_are_refused() {
     let versions = "SELECT version FROM super_code_migration ORDER BY version";
     assert_eq!(
         column::<i32>(&mut client, versions),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
     );
     let projects = "SELECT count(*) FROM project";
     assert_eq!(column::<i64>(&mut client, projects), [1]);
@@ -327,4 +327,79 @@ fn concurrent_initialization_migrates_once_and_newer_stores_are_refused() {
     let refused = fake.super_code(&args).env(env, &url).assert().failure();
     let error = stderr_of(refused.get_output());
     assert_has(&error, &["newer than this super-code knows"]);
+}
+
+#[test]
+fn existing_masters_upgrade_with_three_slots_and_keep_their_assignments() {
+    use super_code::store::{Assignment, DATABASE_FILE, Store, place};
+
+    let pg = server();
+    for url in std::iter::once(None).chain(pg.map(|db| Some(db.new_database("prior_limit")))) {
+        let fake = Fake::without_vendor();
+        let folder = fake.project_file(".super-code");
+        let open = || Store::open(place::locate(&folder, url.as_deref(), None).unwrap()).unwrap();
+        let store = open();
+        let id = store.create_master("Build an app", "default", ".").unwrap();
+        let assignment = Assignment {
+            master: id,
+            request: "Build one part".into(),
+            config: "default".into(),
+            label: "App".into(),
+        };
+        assert!(store.assign_job("7", "jobs/7", &assignment).unwrap());
+        store
+            .set_master_stop(&store.master(id).unwrap().unwrap(), true)
+            .unwrap();
+        drop(store);
+
+        let prior = "ALTER TABLE master DROP COLUMN job_limit;
+                     ALTER TABLE master DROP COLUMN limit_approved_at;
+                     DROP INDEX active_job;
+                     DROP INDEX continued_run;";
+        if url.is_some() {
+            pg.unwrap()
+                .client("prior_limit")
+                .batch_execute(&format!(
+                    "{prior} DELETE FROM super_code_migration WHERE version = 17;"
+                ))
+                .unwrap();
+        } else {
+            rusqlite::Connection::open(folder.join(DATABASE_FILE))
+                .unwrap()
+                .execute_batch(&format!("{prior} PRAGMA user_version = 20;"))
+                .unwrap();
+        }
+        let upgraded = open();
+        let master = upgraded.master(id).unwrap().unwrap();
+        assert_eq!(master.job_limit, 3);
+        assert!(master.limit_approved_at.is_none());
+        assert!(master.stopped);
+        assert_eq!(
+            upgraded.assignments(id).unwrap(),
+            [("7".to_string(), assignment)]
+        );
+        // Future callers must also record the approval when they raise the cap.
+        let unapproved = "UPDATE master SET job_limit = 4";
+        if url.is_some() {
+            let error = pg
+                .unwrap()
+                .client("prior_limit")
+                .batch_execute(unapproved)
+                .unwrap_err();
+            assert_eq!(
+                error.code(),
+                Some(&postgres::error::SqlState::CHECK_VIOLATION)
+            );
+        } else {
+            let error = rusqlite::Connection::open(folder.join(DATABASE_FILE))
+                .unwrap()
+                .execute_batch(unapproved)
+                .unwrap_err();
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation)
+            );
+        }
+        assert_eq!(upgraded.master(id).unwrap().unwrap().job_limit, 3);
+    }
 }

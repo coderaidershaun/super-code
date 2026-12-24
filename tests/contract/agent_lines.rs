@@ -6,11 +6,23 @@ use crate::support::job::{VALIDATION, edit_table, hash_of, project, written};
 use crate::support::streams::claude_stream;
 use crate::support::{Fake, assert_has, wait_until};
 
+// The host can spend longer than the probe deadline on the first launch
+// of a newly written executable. Check the fixture before timing discovery.
+fn install_for_probe(fake: &Fake, binary: &str) {
+    fake.install(binary);
+    let version = std::process::Command::new(fake.path("bin").join(binary))
+        .arg("--version")
+        .output()
+        .expect("start the vendor fixture");
+    assert!(version.status.success(), "{version:?}");
+    assert_eq!(version.stdout, b"fake-cli 9.8.7 (test)\n");
+}
+
 #[test]
 fn vendor_list_includes_versions_proofs_and_purposes() {
     let fake = Fake::without_vendor();
-    fake.install("claude");
-    fake.install("cursor-agent");
+    install_for_probe(&fake, "claude");
+    install_for_probe(&fake, "cursor-agent");
     let expected = "\
 vendor=claude installed=yes version=9.8.7 binary=claude proof=real-run title=\"Claude Code\"
 vendor=codex installed=no version=- binary=codex proof=real-run title=\"Codex CLI\"
@@ -52,7 +64,7 @@ models: super-code vendors <vendor>
 #[test]
 fn vendor_models_group_efforts_and_keep_unknown_catalog_entries() {
     let fake = Fake::without_vendor();
-    fake.install("agy");
+    install_for_probe(&fake, "agy");
     fake.set(
         "models",
         "Fetching available models...\n\

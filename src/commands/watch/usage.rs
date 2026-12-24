@@ -62,13 +62,24 @@ impl WatchData {
         }
         let below = self.below(node);
         for node in std::iter::once(node).chain(below.iter().map(|(child, _)| child)) {
-            if let Node::Run(id) = node
-                && let Some(run) = self.run(*id)
-            {
-                spent.include(Self::own_spent(run));
+            if let Node::Run(id) = node {
+                spent.include(self.agent_spent(*id));
             }
         }
         spent
+    }
+
+    pub(super) fn agent_spent(&self, id: i64) -> Spent {
+        let mut spent = Spent::default();
+        for turn in self.turns(id) {
+            spent.include(Self::own_spent(turn));
+        }
+        spent
+    }
+
+    pub(super) fn active_ms(&self, id: i64) -> i64 {
+        self.turns(id)
+            .fold(0, |ms, run| ms.saturating_add(run.elapsed_ms))
     }
 
     /// What the run itself spent, without the runs below it.

@@ -15,7 +15,7 @@ pub(super) const DEFAULT_TEXT: &str = include_str!("policy.md");
 pub const MAX_WORDS: usize = 2_500;
 
 /// The commands of super-code a policy may name, as `super-code <command>`.
-pub const COMMANDS: [&str; 22] = [
+pub const COMMANDS: [&str; 24] = [
     "init",
     "config",
     "watch",
@@ -24,6 +24,8 @@ pub const COMMANDS: [&str; 22] = [
     "halt",
     "show",
     "sessions",
+    "pause",
+    "downtime",
     "message",
     "reply",
     "inbox",

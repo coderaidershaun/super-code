@@ -1,7 +1,7 @@
 //! Provides the shapes of what the store records and returns, to support two back
 //! ends behind one store so that callers record and read alike whichever holds them.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::vendors::Interruption;
 use serde::Serialize;
@@ -298,6 +298,10 @@ pub fn now_utc() -> String {
     let since = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
+    utc(since)
+}
+
+pub(super) fn utc(since: Duration) -> String {
     let seconds = since.as_secs();
     let days = i64::try_from(seconds / 86_400).unwrap_or(0);
     let of_day = seconds % 86_400;
@@ -378,11 +382,7 @@ pub(super) struct Processes {
 
 impl Processes {
     pub(super) fn abandoned(&self) -> bool {
-        if let Some((host, saved)) = self.boot.as_deref().and_then(|s| s.rsplit_once(':'))
-            && let Some((now, current)) = super::repo::boot().and_then(|s| s.rsplit_once(':'))
-            && host == now
-            && saved != current
-        {
+        if super::repo::rebooted(self.boot.as_deref()) {
             return true;
         }
         !crate::process::alive(self.recorder)
@@ -395,26 +395,6 @@ impl PacketRecord {
     /// The caller must reload mutable state after acquiring the lock.
     pub(crate) fn try_lock(&self) -> Result<Option<std::fs::File>, crate::error::Error> {
         super::place::try_lock_folder(self.dir.as_ref())
-    }
-
-    /// Give simultaneous registrations time to finish. A validation command
-    /// may try to launch a writer while its parent holds the same lock.
-    fn lock(&self) -> Result<std::fs::File, crate::error::Error> {
-        let started = Instant::now();
-        loop {
-            if let Some(file) = self.try_lock()? {
-                return Ok(file);
-            }
-            if started.elapsed() >= Duration::from_secs(2) {
-                return Err(crate::error::Error::CheckRefused {
-                    reason: format!(
-                        "packet {} is busy. Retry after the current operation ends",
-                        self.id
-                    ),
-                });
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
     }
 
     pub(crate) fn changed(&self) -> crate::error::Error {
@@ -430,7 +410,7 @@ impl PacketRecord {
         &self,
         store: &super::Store,
     ) -> Result<std::fs::File, crate::error::Error> {
-        let lock = self.lock()?;
+        let lock = super::place::lock_folder(self.dir.as_ref(), &format!("packet {}", self.id))?;
         if store
             .packet_by_dir(&self.dir)?
             .is_some_and(|now| now.status == self.status && now.run_id == self.run_id)
@@ -452,6 +432,12 @@ pub(super) fn session_busy() -> crate::error::Error {
 #[derive(Serialize, Debug)]
 pub struct Session {
     pub run: i64,
+    #[serde(skip)]
+    pub(crate) started_at: String,
+    #[serde(skip)]
+    pub(crate) ended_at: Option<String>,
+    #[serde(skip)]
+    pub(crate) duration_ms: Option<i64>,
     #[serde(skip)]
     pub(crate) recorder_pid: i64,
     pub parent: Option<i64>,

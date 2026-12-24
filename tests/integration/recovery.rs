@@ -2,6 +2,8 @@
 //! owners keep every agent's work and only retry the unfinished stage.
 
 mod cleanup;
+mod routing;
+mod validation;
 
 use std::fs;
 
@@ -73,15 +75,26 @@ fn quota_pauses_do_not_spend_retries_or_relaunch_completed_siblings() {
         &waited,
         &[
             "o1 status=paused run=1",
-            "capacity",
+            "claude failed session=",
+            "interruption=capacity",
             "owner-one",
-            "super-code packets start 1",
+            "super-code downtime 1",
+            "super-code packets start 1 --fresh",
         ],
     );
     fake.rejects(&["packets", "merge", "1"], "paused");
     let second = fake.start_job();
     assert_eq!(first[1], second[1]);
     assert_eq!(fake.record("3")["resumed_from"], 1);
+    assert_has(
+        &fake.call(3).1,
+        &[
+            "Continue the same packet",
+            "super-code downtime 1",
+            "super-code pause database",
+            "super-code run --resume",
+        ],
+    );
     assert!(
         fake.call(3)
             .0
@@ -133,6 +146,13 @@ fn a_spent_sibling_does_not_prevent_resuming_an_owner_in_a_fresh_session() {
             "packets start 1",
         ],
     );
+    let saved = report(&fake, &["resume", "1"]);
+    assert_eq!(saved["stage"], "paused");
+    assert_eq!(saved["next"], "super-code packets start 1");
+    assert_has(
+        &fake.stdout_of(&["watch", "--once"]),
+        &["job=1 status=paused", "o1:unfinished,o2:paused"],
+    );
     fake.set("act", "true");
     let next = packets_of(&fake.stdout_of(&["packets", "start", "1", "--fresh"]));
     fake.wait_for_runs_to_end();
@@ -143,6 +163,11 @@ fn a_spent_sibling_does_not_prevent_resuming_an_owner_in_a_fresh_session() {
     assert_eq!(fake.record("5")["resumed_from"], 4);
     assert!(!fake.call(5).0.iter().any(|s| s == "--resume"));
     assert!(fake.stdout_of(WAIT).contains("o2 status=unfinished"));
+    let spent = report(&fake, &["resume", "1"]);
+    assert_eq!(spent["stage"], "blocked");
+    assert!(spent["next"].is_null());
+    fake.rejects(&["packets", "start", "1"], "2 orchestrators");
+    assert_eq!(fake.calls(), 5);
 }
 
 #[test]
@@ -267,13 +292,14 @@ esac"#,
 }
 
 #[test]
-fn an_interrupted_child_pauses_its_unfinished_owner_but_not_the_next_attempt() {
+fn an_interrupted_child_stops_blocking_its_owner_after_the_worker_continues() {
     let fake = packet();
     fake.set(
         "act",
         r#"case "$SUPER_CODE_RUN" in
     1) super-code run --tier standard "write greetings" > "$FAKE_STATE/worker" ;;
     2) echo started > draft ;;
+    3) super-code run --resume 2 </dev/null > "$FAKE_STATE/resumed" ;;
 esac"#,
     );
     fake.set("stdout-2", QUOTA);
@@ -287,6 +313,7 @@ esac"#,
         "started\n"
     );
     assert!(fake.stdout_of(WAIT).contains("status=unfinished"));
+    assert_eq!(fake.record("4")["resumed_from"], 2);
 }
 
 #[test]

@@ -50,7 +50,9 @@ Messages are cooperative. Check that the worker acted on a correction. If an urg
 
 Before relaunching, read `super-code sessions <JOB>`. Inspect finished workers with `super-code show <RUN>` and partial results with `super-code show <RUN> --events`. Check unread messages, `git status` and each separate tree. Merge selected results with `super-code tree merge <PATH>`. Wait for writers before `super-code check done`.
 
-If a worker hits a provider limit, report its run number, paths and pending check. Stop that attempt. Keep the tree. A quota needs time to reset. Once available, the lead runs `super-code packets start <JOB>` then `super-code packets wait <JOB>`. Resume only outstanding work. A full context starts fresh. For an expired session add `--fresh` to `run --resume` and pass the evidence and next action.
+If a dependency blocks your work, preserve the files and call `super-code pause database` for an unavailable project database. Other reasons are `access`, `network`, `capacity` and `unavailable`. The call requests the end of your turn. Give no credentials or diagnostic text. Provider interruptions are recorded automatically.
+
+If a worker pauses, report its run number, paths and pending check. Read `super-code downtime <JOB>` and wait for the cause to be fixed. The lead runs `super-code packets start <JOB>` then `super-code packets wait <JOB>`. The packet owner resumes the worker from the latest run with `super-code run --resume <RUN> --summary`. Only supply a follow-up prompt for changed instructions. Keep the checkout. A full context or a lost session uses a fresh context linked to the earlier work. Never start another writer to replace a paused one.
 
 For interruptions during preparation, repair or cleanup, rerun `super-code packets ready <JOB>`, `super-code packets verify <JOB>` or `super-code clean <JOB>` respectively. Preserve pending edits and checkpoints.
 

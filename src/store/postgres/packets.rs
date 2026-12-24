@@ -85,7 +85,12 @@ impl Postgres {
         })
     }
 
-    fn require_change(&self, job: &str, sql: &str, values: &[Param<'_>]) -> Result<(), Error> {
+    pub(super) fn require_change(
+        &self,
+        job: &str,
+        sql: &str,
+        values: &[Param<'_>],
+    ) -> Result<(), Error> {
         if self.change(sql, values)? == 0 {
             return Err(RunStop::Request.refusal(job));
         }
@@ -227,21 +232,6 @@ impl Postgres {
         )
     }
 
-    /// Records the person's confirmation of a job.
-    ///
-    /// # Errors
-    /// The errors of the store.
-    pub(in crate::store) fn confirm_job(
-        &self,
-        id: &str,
-        hash: &str,
-        said: &str,
-    ) -> Result<(), Error> {
-        let sql = "UPDATE job SET status = 'confirmed', confirmed_hash = $3, said = $4 \
-                   WHERE project = $1 AND id = $2 AND status <> 'stopped'";
-        self.require_change(id, sql, &[self.project(), &id, &hash, &said])
-    }
-
     /// # Errors
     /// The errors of the store.
     pub(in crate::store) fn add_packet(
@@ -315,22 +305,6 @@ impl Postgres {
                    WHERE project = $1 AND job = $2 AND id = $3";
         let values: [Param<'_>; 5] = [self.project(), &job, &id, &hash, fit];
         self.execute(sql, &values).map(|_| ())
-    }
-
-    /// Records the validation the person confirmed, and marks the packet confirmed.
-    ///
-    /// # Errors
-    /// The errors of the store.
-    pub(in crate::store) fn confirm_packet(
-        &self,
-        job: &str,
-        id: &str,
-        validation_hash: &str,
-    ) -> Result<(), Error> {
-        let sql = "UPDATE packet SET status = 'confirmed', validation_hash = $4 \
-                   WHERE project = $1 AND job = $2 AND id = $3 AND status <> 'stopped' \
-                   AND EXISTS (SELECT 1 FROM job WHERE project = $1 AND id = $2 AND status <> 'stopped')";
-        self.require_change(job, sql, &[self.project(), &job, &id, &validation_hash])
     }
 
     /// Records one result and returns its id.

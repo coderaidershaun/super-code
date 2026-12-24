@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 use crate::halt;
-use crate::packets::runner::{Place, run_check};
+use crate::packets::runner::{Place, run_locked};
 use crate::packets::validation::{Check, Level};
 use crate::store::{PacketRecord, Store};
 
@@ -20,6 +20,8 @@ struct Gated {
 /// command, and each negotiable with a command that passed on the merged tree,
 /// so that no change loses what the validated commit had.
 pub(super) struct Gate {
+    /// The directory lock the command and its validation guard must share.
+    pub(super) lock: std::fs::File,
     checks: Vec<Gated>,
     base: String,
     /// The musts no program can run again: the orchestrators' word.
@@ -30,8 +32,14 @@ impl Gate {
     /// # Errors
     /// The halt `packet-missing` when a validation file cannot be read, and the
     /// errors of the store.
-    pub(super) fn of(store: &Store, packets: &[PacketRecord], base: &str) -> Result<Gate, Error> {
+    pub(super) fn of(
+        store: &Store,
+        packets: &[PacketRecord],
+        base: &str,
+        lock: std::fs::File,
+    ) -> Result<Gate, Error> {
         let mut gate = Gate {
+            lock,
             checks: Vec::new(),
             base: base.to_owned(),
             by_word: 0,
@@ -89,7 +97,7 @@ impl Gate {
                 ),
             ];
             let place = Place { tree, env: &env };
-            let outcome = run_check(&gated.check, &place).map_err(|error| {
+            let outcome = run_locked(&gated.check, &place, &self.lock).map_err(|error| {
                 let message = format!(
                     "{}: {} cannot run in the clean-up: {error}",
                     gated.packet, gated.check.id

@@ -1,5 +1,5 @@
-//! Provides detached owner launches, to support packet recovery so that a
-//! new owner inherits the worktree, original brief and earlier sessions.
+//! Provides detached owner launches, to support packet recovery so that an
+//! interrupted owner keeps its worktree, original brief and earlier sessions.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,17 +17,20 @@ const PROMPT_FILE: &str = "prompt.md";
 const EARLIER: &str = "\n\nAn earlier orchestrator of this job ended before `super-code check done` \
      accepted its work. Its work so far is in your worktree: read it (`git status`, `git diff`) \
      and carry on from it.";
+const PAUSED: &str = "\n\nContinue the same packet after an interruption. Inspect `git status`, \
+     `git diff` and `super-code check list` before acting. Keep the recorded pattern and round. \
+     Resume an interrupted worker from its latest run with `super-code run --resume <RUN> --summary`. Give new text only to change the instructions. \
+     Add `--fresh` only when the saved session cannot continue. Preserve completed workers' results.";
 
 /// The fixed text every orchestrator gets after its fitted job: the limits
 /// super-code holds, then the policy, which says how to orchestrate. The
 /// orchestrator writes none of the work, so the judge is never its author.
-fn fixed_text(
-    packet: &PacketRecord,
-    brief: &Path,
-    tree: &Path,
-    (policy, again): (&str, bool),
-) -> String {
-    let earlier = if again { EARLIER } else { "" };
+fn fixed_text(packet: &PacketRecord, brief: &Path, tree: &Path, policy: &str) -> String {
+    let earlier = match packet.run_id {
+        None => "",
+        Some(_) if packet.status == "paused" => PAUSED,
+        Some(_) => EARLIER,
+    };
     format!(
         "\
 ## How this job runs
@@ -41,10 +44,10 @@ Files:
 
 Rules:
 - [ ] Start every agent with `super-code run`, as the policy below says. Do not use the sub-agent tool of your own harness.
-- [ ] Record your pattern once, before the first agent: `super-code check pattern <pattern> --step <n> --reason \"<why>\"`, where n is the number of the step of `## Choose` that settled it.
+- [ ] If no pattern is recorded, run `super-code check pattern <pattern> --step <n> --reason \"<why>\"` once before the first agent. Use the number of the step of `## Choose` that settled it.
 
 Loop:
-1. Read `super-code sessions <JOB> --include-lead` and `super-code show <RUN>` for prior results. Start or resume only outstanding work.
+1. Read `super-code sessions {job} --include-lead` and `super-code show <RUN>` for prior results. Start or resume only outstanding work.
 2. When they end, run `super-code check run`. Super-code runs every check that has a command.
 3. For each check without a command, read the work. IF it passes, THEN run `super-code check pass <ID> --evidence \"<path:line, or command and output>\"`.
 4. IF a must fails, THEN give the failure back, as the policy says. Go to step 2.
@@ -53,7 +56,8 @@ Loop:
 Do this loop UNTIL `super-code check done` accepts the job, OR a must is blocked.
 
 Stops:
-- IF a provider limit interrupts work, THEN keep every checkout and report the run ID, paths and remaining check. Stop without retrying or blocking a must.
+- IF a required dependency prevents you from continuing, THEN report pending work and preserve edits first. Run `super-code pause database` for a database outage or use `access`, `network`, `capacity` or `unavailable` for the matching cause. This ends your turn.
+- IF a worker pauses or a provider limit interrupts work, THEN inspect `super-code downtime {job}`, keep every checkout and report the run ID, paths and remaining check. Stop without retrying or blocking a must.
 - IF you know that a must cannot pass, THEN run `super-code check block <ID> --reason \"<why>\"`, and stop. The loop.on_block setting determines whether other packets stop too.
 - IF super-code says that a must is blocked, THEN stop.
 - IF super-code prints a line that starts with `super-code HALT:`, THEN stop at once, and end with that line.
@@ -66,6 +70,7 @@ When `super-code check done` accepts the job, end with the report the policy ask
 
 {policy}",
         packet = packet.dir,
+        job = packet.job,
         brief = brief.display(),
         tree = tree.display(),
         policy = policy.trim_end(),
@@ -83,7 +88,6 @@ pub(super) fn start_one(
     base: &str,
 ) -> Result<i64, Error> {
     let dir = PathBuf::from(&packet.dir);
-    let again = packet.run_id.is_some();
     let io = |path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { path, source }
@@ -93,9 +97,9 @@ pub(super) fn start_one(
     let mut prompt = format!(
         "{}\n\n{}",
         fitted.trim_end(),
-        fixed_text(packet, &brief, tree, (launch.policy, again))
+        fixed_text(packet, &brief, tree, launch.policy)
     );
-    if again {
+    if packet.run_id.is_some() {
         prompt.push_str(&handoff(store, packet)?);
     }
     let prompt_path = dir.join(PROMPT_FILE);
@@ -108,8 +112,7 @@ pub(super) fn start_one(
         .arg(format!("--packet-owner={}", packet.run_id.unwrap_or(0)));
     if let Some(previous) = packet.run_id {
         command.arg("--resume").arg(previous.to_string());
-        let prior = store.run(Some(previous))?;
-        if launch.fresh || packet.status != "paused" || prior.session_id.is_none() {
+        if launch.fresh || packet.status != "paused" {
             command.arg("--fresh");
         }
     } else {

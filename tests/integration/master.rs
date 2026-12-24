@@ -1,6 +1,8 @@
 //! Provides multi-job trials, to support master recovery so that vendor changes,
 //! lost replies and repeated commands never duplicate a job or an active turn.
 
+mod limits;
+
 use crate::support::{Fake, assert_has, database, events, job, rejected, wait_until};
 use serde_json::Value;
 
@@ -214,7 +216,7 @@ negotiable: []
 YAML
     super-code packets ready 1
     super-code packets start 1
-    super-code packets wait 1 --timeout 60
+    super-code packets wait 1
     super-code resume 1 | grep -q '"stage":"merge"'
     touch "$FAKE_STATE/collected" ;;
   4)
@@ -270,8 +272,20 @@ fn code_lead_supervises_a_nested_job_recovers_after_collection_and_returns_deliv
     }
     fake.set("stdout-1", r#"{"type":"result","is_error":true,"result":"context window exceeded","session_id":"lead-a"}"#);
     fake.stdout_of(LAUNCH);
-    let wait = &["master", "wait", "1", "--timeout", "70"];
-    let paused = report(&fake, wait);
+    // The master polls while its lead runs. A timeout is a progress report,
+    // even if the host took longer than one poll to start a nested CLI.
+    let wait_for_action = || {
+        for _ in 0..10 {
+            let snapshot = report(&fake, &["master", "wait", "1", "--timeout", "30"]);
+            if snapshot["reason"] != "timeout" {
+                return snapshot;
+            }
+            assert_eq!(snapshot["active_jobs"], 1, "{snapshot}");
+        }
+        panic!("the lead never handed control back to the master")
+    };
+    let paused = wait_for_action();
+    assert_eq!(paused["reason"], "attention", "{paused}");
     let trace = || fake.read_state("trace");
     assert!(
         fake.path("state/collected").is_file(),
@@ -284,6 +298,8 @@ fn code_lead_supervises_a_nested_job_recovers_after_collection_and_returns_deliv
         "super-code master launch 1 --retry 1"
     );
     fake.stdout_of(&["master", "launch", "1", "--retry", "1", "--fresh"]);
+    let handoff = wait_for_action();
+    assert_eq!(handoff["reason"], "mail", "{handoff}");
     fake.wait_for_runs_to_end();
     let ready = report(&fake, RESUME);
     let job = &ready["jobs"][0];
@@ -299,7 +315,7 @@ fn code_lead_supervises_a_nested_job_recovers_after_collection_and_returns_deliv
     fake.rejects(&["master", "launch", "1", "--retry", "1"], "ended");
     fake.stdout_of(&["inbox", "--lead", "1"]);
     fake.stdout_of(&["packets", "finish", "1", "merge"]);
-    assert_eq!(report(&fake, wait)["state"], "finished");
+    assert_eq!(wait_for_action()["state"], "finished");
     assert_eq!(fake.read("hello.sh"), "echo hello-world\n");
     assert_eq!(fake.git("worktree list").lines().count(), 1);
     assert_eq!(fake.calls(), 9);

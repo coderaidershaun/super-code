@@ -45,15 +45,23 @@ impl InstallOptions {
 /// Fingerprints of complete previous entries. Even one changed byte
 /// protects a project's customized instructions from automatic replacement.
 fn previous_entry(path: &str, text: &str) -> bool {
-    let expected = match path {
-        crate::vendors::AGENTS_SKILL_PATH => [
+    let expected: &[&str] = match path {
+        crate::vendors::AGENTS_SKILL_PATH => &[
+            "f23ee867f171a78cc194bd67ec67f866e61674bd2c6566a6cd5164f91f23c149",
             "23efae5da57b33f35537e43c2e4cbc5b1bc4c6848599e4644768d897766f69c3",
             "c577ebac15d42e12a1fe5194002502b02962fca6e0e3694457e7a140cc3f967b",
         ],
-        ".claude/commands/super-code.md" => [
+        ".claude/commands/super-code.md" => &[
+            "c9bc12ef0de223765ad5c14b0a88e7e624d5172aa99336ccced1e5e4f7de4576",
             "d68af11de344c8fadde9b8684fc1def070c964dac0c0d8003460648b5b14c7b3",
             "0430f27cb19ad8ee45ac6b44ad46721d5fe64d2ae2359824535f7c75eceeb54b",
         ],
+        crate::vendors::AGENTS_MASTER_PATH => {
+            &["ed16ec46befa8860415429c3ba105227c035603db6388c2d310aa3f1d05233ba"]
+        }
+        ".claude/commands/super-master.md" => {
+            &["49e2a5ac3ea31ee9c1778eb2f89ed6cb0ed1fb6b005f82bef857525c1a5e3c88"]
+        }
         _ => return false,
     };
     expected.contains(&crate::packets::sha256(text.as_bytes()).as_str())

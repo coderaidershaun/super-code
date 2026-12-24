@@ -55,22 +55,6 @@ pub(super) fn overlaps(left: &Path, right: &Path) -> bool {
     left.starts_with(right) || right.starts_with(left)
 }
 
-/// A resumed worker can finish after the first call hit a limit. The
-/// newest unresolved interruption is the one that needs attention.
-pub(in crate::commands) fn interrupted<'a>(runs: &[&'a Session]) -> Option<&'a Session> {
-    let mut finished = HashSet::new();
-    for &run in runs.iter().rev() {
-        if run.status == "completed" || finished.contains(&run.run) {
-            if let Some(previous) = run.resumed_from {
-                finished.insert(previous);
-            }
-        } else if run.interruption.is_some() {
-            return Some(run);
-        }
-    }
-    None
-}
-
 /// A managed code-lead supervises this job from its project root. It
 /// never writes in a build or cleanup checkout.
 pub(in crate::commands) fn is_lead(run: &Session) -> bool {
@@ -106,7 +90,7 @@ pub(in crate::commands) fn handoff(store: &Store, packet: &PacketRecord) -> Resu
          Review earlier reports with `super-code show <RUN>` and partial work with `super-code show <RUN> --events`. \
          Read pending notes with `super-code inbox --peek <RUN>`. Run `super-code check list`. \
          Preserve finished work, including separate writer trees. Inspect each and use `super-code tree merge <PATH>` for outstanding changes. \
-         Resume only unfinished workers with `super-code run --resume <RUN> <PROMPT>`. Keep the recorded pattern if already chosen.\n\nRecent runs, newest first\n",
+         Continue interrupted workers with `super-code run --resume <RUN> --summary`. Give new text only to change the instructions. Keep the recorded pattern if already chosen.\n\nRecent runs, newest first\n",
         packet.id, packet.job
     );
     for run in sessions
@@ -133,7 +117,9 @@ pub(in crate::commands) fn writers_idle(
     trees: &[&Path],
 ) -> Result<(), Error> {
     store.close_abandoned_runs()?;
-    for run in store.sessions(&packet.job)? {
+    let sessions = store.sessions(&packet.job)?;
+    super::packet_work(&sessions, &packet.id).require_resolved()?;
+    for run in sessions {
         if run.status == "running"
             && run.packet.as_deref() == Some(&packet.id)
             && Some(run.run) != packet.run_id
