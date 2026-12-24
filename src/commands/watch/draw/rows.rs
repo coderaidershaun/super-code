@@ -76,9 +76,14 @@ fn columns(inner: u16, home: bool, model_width: u16) -> Vec<(Column, u16)> {
             room -= needs;
         }
     }
-    if room >= NAME_MOST + DETAIL_LEAST + COLUMN_SPACING {
-        kept.push((Column::Detail, room - NAME_MOST - COLUMN_SPACING));
-        room = NAME_MOST;
+    let name = if home {
+        NAME_MOST
+    } else {
+        room.saturating_sub(23).clamp(30, NAME_MOST)
+    };
+    if room >= name + DETAIL_LEAST + COLUMN_SPACING {
+        kept.push((Column::Detail, room - name - COLUMN_SPACING));
+        room = name;
     }
     kept.push((Column::Name, room));
     let order = [
@@ -241,6 +246,7 @@ fn empty_note(data: &WatchData, nav: &Nav) -> &'static str {
 
 pub(super) fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &Nav) {
     let rows = &nav.rows;
+    let framed = area.height >= 5;
     let title = match nav.current() {
         None if !data.activity.members.is_empty() || !data.activity.empty_masters.is_empty() => {
             "Masters, jobs and runs"
@@ -266,11 +272,18 @@ pub(super) fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &N
             .style(theme::dim().add_modifier(Modifier::ITALIC))
             .centered()
             .wrap(Wrap { trim: true });
-        frame.render_widget(paragraph.block(block), area);
+        frame.render_widget(
+            if framed {
+                paragraph.block(block)
+            } else {
+                paragraph
+            },
+            area,
+        );
         return;
     }
     let selected = nav.index();
-    let room = usize::from(area.height.saturating_sub(3)).max(1);
+    let room = usize::from(if framed { area.height - 3 } else { area.height }).max(1);
     if rows.len() > 1 {
         block = block.title_top(
             Line::styled(format!(" {} / {} ", selected + 1, rows.len()), theme::id())
@@ -293,8 +306,7 @@ pub(super) fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &N
     if let Node::Run(id) = rows[selected].node
         && let Some(run) = data.current(id)
     {
-        let name = run.label.as_deref().unwrap_or(&run.purpose);
-        let hint = format!(" {} · {name} ", data.activity.turn_label(run.run));
+        let hint = format!(" {} ", data.run_hint(run));
         block = block.title_bottom(Line::styled(
             ellipsis(&hint, hint_width.saturating_sub(preview_key.len())),
             theme::id(),
@@ -315,7 +327,7 @@ pub(super) fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &N
         .min(18) as u16;
     // Two borders, two of padding and the selection mark.
     let columns = columns(
-        area.width.saturating_sub(6),
+        area.width.saturating_sub(if framed { 6 } else { 2 }),
         matches!(nav.current(), None | Some(Node::Master(_))),
         model_width,
     );
@@ -347,14 +359,17 @@ pub(super) fn draw_rows(frame: &mut Frame, area: Rect, data: &WatchData, nav: &N
         .iter()
         .map(|(_, width)| Constraint::Length(*width))
         .collect();
-    let header: Vec<&str> = columns.iter().map(|(column, _)| column.header()).collect();
-    let table = Table::new(table_rows, widths)
-        .header(Row::new(header).style(theme::header()))
-        .block(block)
+    let mut table = Table::new(table_rows, widths)
         .column_spacing(COLUMN_SPACING)
         .row_highlight_style(theme::selected_row())
         .highlight_symbol(Text::from(Span::styled("▌ ", theme::accent())))
         .highlight_spacing(HighlightSpacing::Always);
+    if framed {
+        let header = columns.iter().map(|(column, _)| column.header());
+        table = table
+            .header(Row::new(header).style(theme::header()))
+            .block(block);
+    }
     let mut table_state = TableState::default().with_selected(Some(selected - start));
     frame.render_stateful_widget(table, area, &mut table_state);
 }

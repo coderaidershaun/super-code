@@ -92,8 +92,10 @@ pub(super) fn selected_text() -> Style {
 /// The glyph and style of a job's status, from its folder to its clean-up.
 pub(super) fn job_status(status: &str) -> (&'static str, Style) {
     match status {
-        "running" | "reviewing" => ("▶", fg(AMBER).add_modifier(Modifier::BOLD)),
-        "ready" | "wrapping_up" => ("◇", fg(AMBER)),
+        "running" | "cleaning" | "reviewing" | "delivering" => {
+            ("▶", fg(AMBER).add_modifier(Modifier::BOLD))
+        }
+        "ready" | "wrapping_up" | "to clean" | "to review" | "to deliver" => ("◇", fg(AMBER)),
         "busy" => ("◇", fg(ORANGE)),
         "created" | "planning" => ("○", fg(SLATE)),
         "session" | "interactive session" => ("◎", fg(LAVENDER)),
@@ -102,7 +104,7 @@ pub(super) fn job_status(status: &str) -> (&'static str, Style) {
         "verified" | "built" | "jobs done" => ("✓", fg(GREEN)),
         "finished" => ("★", fg(MINT).add_modifier(Modifier::BOLD)),
         "stopped" | "blocked" | "pausing" | "unavailable" | "paused" | "stopping" | "orphaned"
-        | "failed" | "unapplied" | "halted" | "partial" | "missing" => {
+        | "failed" | "prep failed" | "unapplied" | "halted" | "partial" | "missing" => {
             ("■", fg(ORANGE).add_modifier(Modifier::BOLD))
         }
         "assigned" | "review" | "revise" | "attention" => ("◇", fg(AMBER)),
@@ -119,7 +121,8 @@ pub(super) fn run_status(status: &str) -> (&'static str, Style) {
         "wrapping_up" => job_status(status),
         "failed" => ("✗", fg(RED).add_modifier(Modifier::BOLD)),
         "killed" | "orphaned" => ("✗", fg(RED)),
-        "stopping" | "pausing" | "paused" => ("■", fg(ORANGE)),
+        "stopping" | "stopped" | "pausing" | "paused" | "halted" => ("■", fg(ORANGE)),
+        "retried" => ("↻", dim()),
         _ => ("?", dim()),
     }
 }

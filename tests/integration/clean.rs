@@ -1,6 +1,8 @@
 //! Provides cleanup and coverage scenarios, to support gated changes
 //! so that each kept commit passes the checks and accounts for every removed test.
 
+mod standards;
+
 use crate::support::job::{VALIDATION, act, edit_table, started, started_with_mode, with_remote};
 use crate::support::{Fake, assert_has, rejected};
 use std::fs;

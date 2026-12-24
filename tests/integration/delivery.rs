@@ -1,6 +1,8 @@
 //! Provides delivery scenarios against real Git repositories and an isolated gh,
 //! to support safe delivery so that only a checked result leaves the job.
 
+mod first;
+
 use std::fs;
 use std::path::Path;
 
@@ -119,7 +121,17 @@ fn cleanup_removes_writers_preserves_unrelated_trees_and_waits_for_late_edits() 
     fake.merge_work(&packets, "out.txt", "hello\n");
     let late = packets[0].1.join("late.md");
     fs::write(&late, "late edit").unwrap();
-    fake.rejects(VERIFY, "new work on refs/heads/super-code/1/o1");
+    let refusal = "new work on refs/heads/super-code/1/o1";
+    fake.rejects(VERIFY, refusal);
+    let failed = || {
+        assert_has(
+            &fake.stdout_of(&["watch", "--once"]),
+            &["status=delivery_failed", refusal, "super-code clean 1"],
+        );
+    };
+    failed();
+    fake.rejects(&["clean", "1"], refusal);
+    failed();
     assert_eq!(fs::read_to_string(&late).unwrap(), "late edit");
     assert_eq!(fake.git("show super-code/1/result:writer"), "ok");
     let files = fake.git("ls-tree -r --name-only super-code/1/result");
@@ -133,6 +145,10 @@ fn cleanup_removes_writers_preserves_unrelated_trees_and_waits_for_late_edits() 
         assert_has(&fake.stdout_of(&["clean", "1"]), &[expected]);
         assert_eq!(calls, fake.calls(), "resume without additional agents");
     }
+    assert_eq!(
+        fake.query::<String>("SELECT status FROM clean_step WHERE step='prepare-error'"),
+        ["resolved"]
+    );
     assert_eq!(fake.git("worktree list").lines().count(), 2);
     assert!(!Path::new(path).exists());
     assert_eq!(fake.read(draft), "mine");
@@ -148,6 +164,14 @@ fn verification_rejects_a_result_that_depends_on_private_files() {
     );
     let fake = merged(&validation, &[]);
     fake.rejects(VERIFY, "failed checks without private working files");
+    assert_has(
+        &fake.stdout_of(&["watch", "--once"]),
+        &[
+            "job=1 status=delivery_failed",
+            "failed checks without private working files",
+            "super-code clean 1",
+        ],
+    );
     assert_eq!(fake.git("show super-code/1/merged:out.txt"), "hello\n");
     assert_eq!(fake.git("branch --list super-code/1/result"), "");
     assert_eq!(fake.git("worktree list").lines().count(), 4);

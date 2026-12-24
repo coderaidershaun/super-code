@@ -23,6 +23,31 @@ pub(in crate::commands::packets) struct Ran {
     pub(in crate::commands::packets) attempts: Vec<i64>,
 }
 
+/// Owner retries inherit the worker cap. An interrupted worker can still
+/// finish its original assignment, and fitting a prompt costs no worker slot.
+pub(in crate::commands) fn require_worker_slot(
+    workers: &[&Session],
+    most: usize,
+) -> Result<(), Error> {
+    let started = workers
+        .iter()
+        .filter(|worker| {
+            worker.interruption.is_none()
+                && worker.step.as_deref() != Some(crate::commands::decision::step::FIT_PROMPT)
+        })
+        .count();
+    if started < most {
+        return Ok(());
+    }
+    Err(Error::CheckRefused {
+        reason: format!(
+            "the clean-up has started {started} runs, the most clean.max_runs allows. \
+             If another worker is required, ask the project owner to raise clean.max_runs \
+             in config-orchestration.yaml before retrying cleanup"
+        ),
+    })
+}
+
 fn outcome(pending: &Checkpoint, sessions: &[Session]) -> Result<Option<Ran>, Error> {
     let turns = pending.turns(sessions);
     let Some(last) = turns.last() else {
@@ -66,6 +91,7 @@ pub(in crate::commands::packets) struct Setting<'a> {
     pub(in crate::commands::packets) base: &'a str,
     /// Where the run's prompt, output and errors are kept.
     pub(in crate::commands::packets) folder: &'a Path,
+    pub(in crate::commands::packets) outstanding: Option<String>,
 }
 
 /// Runs one agent turn to its end and returns its record. Its prompt, output
@@ -77,33 +103,11 @@ pub(in crate::commands::packets) struct Setting<'a> {
 /// skill or vendor missing, a refused model), and the errors of files and the store.
 pub(super) fn run_agent(
     cleanup: &Cleanup<'_>,
-    name: &str,
-    purpose: &str,
-    prompt: &str,
-    seconds: u64,
-) -> Result<Ran, Error> {
-    run_agent_in(
-        cleanup,
-        &cleanup.tree,
-        name,
-        (purpose, None),
-        prompt,
-        seconds,
-    )
-}
-
-/// As [`run_agent`], in the worktree `tree` instead of the job's merged one,
-/// recorded with the workflow's `step` when it has one.
-///
-/// # Errors
-/// As [`run_agent`].
-pub(super) fn run_agent_in(
-    cleanup: &Cleanup<'_>,
     tree: &Path,
     name: &str,
-    (purpose, step): (&str, Option<&str>),
+    purpose: (&str, Option<&str>),
     prompt: &str,
-    seconds: u64,
+    outstanding: Option<String>,
 ) -> Result<Ran, Error> {
     let setting = Setting {
         place: cleanup.place,
@@ -112,15 +116,16 @@ pub(super) fn run_agent_in(
         top: &cleanup.top,
         base: &cleanup.base,
         folder: &cleanup.folder,
+        outstanding,
     };
     let label = format!("clean {name} of job {}", cleanup.place.job);
     run_in(
         &setting,
         tree,
         (name, &label),
-        (purpose, step),
+        purpose,
         prompt,
-        seconds,
+        cleanup.settings.minutes * 60,
     )
 }
 
@@ -165,8 +170,8 @@ pub(in crate::commands::packets) fn run_in(
             // If the caller died after its agent finished, collect the
             // existing result rather than running that agent twice.
             match outcome(&saved, &sessions) {
-                Ok(Some(completed)) => return Ok(completed),
-                Ok(None) | Err(Error::Paused { .. }) => saved,
+                Ok(Some(completed)) if cleanup.outstanding.is_none() => return Ok(completed),
+                Ok(_) | Err(Error::Paused { .. }) => saved,
                 Err(error) => return Err(error),
             }
         }
@@ -203,6 +208,9 @@ pub(in crate::commands::packets) fn run_in(
              `super-code show <RUN>` to review their results, `super-code inbox --peek <RUN>` for pending notes and `git status` for edits. \
              Preserve existing edits and finish only outstanding work.\n", previous.run
         ));
+        if let Some(outstanding) = &cleanup.outstanding {
+            prompt.push_str(outstanding);
+        }
     } else {
         command.args(["--purpose", purpose, "--config", cleanup.config]);
         if let Some(step) = step {

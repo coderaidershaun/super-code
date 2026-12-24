@@ -262,6 +262,7 @@ It gives each kind of work a vendor, a model and an effort. Check that you are h
                 "super-code inbox --lead",
                 "super-code reply",
                 "super-code packets verify",
+                "local_only",
             ],
         );
         assert!(
@@ -285,6 +286,7 @@ It gives each kind of work a vendor, a model and an effort. Check that you are h
         "super-code downtime <N>",
         "super-code run --resume <RUN> --summary",
         "super-code message <RUN> <TEXT>",
+        "super-code clean <N>",
         "super-code packets finish <N> <choice>",
         "Never infer permission to publish from approval to build",
     ];

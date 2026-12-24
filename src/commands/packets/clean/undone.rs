@@ -82,7 +82,7 @@ fn concerns(cleanup: &Cleanup<'_>, steps: &[CleanStep]) -> Vec<String> {
 
 /// Each code file of the job that does not open with a short comment saying
 /// what it is for, on the job's branch at the end.
-fn openings(cleanup: &Cleanup<'_>) -> Vec<String> {
+pub(super) fn openings(cleanup: &Cleanup<'_>) -> Vec<String> {
     cleanup
         .change
         .files
@@ -158,7 +158,7 @@ pub(super) fn section(cleanup: &Cleanup<'_>, in_the_result: Vec<String>) -> Resu
     items.extend(concerns(cleanup, &steps));
     items.extend(in_the_result);
     if items.is_empty() {
-        return Ok("All checks passed and every cleanup concern was addressed.\n\n".to_owned());
+        return Ok("All checks passed. The selected cleanup concerns are complete.\n\n".to_owned());
     }
     let mut text = format!(
         "NOT DONE: {} thing(s) were left undone. Read these first.\n",

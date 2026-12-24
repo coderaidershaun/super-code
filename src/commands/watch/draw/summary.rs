@@ -5,7 +5,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Padding, Paragraph};
 
 use super::data::WatchData;
 use super::facts::{DECISIONS, DETAILS, USAGE};
@@ -14,8 +14,13 @@ use super::panel;
 use super::view::{OPENED, ellipsis, text_width};
 use super::{readable, theme, workflow};
 
-/// Keep the list above the preview at home. Inside a job, its own
-/// summary stays above the agent tree while the selection moves.
+pub(super) fn compact(nav: &Nav) -> bool {
+    nav.has_list()
+        && !nav.expanded
+        && !nav.preview
+        && matches!(nav.current(), Some(Node::Job(_) | Node::Run(_)))
+}
+
 pub(super) fn draw(
     frame: &mut Frame,
     body: Rect,
@@ -26,7 +31,8 @@ pub(super) fn draw(
         return (Some(body), Scroll::default());
     };
     let list = nav.has_list() && !nav.expanded;
-    let wide = list && body.width >= 160 && body.height >= 4;
+    let compact = compact(nav);
+    let wide = list && !compact && body.width >= 160 && body.height >= 4;
     let width = if wide {
         76
     } else {
@@ -37,9 +43,15 @@ pub(super) fn draw(
     }
     let home = nav.current().is_none();
     let (title, full_name) = title(data, node, usize::from(width));
-    let lines = lines(data, node, width, home && !nav.expanded, full_name);
+    let (lines, header) = lines(data, node, width, nav, full_name);
     let (area, rows) = if !list {
         (body, None)
+    } else if compact {
+        // A partial row of stages can hide the current one. The headline names it.
+        let height = if body.height >= header + 6 { header } else { 1 };
+        let [summary, table] =
+            Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
+        (summary, Some(table))
     } else if wide {
         let [table, details] =
             Layout::horizontal([Constraint::Min(80), Constraint::Length(80)]).areas(body);
@@ -48,14 +60,19 @@ pub(super) fn draw(
         let [details, table] = stacked(body, nav.rows.len(), home);
         (details, Some(table))
     };
+    let framed = !compact && area.height > 2;
+    let mut block = if framed {
+        panel(title)
+    } else {
+        Block::new().padding(Padding::horizontal(2))
+    };
     let scroll = nav
         .scroll
-        .resized(lines.len(), usize::from(area.height.saturating_sub(2)));
-    let mut block = panel(title);
+        .resized(lines.len(), usize::from(block.inner(area).height));
     if nav.preview && nav.selected_node().is_some() && width >= 54 {
         block = block.title_bottom(Line::styled(" Preview ", theme::header()));
     }
-    if scroll.total > scroll.room && scroll.room > 0 {
+    if framed && scroll.total > scroll.room && scroll.room > 0 {
         block = block.title_bottom(position(scroll, width).right_aligned());
     }
     let visible = lines
@@ -67,23 +84,18 @@ pub(super) fn draw(
     (rows, scroll)
 }
 
-/// Size the list once for the whole screen, so scrolling the selection
-/// between items of different lengths never moves the table.
+/// The preview stays put as the selection moves between short and long entries.
 fn stacked(body: Rect, count: usize, home: bool) -> [Rect; 2] {
-    let target = if body.height < 14 {
-        body.height / 2
-    } else if body.width < 80 {
-        12
-    } else {
-        10
-    };
     let rows = u16::try_from(count)
         .unwrap_or(u16::MAX)
         .saturating_add(3)
         .max(4);
-    let height = target
-        .max(body.height.saturating_sub(rows))
-        .min(body.height - 4);
+    let height = if home {
+        body.height.saturating_sub(rows).clamp(7, 14)
+    } else {
+        (body.height / 3).clamp(5, 10)
+    }
+    .min(body.height - 4);
     let fixed = Constraint::Length(height);
     let rest = Constraint::Min(0);
     if home {
@@ -92,6 +104,40 @@ fn stacked(body: Rect, count: usize, home: bool) -> [Rect; 2] {
     } else {
         Layout::vertical([fixed, rest]).areas(body)
     }
+}
+
+fn overview(data: &WatchData, id: &str, width: usize) -> Vec<Line<'static>> {
+    let mut lines = vec![workflow::headline(data, id, width)];
+    let stages = workflow::compact(data, id);
+    let row_width = |row: &[Span<'_>]| row.iter().map(Span::width).sum::<usize>();
+    // Balance the rows so one long label never leaves the last step alone.
+    let Some(per_row) = (1..=3)
+        .map(|count| workflow::STEPS.len().div_ceil(count))
+        .find(|&count| {
+            stages
+                .chunks(count)
+                .all(|row| row_width(row) + row.len() - 1 <= width)
+        })
+    else {
+        return lines;
+    };
+    for row in stages.chunks(per_row) {
+        let gap = (width - row_width(row)) / (row.len() - 1).max(1);
+        let separator = match gap {
+            1 | 2 => " ".repeat(gap),
+            3 | 4 => " › ".to_owned(),
+            _ => "  ›  ".to_owned(),
+        };
+        let mut line = Line::default();
+        for (index, stage) in row.iter().enumerate() {
+            if index > 0 {
+                line.push_span(Span::styled(separator.clone(), theme::faint()));
+            }
+            line.push_span(stage.clone());
+        }
+        lines.push(line);
+    }
+    lines
 }
 
 /// A job's request or an agent's label occupies the border, keeping the
@@ -153,10 +199,18 @@ fn lines(
     data: &WatchData,
     node: &Node,
     width: u16,
-    preview: bool,
+    nav: &Nav,
     full_name: bool,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, u16) {
     let mut lines = Vec::new();
+    let preview = nav.current().is_none() && !nav.expanded;
+    let compact = compact(nav);
+    let header = if compact && let Node::Job(id) = node {
+        lines = overview(data, id, usize::from(width));
+        lines.len() as u16
+    } else {
+        2
+    };
     let run = match node {
         Node::Run(id) => data.current(*id),
         _ => None,
@@ -168,6 +222,7 @@ fn lines(
                 lines.push(Line::styled(label, theme::header()));
                 continue;
             }
+            "status" if compact && matches!(node, Node::Job(_)) => continue,
             "status" => {
                 let value = match node {
                     Node::Job(id) => data.job(id).map(workflow::state).unwrap_or(&value),
@@ -186,7 +241,7 @@ fn lines(
                 };
                 (label, format!("{mark} {status}"), style)
             }
-            "request" if full_name => continue,
+            "request" if full_name && !compact => continue,
             "packet" if preview && matches!(node, Node::Job(_)) => break,
             "assigned" | "files opened" if preview => continue,
             "validation" | "stopped" | "shortfall" | "recorder" | "interruption" => {
@@ -201,7 +256,11 @@ fn lines(
                     }
                     Node::Run(_) => run.map_or(0, |run| run.skills.len()),
                 };
-                let label = format!("skills ({count})");
+                let inline = run
+                    .and_then(|run| run.skills_from.as_deref())
+                    .is_some_and(|source| source.starts_with("concern:"));
+                let name = if inline { "inline" } else { "skills" };
+                let label = format!("{name} ({count})");
                 push_fact(&mut lines, width, &label, &value, theme::accent());
                 continue;
             }
@@ -221,11 +280,6 @@ fn lines(
                 ("skill source", source.to_owned(), Style::new())
             }
             _ if value == "-" => continue,
-            "answer" => {
-                let text = run.map_or_else(|| value.clone(), |run| readable::answer(run, &value));
-                (label, text, Style::new())
-            }
-            "reply preview" => (label, readable::preview(&value), Style::new()),
             "checks" => (label, readable::checks(&value), Style::new()),
             "tier" => {
                 let Some(run) = run else { continue };
@@ -244,8 +298,10 @@ fn lines(
         if label == "status"
             && let Node::Job(id) = node
         {
-            lines.extend(workflow::job_lines(data, id, width));
-            if preview {
+            if !preview {
+                lines.extend(workflow::job_lines(data, id, width));
+            } else {
+                lines.extend(overview(data, id, usize::from(width)));
                 let mut active = data
                     .below(node)
                     .into_iter()
@@ -269,11 +325,25 @@ fn lines(
                         super::view::duration_text(run.elapsed_ms)
                     );
                     push_fact(&mut lines, width, &label, &task, style);
+                    if let Some(report) = data.activity.reports.get(&run.run) {
+                        let update = report
+                            .messages
+                            .first()
+                            .map_or_else(|| report.description(), |message| message.text.clone());
+                        let room = usize::from(width).saturating_sub(15);
+                        push_fact(
+                            &mut lines,
+                            width,
+                            "",
+                            &ellipsis(&update, room),
+                            Style::new(),
+                        );
+                    }
                 }
             }
         }
     }
-    lines
+    (lines, header)
 }
 
 /// Labels stay in a single column. Long values wrap underneath their own

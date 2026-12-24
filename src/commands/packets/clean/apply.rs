@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::super::launch::START_BRANCH_FILE;
 use super::super::merge::project_in;
 use super::ends::{EXCLUDE_STATE, Replay};
-use super::runs::run_agent_in;
+use super::runs::run_agent;
 use super::{Cleanup, Done};
 use crate::commands::run::require_idle;
 use crate::error::Error;
@@ -341,13 +341,13 @@ fn resolve(
          End with a short report of what you changed.\n",
         job = cleanup.place.job,
     );
-    let ran = run_agent_in(
+    let ran = run_agent(
         cleanup,
         scratch,
         "apply-resolve",
         (RESOLVER, Some(crate::commands::run::RESOLVE)),
         &prompt,
-        cleanup.settings.minutes * 60,
+        None,
     )?;
     require_idle(cleanup.store, &cleanup.place.job)?;
     let reject = |reason: String| {

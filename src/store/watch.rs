@@ -10,6 +10,39 @@ pub(crate) struct MasterState {
     pub(crate) job_limit: i64,
 }
 
+/// Watch never needs tool arguments, output or vendor error messages.
+#[derive(Debug)]
+pub(crate) struct Update {
+    pub run: i64,
+    pub at: String,
+    pub kind: String,
+    pub tool_id: Option<String>,
+    pub excerpt: Option<String>,
+}
+
+// Limit each run separately. A noisy worker must not push another out of view.
+pub(super) const RECENT_EVENTS: i64 = 64;
+pub(super) const UPDATES: &str = "
+    SELECT run_id, at, body ->> 'type' AS kind,
+           CASE WHEN body ->> 'type' IN ('tool_call', 'tool_result')
+                THEN substr(CAST(body ->> 'id' AS TEXT), 1, 128) END AS tool_id,
+           CASE body ->> 'type'
+             WHEN 'text' THEN substr(CAST(body ->> 'text' AS TEXT), 1, 401)
+             WHEN 'tool_call' THEN substr(CAST(body ->> 'name' AS TEXT), 1, 65)
+           END AS excerpt
+    FROM recent WHERE body ->> 'type' IN ('text', 'tool_call', 'tool_result', 'error')
+    ORDER BY run_id, seq DESC";
+
+pub(super) fn update<R: Row>(row: &R) -> Result<Update, R::Error> {
+    Ok(Update {
+        run: row.column("run_id")?,
+        at: row.column("at")?,
+        kind: row.column("kind")?,
+        tool_id: row.column("tool_id")?,
+        excerpt: row.column("excerpt")?,
+    })
+}
+
 pub(super) fn master<R: Row>(row: &R) -> Result<MasterState, R::Error> {
     Ok(MasterState {
         id: row.column("id")?,
@@ -70,6 +103,16 @@ pub(super) fn usage<R: Row>(row: &R) -> Result<(String, JobUsage), R::Error> {
 }
 
 impl Store {
+    pub(crate) fn recent_updates(&self, runs: &[i64]) -> Result<Vec<Update>, Error> {
+        if runs.is_empty() {
+            return Ok(Vec::new());
+        }
+        match &self.backend {
+            Backend::Sqlite(db) => db.recent_updates(runs),
+            Backend::Postgres(db) => db.recent_updates(runs),
+        }
+    }
+
     /// Include masters that have not yet assigned a job.
     pub(crate) fn master_states(&self) -> Result<Vec<MasterState>, Error> {
         match &self.backend {

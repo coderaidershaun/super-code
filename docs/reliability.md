@@ -66,7 +66,20 @@ After the simulated reset, `super-code master launch 1 --retry 1` passed the ori
 | A check file changes, a proposal loses its evidence, or a second verdict contradicts the first. | Verify saved bytes. Only an active owner can request independent review of a failed command. Reject a stale, duplicate or malformed verdict. Retest the approved command at each gate. | [Validation recovery](../tests/integration/validation.rs) |
 | Another halt arrives during validation review or writing the clearance fails. | Keep unreviewed records open. An unrelated halt prevents independent clearance. Each decision clears its full set of halts in one transaction. | [Halt review](../tests/integration/runs/validation.rs) |
 
+## Cleanup, review and the first delivery
+
+| Scenario | Expected behavior | Evidence |
+| --- | --- | --- |
+| A small job requests only general review. | A specialist receives the three configured rulebooks. Each required concern needs an outcome with evidence from a completed run. A fresh critic reviews the final kept change. | [Required inspections](../tests/integration/clean/standards.rs) |
+| A planning call fails and a later attempt succeeds. A worker reports progress just before calling a tool. | Keep the failed attempt linked to the retry and preserve the latest report alongside tool activity. | [Watch reports](../tests/integration/watch/reports.rs) |
+| Review has ended but preparation has no receipt, failed validation, or could not retire a worktree. | Report pending delivery for missing evidence and show recorded failures until recovery succeeds. | [Workflow states](../tests/integration/watch/cleanup.rs), [delivery](../tests/integration/delivery.rs) |
+| Two jobs start before the first commit. Each needs the uncommitted starter project. | Recheck with the project files locally, reject remote publication and keep unrelated work out of both result branches. | [First commits](../tests/integration/delivery/first.rs) |
+
+The 0.5.0 trial started two CLI jobs in a new Cargo library on an unborn branch. A local provider stand-in requested only review and checked each specialist prompt against the installed Super Skills files. The harness rejected an unsupported outcome and a Rust opening that the codebase map could not read. After repair and separate review, the two jobs merged locally. Only four job files entered history. The original manifest, lockfile, library and unrelated notes stayed byte-for-byte unchanged. Both commands printed the expected lines and all three tests passed. This worked both when the jobs prepared together and when the first job merged before the second prepared.
+
 ## Upgrade trial
+
+A 0.4.0 SQLite project upgraded to 0.5.0 with all four untouched lead and master entries refreshed. Repeating `init` left them unchanged. A separate trial with a customized entry refused replacement and preserved the edits. The original policy and configuration stayed intact. SQLite integrity and foreign-key checks passed.
 
 Four disposable projects upgraded to 0.4.0 from 0.2.0 and 0.3.0 on both SQLite and PostgreSQL. A local provider stand-in resumed each old session, ran a helper and continued that helper without creating a job. Repeating `init` refreshed untouched commands and skills, preserved customized routing and policy, and refused to overwrite an edited entry. SQLite integrity and foreign-key checks passed.
 

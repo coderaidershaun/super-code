@@ -52,6 +52,7 @@ it within the configured limits. On success verify commits the work, runs `super
 and prepares a single local result branch. The default apply: ask removes temporary
 worktrees and branches, then asks how to deliver the result. Repeat the person's choice
 with `packets finish <N> pr|pr-merge|merge|keep`. Only a PR choice pushes a branch.
+A first job that depends on local project files offers only merge and keep.
 
 Each orchestrator works in its own worktree, beside the repository in <repo>-super-code/<N>/
 (SUPER_CODE_TREES moves it), on the branch super-code/<N>/o<k>, from a snapshot of the

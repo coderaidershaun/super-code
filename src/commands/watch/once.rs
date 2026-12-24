@@ -26,7 +26,7 @@ struct ActiveJob {
 pub(super) fn lines(store: &Store) -> Result<String, Error> {
     store.close_abandoned_runs()?;
     let runs = store.runs_in_brief(0, true)?;
-    let activity = Activity::read(store, &runs)?;
+    let mut activity = Activity::read(store, &runs)?;
     // An open halt is the first thing a reader must see: no work goes on.
     let halts = store.halts(false)?;
     let mut lines: String = halts
@@ -37,7 +37,11 @@ pub(super) fn lines(store: &Store) -> Result<String, Error> {
     let mut jobs = String::new();
     for job in store.jobs()? {
         let observed = activity.observe(store, &job, View::Once)?;
-        if let Some(line) = job_line(&activity, &job, &observed) {
+        let mut next = activity.next(store, &job, &observed)?;
+        if next.is_some() && !halts.is_empty() {
+            next = Some("super-code halt show".into());
+        }
+        if let Some(line) = job_line(&activity, &job, &observed, next.as_deref()) {
             jobs.push_str(&line);
             jobs.push('\n');
         }
@@ -77,7 +81,12 @@ pub(super) fn lines(store: &Store) -> Result<String, Error> {
     Ok(lines)
 }
 
-fn job_line(activity: &Activity, job: &JobRecord, observed: &Observation) -> Option<String> {
+fn job_line(
+    activity: &Activity,
+    job: &JobRecord,
+    observed: &Observation,
+    next: Option<&str>,
+) -> Option<String> {
     let state = observed.status.as_str();
     let pending = activity.members.contains_key(&job.id)
         && !matches!(state, "finished" | "removed" | "applied");
@@ -97,6 +106,7 @@ fn job_line(activity: &Activity, job: &JobRecord, observed: &Observation) -> Opt
             return None;
         }
     } else if !pending
+        && next.is_none()
         && !activity.unread.contains_key(&job.id)
         && !matches!(
             state,
@@ -114,6 +124,27 @@ fn job_line(activity: &Activity, job: &JobRecord, observed: &Observation) -> Opt
         return None;
     }
     let mut fields = vec![field("job", &job.id), field("status", state)];
+    if let Some(stage) = observed.handoff.workflow {
+        fields.push(field("workflow", stage.as_str()));
+        if job.status != state {
+            fields.push(field("recorded_status", &job.status));
+        }
+    }
+    if let Some(review) = &observed.handoff.review {
+        fields.push(field("review", review));
+    }
+    if let Some(run) = observed.handoff.review_run {
+        fields.push(format!("review_run={run}"));
+    }
+    if let Some(error) = &observed.handoff.delivery_error {
+        fields.push(field("delivery_error", error));
+    }
+    if observed.handoff.local_only {
+        fields.push("local_only=true".into());
+    }
+    if let Some(next) = next {
+        fields.push(field("next", next));
+    }
     if state == "unavailable" {
         fields.push("folder=unreadable".into());
     }
@@ -166,12 +197,8 @@ fn assignment_fields(fields: &mut Vec<String>, activity: &Activity, job: &str) {
 /// The clean-up's plan, and each concern's outcome as `prune:done`.
 fn clean_up_fields(steps: &[CleanStep]) -> Vec<String> {
     let plan = steps.iter().find(|step| step.step == "plan");
-    let outcomes: Vec<String> = steps
-        .iter()
-        .filter_map(|step| {
-            let title = step.step.strip_prefix("concern:")?;
-            Some(format!("{title}:{}", step.status))
-        })
+    let outcomes: Vec<String> = Observation::outcomes(steps)
+        .map(|(title, status)| format!("{title}:{status}"))
         .collect();
     vec![
         optional_field("plan", plan.map(|step| &step.detail)),
@@ -263,6 +290,9 @@ fn run_line(
     fields.extend(packet_fields(store, run, observed, packet)?);
     if let Some(job) = job {
         fields.push(field("job_status", &job.observed.status));
+        if let Some(stage) = job.observed.handoff.workflow {
+            fields.push(field("workflow", stage.as_str()));
+        }
         if job.recorded != job.observed.status {
             fields.push(field("job_recorded_status", &job.recorded));
         }
@@ -284,6 +314,27 @@ fn run_line(
     }
     fields.push(format!("elapsed_s={elapsed_s}"));
     fields.push(format!("agent={}", activity.recovery.agent(run.run)));
+    if let Some(source) = run
+        .skills_from
+        .as_deref()
+        .filter(|name| name.starts_with("concern:"))
+    {
+        fields.push(field("skills_from", source));
+        if !run.skills.is_empty() {
+            fields.push("skills_inline=true".into());
+        }
+    }
+    if let Some(report) = activity.reports.get(&run.run) {
+        fields.push(field("activity", &report.kind));
+        fields.push(field("activity_at", &report.at));
+        if let Some(tool) = &report.tool {
+            fields.push(field("tool", tool));
+        }
+        if let Some(message) = report.messages.first() {
+            fields.push(field("report", &message.text));
+            fields.push(field("report_at", &message.at));
+        }
+    }
     fields.push(optional_field("session_id", run.session_id.as_ref()));
     if !run.native_session_ids.is_empty() {
         fields.push(field(

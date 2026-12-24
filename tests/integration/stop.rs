@@ -147,6 +147,7 @@ fn master_pauses_keep_the_tree_and_do_not_exhaust_the_orchestrator() {
         record_new_fakes_in(database.as_deref());
         let fake = assignment();
         record_new_fakes_in(None);
+        fake.install_super_skills();
         fake.packets("new");
         fake.write_packet("o1", VALIDATION);
         fake.packets("ready");

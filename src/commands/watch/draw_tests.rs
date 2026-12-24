@@ -2,7 +2,7 @@
 //! changing size or drilling into a run never hides essential information.
 
 use super::*;
-use crate::commands::watch::{apply, draw, view::*};
+use crate::commands::watch::{apply, draw, view::*, workflow::STEPS};
 use ratatui::{Terminal, backend::TestBackend};
 
 /// Drive the same event handler and renderer as the terminal.
@@ -43,7 +43,7 @@ fn contains(text: &str, expected: &[&str]) {
 /// Kept as a unit test: only a terminal backend can check the visible rows and scroll bounds.
 #[test]
 fn the_table_keeps_its_selection_while_the_summary_pages_and_resizes() {
-    let mut screen = Screen::new(demo::sample(8));
+    let mut screen = Screen::new(demo::sample(STEPS.len()));
     let mut runs = screen.data.runs.iter_mut();
     let worker = runs.find(|run| run.run == 6).unwrap();
     worker.model_reported = Some("claude-haiku-5-5".into());
@@ -167,6 +167,101 @@ fn the_table_keeps_its_selection_while_the_summary_pages_and_resizes() {
     check_completed_parent();
     check_delivered_job();
     check_unavailable_validation();
+    check_agent_space();
+    check_reports();
+}
+
+fn check_reports() {
+    let mut screen = Screen::new(demo::sample(demo::BUILD));
+    screen.keys("\nG");
+    let compact = screen.render(80, 24);
+    contains(
+        &compact,
+        &["run 6 · Checking how Unicode spaces", "Space preview"],
+    );
+    contains(&screen.render(120, 24), &["Called Read"]);
+    screen.press(Enter);
+    contains(
+        &screen.render(80, 24),
+        &[
+            "Called Read",
+            "Checking how Unicode spaces",
+            "The counter now reads standard input.",
+        ],
+    );
+    let mut clean = Screen::new(demo::sample(6));
+    clean.keys("\nG\n");
+    contains(
+        &clean.render(80, 24),
+        &[
+            "inline (3)",
+            "code-names-and-types",
+            "code-simplicity",
+            "code-comments",
+        ],
+    );
+}
+
+fn check_agent_space() {
+    let sample = demo::sample(demo::BUILD);
+    let mut runs = sample.runs;
+    for id in 7..=36 {
+        let mut worker = demo::sample(demo::BUILD).runs.remove(0);
+        worker.run = id;
+        worker.label = Some(format!("Task {id}"));
+        runs.insert(0, worker);
+    }
+    let mut screen = Screen::new(WatchData::new(runs, sample.jobs, vec![], String::new()));
+    screen.press(Enter);
+    for (width, height, capacity) in [
+        (40, 24, 14),
+        (54, 24, 15),
+        (80, 24, 16),
+        (80, 36, 28),
+        (120, 36, 28),
+        (150, 36, 28),
+    ] {
+        let text = screen.render(width, height);
+        let (summary, agents) = text.split_once("╭ Agents").unwrap();
+        for (name, description) in STEPS {
+            contains(summary, &[name]);
+            assert!(!summary.contains(description), "{summary}");
+        }
+        let visible = agents.lines().filter(|row| row.starts_with('│')).skip(1);
+        assert!(visible.count() >= capacity, "{text}");
+        if width >= 80 {
+            assert!(
+                summary
+                    .lines()
+                    .any(|line| line.contains("✓ Brief") && line.contains("○ Deliver")),
+                "{text}"
+            );
+        }
+    }
+    screen.keys("G");
+    let last = screen.render(80, 24);
+    contains(&last, &["Task 36", "36 / 36"]);
+    screen.press(PageDown);
+    let scrolled = screen.render(80, 24);
+    assert_ne!(last, scrolled);
+    assert_eq!(
+        last.split_once("╭ Agents").unwrap().1,
+        scrolled.split_once("╭ Agents").unwrap().1
+    );
+    screen.press(PageUp);
+    assert_eq!(last, screen.render(80, 24));
+    for close in [Tab, Esc] {
+        screen.press(Tab);
+        screen.render(80, 12);
+        screen.press(PageDown);
+        assert!(!screen.render(80, 12).contains("╭ Agents"));
+        assert!(screen.nav.scroll.offset > 0);
+        screen.press(close);
+        assert_eq!(last, screen.render(80, 24));
+    }
+    for height in 1..=10 {
+        contains(&screen.render(54, height), &["▌"]);
+    }
 }
 
 fn check_master_navigation() {
@@ -185,7 +280,7 @@ fn check_master_navigation() {
     );
     assert_eq!(screen.nav.current(), Some(&Node::Master(1)));
 
-    let mut data = demo::sample(8);
+    let mut data = demo::sample(STEPS.len());
     data.demo = None;
     let member = crate::store::MasterMember {
         master: 2,
@@ -193,13 +288,17 @@ fn check_master_navigation() {
         label: "Billing export".into(),
         stopped: false,
     };
+    data.activity.job_limits.insert(member.master, 3);
     data.activity.members.insert(member.job.clone(), member);
     data.activity.unread.insert("1".into(), 1);
     data.kids = data.children_of_every_node();
     let mut screen = Screen::new(data);
     contains(&screen.render(110, 28), &["master 2", "1 unread"]);
     screen.press(Enter);
-    contains(&screen.render(110, 28), &["╭ Jobs", "Billing export"]);
+    contains(
+        &screen.render(110, 28),
+        &["╭ Jobs", "Billing export", "0/3 slots in use"],
+    );
     screen.keys("/billing\n\n");
     contains(&screen.render(110, 28), &["╭ Agents", "master 2 › job 1"]);
     screen.press(Esc);
@@ -273,7 +372,7 @@ fn check_completed_parent() {
 }
 
 fn check_delivered_job() {
-    let mut data = demo::sample(8);
+    let mut data = demo::sample(STEPS.len());
     data.runs[0].status = "running".into();
     data.jobs[0].status = Some("wrapping_up".into());
     data.details.get_mut("1").unwrap().phase = Some("finished".into());
@@ -281,7 +380,7 @@ fn check_delivered_job() {
     let mut screen = Screen::new(data);
     for width in [40, 80, 150] {
         let home = screen.render(width, 32);
-        contains(&home, &["wrapping up", "8/8", "Merged"]);
+        contains(&home, &["wrapping up", "9/9", "Merged"]);
         assert!(!home.contains('●'), "{home}");
     }
     screen.keys("a\na");
@@ -305,7 +404,7 @@ fn check_unavailable_validation() {
         let hash = (issue == "changed").then_some("original");
         let reason = crate::commands::watch::validation::read(&path, hash).err();
         assert_eq!(reason, Some(issue));
-        let mut data = demo::sample(8);
+        let mut data = demo::sample(STEPS.len());
         let packet = &mut data.jobs[0].packets[0];
         packet.validation_issue = reason;
         packet.musts = None;

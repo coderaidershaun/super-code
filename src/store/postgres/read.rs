@@ -36,6 +36,27 @@ const RUN_COLUMNS: &str = run_columns!("prompt", "final_message");
 const BRIEF_COLUMNS: &str = run_columns!("''", "left(final_message, 400)");
 
 impl Postgres {
+    pub(in crate::store) fn recent_updates(
+        &self,
+        runs: &[i64],
+    ) -> Result<Vec<watch::Update>, Error> {
+        // JSON can store escaped NULs that the text extraction operator rejects.
+        let query = format!(
+            "WITH recent AS (SELECT run_id, seq, {} AS at, \
+             CASE WHEN strpos(body::text, '\\u0000') = 0 THEN body END AS body \
+             FROM unnest($2::bigint[]) AS r(id) CROSS JOIN LATERAL (\
+                 SELECT run_id, seq, at, body FROM event WHERE project = $1 AND run_id = r.id \
+                 ORDER BY seq DESC LIMIT $3) tail) {}",
+            iso!("at"),
+            watch::UPDATES,
+        );
+        self.rows(
+            &query,
+            &[self.project(), &runs, &watch::RECENT_EVENTS],
+            watch::update,
+        )
+    }
+
     pub(in crate::store) fn master_states(&self) -> Result<Vec<watch::MasterState>, Error> {
         self.rows(
             "SELECT id, stopped, job_limit FROM master WHERE project = $1",

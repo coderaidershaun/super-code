@@ -8,6 +8,7 @@ use crate::store::{RunRecord, watch::JobUsage};
 /// What a node and every run below it spent, as far as the store knows.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Spent {
+    pub runs: usize,
     pub tokens: Option<Tokens>,
     /// A part of the tokens is a tally of model calls, not a vendor's total.
     pub has_tally: bool,
@@ -27,6 +28,7 @@ impl Spent {
             *self.cost_usd.get_or_insert(0.0) += cost;
         }
         self.has_tally |= other.has_tally;
+        self.runs += other.runs;
         self.uncounted += other.uncounted;
         self.uncosted += other.uncosted;
     }
@@ -35,6 +37,7 @@ impl Spent {
 impl From<&JobUsage> for Spent {
     fn from(job: &JobUsage) -> Self {
         Self {
+            runs: job.runs,
             tokens: from_counts(job.counts),
             has_tally: job.has_tally,
             uncounted: job.uncounted,
@@ -86,6 +89,7 @@ impl WatchData {
     pub fn own_spent(run: &RunRecord) -> Spent {
         let tokens = tokens_of(run);
         Spent {
+            runs: 1,
             tokens,
             has_tally: tokens.is_some() && is_tally(run),
             uncounted: usize::from(tokens.is_none() && run.status == "running"),

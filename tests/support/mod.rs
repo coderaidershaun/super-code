@@ -151,6 +151,21 @@ impl Fake {
         self.install_script("super-skills", FAKE_SUPER_SKILLS);
     }
 
+    /// Structured decisions and cleanup inspections read the installed
+    /// rulebooks. Use distinct contents to check which reached the vendor.
+    pub fn install_inline_skills(&self) {
+        self.install_super_skills();
+        for name in [
+            "code-names-and-types",
+            "code-simplicity",
+            "code-comments",
+            "git-commit",
+        ] {
+            fs::create_dir_all(self.path(&format!("state/{name}"))).unwrap();
+            self.set(&format!("{name}/SKILL.md"), &format!("Rule from {name}"));
+        }
+    }
+
     pub fn install_script(&self, binary: &str, script: &str) {
         executable(&self.path("bin").join(binary), script);
     }

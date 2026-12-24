@@ -43,6 +43,8 @@ Linked continuations share an agent row. Its run number follows the current turn
 “Jobs done” means all assigned jobs finished. Review the request for dependent work.
 Agent rows show an assigned skill count. Open an agent to see its skills by name.
 A ✓ beside a skill means a tool call referenced one of its files.
+Inline skills were supplied in full. Select an agent to read its latest report
+along the border. Open it for recent messages and tool activity.
 
 Move with ↑ ↓ or k j. Enter opens the selection, Esc goes back and g goes home.
 Press / to filter this list by name, model, state, skill or #run. Press Enter
@@ -55,9 +57,13 @@ Scroll with [ ] or Page Up and Page Down. When a summary fills the screen,
 The screen refreshes every 2 seconds. A ● marks active work. Counts cover the
 open branch. Wrapping up means work was recorded and an agent has yet to exit.
 Pausing means an interruption was requested and the agent has yet to exit.
+Paused means the job still awaits recovery. Earlier failed attempts keep their
+recorded outcome. A retry of the planning decision names its replacement.
 A locked job has a busy folder and no live agent. Unavailable means the folder
 lock could not be checked. A ≈ marks an estimate until the final
 total arrives. Some vendors provide counts only at the end or omit them entirely.
+Unknown spend means missing costs prevent a meaningful estimate. A ≥ marks
+a positive lower bound. Open the job for the number of runs reporting cost.
 
 In a pipe or with --once, an open halt comes first as a HALT line. Each live run has
 one line with purpose, label, run, status, vendor, model, effort, then job and packet
@@ -71,6 +77,14 @@ when reported, parent (the run whose agent started it), skills (✓ before each 
 tokens_from (turns for an estimate, end for the vendor total), tokens_input, tokens_output
 and cost_usd. The agent number stays fixed across turns. A continuation includes
 resumed_from, and after a pause, recovered_from and downtime_ms. `-` means unknown.
+Live activity and activity_at describe the latest event, with tool when known.
+report and report_at give a recent assistant excerpt. Treat this output as
+private. Only the most recent 64 events of each live run are checked.
+
+Clean, Review and Deliver have separate stages. A delivery_pending job needs
+preparation. A delivery_failed job includes the error. Check next for the
+resume command. Only awaiting_delivery accepts a choice. Local-only results
+offer merge and keep. A job line can include workflow and recorded_status.
 
 Masters awaiting a first assignment have their own line. Job lines show idle
 assignments, interruptions, pending lead mail and stops. Inspect earlier interruptions

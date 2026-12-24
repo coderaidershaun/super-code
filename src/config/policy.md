@@ -4,7 +4,7 @@ Read the brief, packet, checks and active config. The orchestrator assigns work 
 
 ## Choose
 
-Choose the first matching pattern in steps 1–4, then apply steps 5–7. Prefer a single worker for coupled changes. Parallel work costs extra and helps most when the parts can be checked independently. [1, 2]
+Choose the first match in 1–4, then apply 5–7. Keep coupled changes together. Parallelize independent work. [1, 2]
 
 1. Use `harnessed` for repeated small tasks with the same mechanical check. Give one worker a batch, a precise output format and the check.
 2. Use `fan-out` for independent parts with disjoint files and a check per part. Use only as many workers as save meaningful time, at most five. Serialize shared edits.
@@ -64,7 +64,9 @@ The CLI sends prompts through `system-1` using the receiver's notes. A major fin
 
 ## Skills
 
-Use the skills assigned to the purpose or cleanup concern. For an additional need, use `super-skills list` and `super-skills call describe`. Pass the intended complete list through `--skills <name>,<name>`, which replaces the purpose list. Stay within `skills_max` and three individual skills. Pair a `-kit` with at most one more skill. Assign rules to the worker doing that work. Record why any assigned concern skill was omitted.
+Use the assigned skills. For extra rules, consult `super-skills list` and `super-skills call describe`. `--skills` replaces the list. Respect `skills_max` and pair a kit with at most one other skill.
+
+During cleanup, inspect every required concern even on tiny changes. Use `super-code run --tier standard --concern ergonomics,commenting` for names, simplicity and comments when configured. Cite evidence for each outcome. Finish with a fresh `--concern review` critic when selected.
 
 ## Judge and report
 
@@ -74,7 +76,7 @@ Run `super-code check run` after changes. For observations, inspect the actual r
 
 Report each must's outcome, shortfalls, deviations and their reasons. Distinguish command results from observations. A worker's claim or successful process exit alone cannot establish correctness.
 
-At delivery, the lead honors the user's prior choice or asks once whether to keep the branch, open a pull request, open and merge a pull request, or merge locally. Only the lead runs `super-code packets finish <JOB> <action>` with the chosen action.
+At delivery, honor an available prior choice or ask once using the options in the report. Local-only results allow merge or keep. Only the lead runs `super-code packets finish <JOB> <action>` with the chosen action.
 
 ## Sources
 

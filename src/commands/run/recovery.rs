@@ -14,6 +14,10 @@ pub(in crate::commands) struct Work<'a> {
 }
 
 impl<'a> Work<'a> {
+    pub(in crate::commands) fn interrupted_runs(&self) -> impl Iterator<Item = i64> + '_ {
+        self.paused.keys().copied()
+    }
+
     pub(in crate::commands) fn interruption(&self) -> Option<&'a Session> {
         self.paused.last_key_value().map(|(_, run)| *run)
     }

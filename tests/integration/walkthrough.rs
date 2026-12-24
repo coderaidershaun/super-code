@@ -37,24 +37,46 @@ case "$SUPER_CODE_RUN" in
     printf '%s\n' '# Count words in standard input, including an empty stream.' \
       "awk '{n += NF} END {print n+0}'" > word-count.sh
     ;;
-  8)
-    super-code clean plan 'Check the result independently' --concerns review
-    test "$(printf 'one two' | sh word-count.sh)" = 2
-    super-code clean outcome review done --reason 'Checked two words'
-    echo reviewed > "$FAKE_STATE/reviewed"
-    ;;
+  8) sh -eu "$FAKE_STATE/inspect" ;;
+  12) test "$(printf 'one two' | sh word-count.sh)" = 2 ;;
 esac
 "#;
+
+const INSPECT: &str = r#"
+    super-code clean plan 'Check the result independently' --concerns review
+    super-code run --tier standard --concern ergonomics,commenting --summary 'Check the script and its opening'
+    super-code clean outcome ergonomics nothing --reason 'The script uses a single word accumulator'
+    super-code clean outcome commenting nothing --reason 'The shell opening identifies the input and purpose'
+    super-code run --tier standard --concern review --summary 'Independently check two words on stdin'
+    super-code clean outcome review done --reason 'Checked two words'
+    echo reviewed > "$FAKE_STATE/reviewed"
+"#;
+
+fn reply(fake: &Fake, route: &str, turn: usize, answer: &str) {
+    let stream = match route {
+        "codex" => codex_stream(answer),
+        "claude" => claude_stream(answer),
+        "agy" => agy_stream(answer),
+        _ => panic!("missing provider fixture for {route}"),
+    };
+    let stream = stream.replace("-0000-4000-8000-", &format!("-{turn:04}-4000-8000-"));
+    fake.set(&format!("stdout-{turn}"), &stream);
+}
+
+fn inspections(fake: &Fake, check: &str, worker: &str, owner: usize) {
+    for index in [owner + 1, owner + 3] {
+        reply(fake, check, index, r#"{"improve":false,"reasons":[]}"#);
+        reply(fake, worker, index + 1, "Checked the script.");
+    }
+}
 
 fn project(init: &[&str], routes: &[&str; 8]) -> Fake {
     let fake = Fake::without_vendor();
     for vendor in routes {
         fake.install(vendor);
     }
-    fake.install_super_skills();
-    // A real directory is needed for the inline decision skill.
-    fs::create_dir(fake.path("state/git-commit")).unwrap();
-    fake.set("git-commit/SKILL.md", "Use a short imperative subject.");
+    fake.install_inline_skills();
+    fake.set("inspect", INSPECT);
     fs::remove_file(fake.config_path("prompt")).unwrap();
     if !init.contains(&"--profile") {
         fs::remove_file(fake.config_path("default")).unwrap();
@@ -71,15 +93,9 @@ fn project(init: &[&str], routes: &[&str; 8]) -> Fake {
             8 => "Checked two words.",
             _ => r#"{"improve":false,"reasons":[]}"#,
         };
-        let stream = match *route {
-            "codex" => codex_stream(answer),
-            "claude" => claude_stream(answer),
-            "agy" => agy_stream(answer),
-            _ => panic!("missing provider fixture for {route}"),
-        };
-        let stream = stream.replace("-0000-4000-8000-", &format!("-000{turn}-4000-8000-"));
-        fake.set(&format!("stdout-{turn}"), &stream);
+        reply(&fake, route, turn, answer);
     }
+    inspections(&fake, routes[4], routes[5], 8);
     fake
 }
 
@@ -145,19 +161,28 @@ fn deliver(init: &[&str], routes: [&str; 8]) {
 
     fake.packets("merge");
     let report = fake.packets("verify");
-    assert_has(&report, &["How would you like to finish job 1?"]);
+    assert_has(
+        &report,
+        &[
+            "How would you like to finish job 1?",
+            "The selected cleanup concerns are complete.",
+            "Inspection ergonomics,commenting · run 10",
+            "Inspection review · run 12",
+        ],
+    );
     assert!(fake.path("state/reviewed").exists(), "{}", trace());
     assert!(!tree.exists());
     assert_eq!(fake.git("worktree list").lines().count(), 1);
     let sessions = events(&fake.stdout_of(&["sessions", "1"]));
-    assert_eq!(sessions.len(), 8, "{sessions:?}");
+    let routes = [routes.as_slice(), &routes[4..6], &routes[4..6]].concat();
+    assert_eq!(sessions.len(), 12, "{sessions:?}");
     for (i, s) in sessions.iter().enumerate() {
         assert_eq!(s["vendor"], routes[i], "session {}", i + 1);
         assert!(
             s["session_id"]
                 .as_str()
                 .unwrap()
-                .contains(&format!("-000{}-", i + 1))
+                .contains(&format!("-{:04}-", i + 1))
         );
         assert_eq!(s["status"], "completed");
     }
@@ -167,6 +192,11 @@ fn deliver(init: &[&str], routes: [&str; 8]) {
     assert_eq!(sessions[6]["purpose"], "git-commit");
     assert_eq!(fake.record("6")["skills"][0], "code-comments");
     assert_eq!(fake.record("7")["skills"][0], "git-commit");
+    assert_eq!(
+        fake.record("10")["skills"],
+        serde_json::json!(["code-names-and-types", "code-simplicity", "code-comments"])
+    );
+    assert_eq!(sessions[11]["role"], "critic");
     fake.deliver("merge");
     for (args, expected) in [
         ("log -1 --format=%s", "Count words in standard input\n"),
@@ -221,9 +251,8 @@ case "$SUPER_CODE_RUN" in
    9)
      grep -q '^# Count words' word-count.sh
      echo "awk '{n += NF} END {print n+0}'" >> word-count.sh ;;
-  11)
-     super-code clean plan 'Check word count' --concerns review
-     super-code clean outcome review done --reason 'Checked the restored file' ;;
+  11) sh -eu "$FAKE_STATE/inspect" ;;
+  15) test "$(printf 'one two' | sh word-count.sh)" = 2 ;;
 esac"#,
         );
         let original = fake.read_state("stdout-6");
@@ -234,6 +263,7 @@ esac"#,
         fake.set("stdout-8", &fake.read_state("stdout-5"));
         fake.set("stdout-7", &fake.read_state("stdout-4"));
         fake.set("stdout-6", quota);
+        inspections(&fake, vendor, vendor, 11);
         let first = fake.start_job();
         let paused = fake.packets("wait");
         assert_has(&paused, &["o1 status=paused", "worker-6", "capacity"]);
@@ -255,7 +285,7 @@ esac"#,
         fake.packets("verify");
         fake.deliver("merge");
         let runs = events(&fake.stdout_of(&["sessions", "1"]));
-        assert_eq!(runs.len(), 11, "{vendor} {runs:?}");
+        assert_eq!(runs.len(), 15, "{vendor} {runs:?}");
         assert!(runs.iter().all(|run| run["vendor"] == vendor));
         assert_eq!(runs[8]["parent"], 7);
         assert_eq!(runs[8]["resumed_from"], 6);

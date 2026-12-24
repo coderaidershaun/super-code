@@ -75,12 +75,19 @@ impl Setup {
             let route = describe(&configs.resolve_tier(config, tier)?.agent);
             tiers.push(format!("{tier} {route}"));
         }
+        let table = Table::load(project)?;
+        let cleanup = table.clean();
+        let mut required = Vec::new();
+        for concern in cleanup.required_concerns() {
+            skills.extend(concern.skills.iter().cloned());
+            required.push(concern.title.as_str());
+        }
         skills.sort();
         skills.dedup();
         let notes = file_hash(&prompt::path(project));
         let rules = file_hash(&orchestration::path(project));
-        let delivery = Table::load(project)?.apply;
-        let lines = vec![
+        let delivery = table.apply;
+        let mut lines = vec![
             format!(
                 "Orchestrators: {build}, and the clean-up {clean}, by .super-code/{} (sha {}).",
                 policy::FILE,
@@ -99,6 +106,9 @@ impl Setup {
             ),
             format!("Tiers they start agents on: {}.", tiers.join(", ")),
         ];
+        if !required.is_empty() {
+            lines.push(format!("Required inspections: {}.", required.join(", ")));
+        }
         Ok(Self {
             lines,
             delivery,

@@ -8,7 +8,9 @@ use crate::support::{
 use super_code::commands::watch::{Node, data::WatchData};
 use super_code::store::{JobField, Store, place};
 
+mod cleanup;
 mod lifecycle;
+mod reports;
 
 fn monitor(fake: &Fake) -> Store {
     let folder = fake.project_file(".super-code");
@@ -481,7 +483,16 @@ fn a_demo_in_a_pipe_bypasses_both_the_store_and_the_vendor() {
     fake.write(".super-code/database.yaml", "malformed: [");
     let once = fake.stdout_of(&["watch", "--demo", "--once"]);
     assert_eq!(once, fake.stdout_of(&["watch", "--demo"]));
-    assert_has(&once, &["offline demo", "1  Brief", "8  Deliver"]);
+    assert_has(
+        &once,
+        &[
+            "offline demo",
+            "1  Brief",
+            "7  Clean",
+            "8  Review",
+            "9  Deliver",
+        ],
+    );
     assert!(!once.contains('\u{1b}'));
     assert!(!fake.path("store").exists());
     assert!(!fake.project_file(".super-code/jobs").exists());

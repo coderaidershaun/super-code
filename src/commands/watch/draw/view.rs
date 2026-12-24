@@ -99,13 +99,30 @@ pub(in crate::commands::watch) fn total_text(spent: &Spent) -> String {
     }
 }
 
-/// `$0.420`, `≥$0.420` when a run below has no cost yet, `-` with none.
+/// A zero from a failed startup says nothing about the cost of later work.
 pub(in crate::commands::watch) fn spend_text(spent: &Spent) -> String {
     match spent.cost_usd {
+        None | Some(0.0) if spent.uncosted > 0 && spent.runs > 1 => "unknown".into(),
         None => dash(),
         Some(cost) if spent.uncosted > 0 => format!("≥{}", cost_text(cost)),
         Some(cost) => cost_text(cost),
     }
+}
+
+pub(super) fn spend_fact(spent: &Spent) -> Option<(&'static str, String)> {
+    if spent.runs == 0 {
+        return None;
+    }
+    let mut cost = spend_text(spent);
+    if spent.uncosted > 0 {
+        if spent.runs == 1 {
+            cost = "unknown · vendor did not report cost".into();
+        } else {
+            let priced = spent.runs - spent.uncosted;
+            cost.push_str(&format!(" · {priced}/{} runs reported cost", spent.runs));
+        }
+    }
+    Some(("spend", cost))
 }
 
 /// `41s`, `2m05s`, `1h02m`.
@@ -314,7 +331,7 @@ impl WatchData {
                     tokens: total_text(&spent),
                     spend: spend_text(&spent),
                     hit: hit_text(spent.tokens),
-                    detail: format!("{}  {}", self.activity.turn_label(run.run), run.purpose),
+                    detail: self.run_detail(run),
                     skill_count: Some(run.skills.len()),
                 })
             }

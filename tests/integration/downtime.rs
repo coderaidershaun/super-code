@@ -352,6 +352,12 @@ fn a_worker_keeps_its_parent_and_skills_when_resumed_beyond_the_watch_window() {
         }
         let current = start("tier-small", None, Some(next));
         assert_eq!(current, 2005);
+        store
+            .add_event(
+                current,
+                r#"{"type":"text","text":"Publishing checked changes"}"#,
+            )
+            .unwrap();
         assert_eq!(store.newest_runs_in_brief(1).unwrap().len(), 1);
         assert!(store.newest_runs_in_brief(0).unwrap().is_empty());
         let agent = Node::Run(worker);
@@ -372,13 +378,22 @@ fn a_worker_keeps_its_parent_and_skills_when_resumed_beyond_the_watch_window() {
             assert_eq!(row.state, state);
             assert_has(&row.detail, &["agent 2 · run 2005"]);
             let facts = data.facts(&agent);
+            let report = facts.iter().any(|(key, value)| {
+                *key == "report" && value.contains("Publishing checked changes")
+            });
+            assert_eq!(report, state == "running");
             assert!(facts.contains(&("assigned", "✓first, ✓second, unread".into())));
             assert!(facts.contains(&("files opened", "first/SKILL.md, second/SKILL.md".into())));
         };
         check("running");
         assert_has(
             &fake.stdout_of(&["watch", "--once"]),
-            &["run=2005", "agent=2", "skills=✓first,✓second,unread"],
+            &[
+                "run=2005",
+                "agent=2",
+                "skills=✓first,✓second,unread",
+                "report=\"Publishing checked changes\"",
+            ],
         );
         finish(current);
         check("completed");

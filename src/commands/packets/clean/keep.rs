@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::super::merge::{project_in, worktree_failed};
 use super::super::validated::subject_line;
-use super::{Cleanup, Done, Outcome, position, testing};
+use super::{Cleanup, Done, Outcome, orchestrate, position, testing};
 use crate::commands::codebase::{MAX_OPENING_LINES, opening_fault};
 use crate::commands::run::Checkpoint;
 use crate::error::Error;
@@ -72,9 +72,7 @@ pub(super) fn plan(
     }
     let done = Done::new("planned", &[], plan.to_owned());
     cleanup.record("plan", position::PLAN, None, &done)?;
-    let Some(applied) = concerns else {
-        return Ok("plan recorded\n".to_owned());
-    };
+
     let ended: Vec<String> = cleanup
         .store
         .clean_steps(&cleanup.place.job)?
@@ -84,7 +82,10 @@ pub(super) fn plan(
     let mut skipped = Vec::new();
     for (at, concern) in cleanup.settings.concerns.iter().enumerate() {
         let step = format!("concern:{}", concern.title);
-        if applied.contains(&concern.title) || ended.contains(&step) {
+        if concerns.is_none_or(|applied| applied.contains(&concern.title))
+            || cleanup.settings.required.contains(&concern.title)
+            || ended.contains(&step)
+        {
             continue;
         }
         let done = Done::new("not-applicable", &[], plan.to_owned());
@@ -92,10 +93,17 @@ pub(super) fn plan(
         cleanup.record(&step, at, Some(&concern.title), &done)?;
         skipped.push(concern.title.as_str());
     }
-    Ok(match skipped.is_empty() {
-        true => "plan recorded\n".to_owned(),
-        false => format!("plan recorded; not applicable: {}\n", skipped.join(", ")),
-    })
+    let mut text = String::from("plan recorded");
+    if !cleanup.settings.required.is_empty() {
+        text.push_str(&format!(
+            ". Always required: {}",
+            cleanup.settings.required.join(", ")
+        ));
+    }
+    if !skipped.is_empty() {
+        text.push_str(&format!("; not applicable: {}", skipped.join(", ")));
+    }
+    Ok(format!("{text}\n"))
 }
 
 /// # Errors
@@ -114,7 +122,8 @@ pub(super) fn outcome(
             "give the reason the concern is not done".to_owned(),
         ));
     }
-    let done = Done::new(outcome.as_str(), &[], reason.to_owned());
+    let runs = orchestrate::evidence(cleanup, concern, outcome, reason)?;
+    let done = Done::new(outcome.as_str(), &runs, reason.to_owned());
     let step = format!("concern:{concern}");
     let at = i64::try_from(at).unwrap_or(0);
     cleanup.record(&step, position::CONCERN + at, Some(concern), &done)?;

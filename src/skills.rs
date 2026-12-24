@@ -232,8 +232,15 @@ impl Ingested {
     /// # Errors
     /// A skill's entry file could not be read.
     pub fn inline(&self) -> Result<String, SkillsError> {
-        let mut text =
-            String::from("Follow these skills for the structured answer. Use no tools.\n");
+        self.with_rules("Follow these skills for the structured answer. Use no tools.\n".into())
+    }
+
+    /// Supply the actual standards even when the vendor does not report file reads.
+    pub(crate) fn inspection(&self) -> Result<String, SkillsError> {
+        self.with_rules(format!("Apply these inspection rules to the job's diff. Read any supporting files relative to {}. Report findings with evidence.\n", self.dir.display()))
+    }
+
+    fn with_rules(&self, mut text: String) -> Result<String, SkillsError> {
         for name in &self.skills {
             let path = self.dir.join(name).join("SKILL.md");
             let skill = std::fs::read_to_string(&path)

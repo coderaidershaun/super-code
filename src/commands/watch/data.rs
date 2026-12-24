@@ -152,6 +152,8 @@ pub struct JobData {
 #[derive(Debug, Default)]
 pub(super) struct Details {
     pub(super) phase: Option<String>,
+    pub(super) handoff: crate::commands::master::Handoff,
+    pub(super) next: Option<String>,
     pub(super) interruption: Option<(i64, crate::vendors::Interruption)>,
     pub(super) brief: bool,
     pub(super) planned: bool,
@@ -268,11 +270,12 @@ impl WatchData {
         } else {
             HashMap::new()
         };
-        let activity = Activity::read(store, &runs)?;
+        let mut activity = Activity::read(store, &runs)?;
         let mut jobs = Vec::new();
         let mut details = HashMap::new();
         for job in store.jobs()? {
             let observed = activity.observe(store, &job, View::Terminal)?;
+            let next = activity.next(store, &job, &observed)?;
             let packets = observed
                 .packets
                 .into_iter()
@@ -283,12 +286,8 @@ impl WatchData {
                 .iter()
                 .find(|step| step.step == "plan")
                 .map(|step| step.detail.split_whitespace().collect::<Vec<_>>().join(" "));
-            let outcomes = steps
-                .iter()
-                .filter_map(|step| {
-                    let title = step.step.strip_prefix("concern:")?;
-                    Some(format!("{title} {}", step.status))
-                })
+            let outcomes = crate::commands::master::Observation::outcomes(&steps)
+                .map(|(title, status)| format!("{title} {status}"))
                 .collect();
             let folder = Path::new(&job.dir);
             // A damaged optional file from an old job must not hide live runs.
@@ -303,6 +302,8 @@ impl WatchData {
                 job.id.clone(),
                 Details {
                     phase: Some(job.status),
+                    handoff: observed.handoff,
+                    next,
                     interruption: observed.interruption,
                     brief: folder.join(crate::packets::BRIEF_FILE).is_file(),
                     planned: folder.join(crate::packets::ORCHESTRATORS_FILE).is_file(),

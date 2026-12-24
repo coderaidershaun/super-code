@@ -28,6 +28,8 @@ With no routing flag a fresh install mixes all three. Codex coordinates the buil
 
 A job keeps its selected config name across commands and worktrees. Use `super-code start --config NAME "<request>"` to override the local choice for a job. Children inherit the selection. Custom profiles inherit missing purposes from the project default, then the built-in config. Check the resolved routes on the ready screen.
 
+**Upgrading from 0.4.0.** Update clients that share a store together. Run `super-code init` with the provider flags you use to refresh untouched lead and master entries. Your policy, routing, and orchestration files stay in place. The store schema is unchanged. Older concern lists inherit [required inspections](#required-inspections) for the titles they include. Completed cleanups keep their original records. A legacy job with a finished cleanup and no delivery receipt appears as pending. Check whether the work was already delivered manually before retrying it.
+
 **Upgrading from 0.3.0.** Finish active work and update clients sharing the same store together with `cargo install super-code --locked`. Run `init` with your usual provider flags to refresh untouched entries. The store schema stays the same. Review the [current policy](src/config/policy.md) for the new recovery steps. Existing policy files are preserved by default. For an older job with intact approved checks, `super-code check restore --packet DIR` can save the original bytes before you need them.
 
 **Upgrading from 0.2.0.** Finish active jobs and back up the store before opening it with the new binary. Run `cargo install super-code --locked` and upgrade all clients sharing the store together. First use upgrades SQLite from schema 14 to 21 or PostgreSQL from 7 to 17. Older clients refuse newer schemas.
@@ -82,7 +84,7 @@ cargo run --quiet -- watch --demo
 
 The example starts at Build. Press `n` to advance or `p` to go back. It uses no store or vendor.
 
-Open a master to see its jobs, pending decisions and unread messages. To find a running worker, open a job with **Enter**, press **a** to show open work, then press **Space**. Move with ↑ and ↓ to compare agents without leaving the list. Press **Tab** to read the full summary. At 160 columns or wider the list and summary sit side by side.
+Open a master to see its jobs, pending decisions and unread messages. Slots in use count jobs with running processes or locked folders. A job waiting for a delivery choice leaves its slot free. To find a running worker, open a job with **Enter**, press **a** to show open work, then press **Space**. Move with ↑ and ↓ to compare agents without leaving the list. Press **Tab** to read the full summary. At 160 columns or wider the list and summary sit side by side.
 
 | Key | Action |
 | --- | --- |
@@ -103,20 +105,22 @@ The job preview shows which stages are complete (✓), current (▶), next or wa
 A **◇ wrapping up** row means a result is already recorded and an agent still needs to exit. A completed packet can show this while another packet is paused. The job keeps its slot until its processes exit. **Locked** (`status=busy` in plain output) means a workflow command holds the folder without a live agent. **Pausing** and **stopping** describe an interruption in progress. An **orphaned** process still holds its checkout after the recorder exited.
 
 ```text
- job 3 · Count words from standard input
- status         ▶ running
- Workflow  3/8 done  Build · 1/2 complete
- ✓ 1 Brief   Define the goal.          ○ 5 Merge   Combine the branches.
- ✓ 2 Plan    Split work by feature.    ○ 6 Verify  Retest and commit.
- ✓ 3 Prepare Set tasks and checks.     ○ 7 Review  Refine and recheck.
- ▶ 4 Build   Implement and test.       ○ 8 Deliver Keep, open PR or merge.
+  ◇ to deliver  ·  0 at work  ·  ↻ 1 retried
+  Workflow  8/9 done  Delivery prep pending · super-code clean 1
+  ✓ Brief ✓ Plan ✓ Prepare ✓ Build ✓ Merge ✓ Verify ✓ Clean ✓ Review ◇ Deliver
 ```
 
-The **skills** column counts assignments. A job shows the lead's assignments. Preview or open an agent for the names. A ✓ beside a skill means a tool call referenced a file in it. Skills supplied directly in a prompt may need no file read.
+The job view keeps the stage row above the agent table. **Tab** opens the longer report. The selected row's lower border shows the latest report or interruption and retry. Open a live agent to see up to three recent assistant messages and its latest tool activity. A failed plan attempt keeps its failure and identifies a successful retry. **Paused** means the assignment still needs recovery. A project halt appears separately.
 
-The store refreshes every two seconds. `≈` marks a token estimate, `≥` a lower bound on spending and **hit** the share of prompt tokens read from cache. A vendor may omit costs or report tokens only at the end. `watch --once` prints active runs, empty masters and jobs needing attention, including pending lead mail. A quiet monitor can print nothing. Use `sessions <N>` or `master status <M>` for completed work.
+The **skills** column counts assignments. A job shows the lead's assignments. Preview or open an agent for the names. A ✓ beside a skill means a tool call referenced a file in it. Inspection rules appear inline in the prompt. A tool read is separate evidence. Neither alone proves that the agent followed the rules.
+
+The store refreshes every two seconds. `≈` marks a token estimate, `≥` a lower bound on spending and **hit** the share of prompt tokens read from cache. The details include how many runs reported a cost. If only zero costs are known and other prices are missing, spend is **unknown**. A vendor may report tokens only at the end. `watch --once` prints active runs, empty masters and jobs needing attention, including pending lead mail. A quiet monitor can print nothing. Use `sessions <N>` or `master status <M>` for completed work.
 
 For scripts, `watch --once` reports each agent's current `status`, its `step`, `job_status` and `packet_status` when known. For example, `status=wrapping_up` with `job_recorded_status=finished` and `recorded_status=running` means the job finished and the process is still connected. A faulty validation file replaces check counts with `validation=changed`, `missing`, `unreadable` or `invalid`. Master and job recovery snapshots retain the job's original `recorded_status` alongside its current `status` and next `stage`.
+
+Live rows can include `activity`, `activity_at`, `tool`, `report` and `report_at`. Watch looks at the last 64 normalized events per live run. It limits each excerpt to 400 characters and excludes raw tool arguments and results. Treat this output as private. An assistant can quote sensitive material in prose.
+
+After verification, `workflow` distinguishes `clean`, `review` and `deliver`. A job at `delivery_pending` still needs preparation. An explicit failure appears as `delivery_failed` with `delivery_error`. Inspect `next` before retrying. Older versions did not record every error. Only `awaiting_delivery` means a result is ready for a choice.
 
 ## The process, end to end
 
@@ -128,6 +132,7 @@ sequenceDiagram
     participant Quick as system-1
     participant Owner as Feature orchestrator
     participant Worker
+    participant Critic
     participant Git
     Person->>Lead: Request
     Lead->>CLI: start
@@ -152,11 +157,15 @@ sequenceDiagram
         Owner->>CLI: Run validation and record evidence
     end
     Lead->>CLI: Wait, merge and verify
-    CLI->>Git: Commit verified changes and recheck cleanup
+    CLI->>Git: Commit verified changes
+    CLI->>Worker: Inspect coding standards and check cleanup changes
+    CLI->>Critic: Request independent review of the final diff
     CLI->>Git: Prepare one result and remove temporary worktrees
     CLI-->>Lead: Report and delivery choices
-    Lead->>Person: Open a PR, open and merge, merge locally, or keep
-    Person-->>Lead: Choice
+    opt No prior choice applies
+        Lead->>Person: Offer the available delivery choices
+        Person-->>Lead: Choice
+    end
     Lead->>CLI: packets finish
     CLI->>Git: Deliver the selected result
 ```
@@ -167,8 +176,26 @@ sequenceDiagram
 4. **Build.** `packets start <N>` snapshots the project and creates isolated worktrees. Orchestrators record a pattern and its reason, launch workers and run checks. Parallel writers get their own trees through `tree new` and `tree merge`. A required check must pass. Each negotiable needs a result or a reason. `packets wait <N>` reports any unfinished work. An ordinary unfinished attempt can be retried once. [Provider limits pause work](#recover-interrupted-work) without spending this retry.
 5. **Merge.** `packets merge <N>` combines the completed branches in order. Resolve any conflict in the reported worktree, then use `--continue`. A failed, blocked or unfinished task cannot count as a passing build.
 6. **Verify.** `packets verify <N>` reruns command checks on the combined tree. A failure seen only there can go to a repair agent within the configured limit. A validated commit records the checks, evidence and shortfalls.
-7. **Review.** A fresh cleanup orchestrator examines the change and records a plan. `clean keep` checks scope, tests, flagged comments and previously passing checks before keeping a change. The report puts unresolved issues first. `super-code clean <N>` resumes recorded progress after an interruption.
-8. **Deliver.** The default prepares one checked result branch. The lead asks for a delivery choice unless you already gave one for the job. With no answer the result stays local.
+7. **Clean.** A cleanup orchestrator records a plan. Even a small change gets an inspection of names, types, simplicity and comments by default. `clean keep` checks scope, tests, flagged comments and previously passing checks before committing a change.
+8. **Review.** A fresh critic checks the accepted result. A new cleanup commit requires another review. Use `super-code clean <N>` to continue without repeating verification.
+9. **Deliver.** The default prepares one checked result branch. The lead asks for a delivery choice unless you already gave one for the job. With no answer the result stays local.
+
+### Required inspections
+
+The project controls `clean.required` in [config-orchestration.yaml](src/config/orchestration.yaml). The default is `[ergonomics, commenting, review]`. Older tables inherit these checks for the titles they define. An explicit list replaces the default. A cleanup plan can add optional concerns such as architecture, tests or pruning. It cannot skip a required concern by omitting it.
+
+A cleanup orchestrator can combine the first two checks in one call. The harness puts the configured Super Skills directly into that specialist's prompt, including `code-names-and-types`, `code-simplicity` and `code-comments` by default. The separate reviewer receives the job's diff range and review instructions. For example, on a small Rust change with no findings the orchestrator can run the following commands from its merged checkout.
+
+```sh
+super-code clean plan 'Check names, simplicity and comments, then review' --concerns review
+super-code run --tier standard --concern ergonomics,commenting --summary 'Inspect the CLI and tests'
+super-code clean outcome ergonomics nothing --reason 'The CLI writes directly to stdout without an extra wrapper'
+super-code clean outcome commenting nothing --reason 'Both changed Rust files have one-line //! headings visible in the codebase map'
+super-code run --tier standard --concern review --summary 'Independently verify the output and error path'
+super-code clean outcome review done --reason 'The critic verified both paths against the CLI tests'
+```
+
+Use evidence from the actual report. Each required outcome needs a completed inspection, including `nothing`. The store links it to the inspector's run. Rust and Zig module comments use `//!`. Check them with `super-code codebase --only code --with-context`. Commit a repair through `clean keep` before reporting it. Blocked work can be recorded as `not-done` with a reason. Delivery waits for all required outcomes.
 
 ## Choosing agents and effort
 
@@ -286,7 +313,9 @@ Cleanup keeps interrupted edits in place. If an agent finishes with edits outsid
 
 ## Git and delivery
 
-A new project starts on `main`. The build works on separate branches. A private base snapshot can include uncommitted project files so workers see the local context. The delivery mode shown by `packets ready` stays with that job even if you edit the project later. The default delivery process replays the verified changes on committed history and checks the result again. If a required uncommitted dependency is missing or a merge conflicts, the CLI reports the problem and preserves recoverable work.
+A new project starts on `main`. The build works on separate branches. A private base snapshot can include uncommitted project files so workers see the local context. The delivery mode shown by `packets ready` stays with that job even if you edit the project later. The default delivery process replays the verified changes on committed history and checks the result again. If a required uncommitted dependency is missing in a project with history, or if a merge conflicts, the CLI reports the problem and preserves the work.
+
+**Before the first commit**, a starter project may already have a manifest, source files and local drafts. The result branch includes only paths touched by the job. If the job changes an existing input or needs the other local files for its checks, Super Code validates the result against the original snapshot in a disposable checkout and marks it `local_only`. Choose `keep` or `merge`. Neither pushes. A merge rechecks with current project files and protects overlapping edits. If a different branch is checked out, the CLI creates or updates local `main` separately and leaves that checkout in place. A local-only branch may require the starter files to build.
 
 The `git-commit` purpose accepts an ordered `skills` list, initially `[git-commit]`. Those skills are provided inline to a structured CLI call at the validated commit. Its only output is the proposed subject. A rejected subject falls back to the brief. The CLI owns staging, the validation record, commit, branch cleanup and publication. An older config with no commit route, or a route with `skills: []`, uses the local subject.
 
@@ -371,7 +400,7 @@ super-code halt show [--all] | raise <CODE> "<message>"
 
 Super Code looks for the nearest `.super-code` directory, then the Git root, then the current directory. Nested projects can keep their own settings. `--store` or `SUPER_CODE_STORE` identifies the SQLite store. Jobs record a project location for children in other worktrees so they share the original configuration and database.
 
-`init` writes missing configs, checks the skill names and installs entry commands. It updates the managed codebase section of `AGENTS.md`, preserves other content and sets up the `CLAUDE.md` import for Claude or a mixed install. Use `--vendor` to install a specific vendor's entry. Unedited 0.2.0 and 0.3.0 entries upgrade automatically. Edited entries require `--force`, which also replaces the project's policy. Routing files keep their contents.
+`init` writes missing configs, checks the skill names and installs entry commands. It updates the managed codebase section of `AGENTS.md`, preserves other content and sets up the `CLAUDE.md` import for Claude or a mixed install. Use `--vendor` to install a specific vendor's entry. Unedited 0.2.0, 0.3.0 and 0.4.0 entries upgrade automatically. Edited entries require `--force`, which also replaces the project's policy. Routing files keep their contents.
 
 | Vendor | File | Typed as | What happens before the model reads it |
 | --- | --- | --- | --- |
@@ -399,7 +428,7 @@ The master entries are `.claude/commands/super-master.md` and `.agents/skills/su
 
 For a new agent choose `--purpose` or `--tier`. Use `--summary` when delegating to keep only the launch, session, error and result events in the caller's context. The full trace remains available through `super-code show <RUN> --events`. `--skills a,b` replaces the route's skills up to `skills_max`. `--label` is one line of up to 40 characters. `--vendor`, `--model` and `--effort` override individual fields and the record keeps their configured values. `--timeout SECONDS` bounds a run. `--allow-inexact` records the reason for accepting an otherwise unsupported combination.
 
-Skills come from `super-skills call ingest`. Ordinary sessions receive a short list of `SKILL.md` paths in `<cwd>/.super-skills/`. A resumed worker keeps its original assignments. Schema-only decisions can receive inline instructions without file access.
+Skills come from `super-skills call ingest`. Cleanup inspections receive the assigned rules inline. Ordinary sessions receive a short list of `SKILL.md` paths in `<cwd>/.super-skills/`. A resumed worker keeps its original assignments. Schema-only decisions can receive inline instructions without file access.
 
 **Decision.** The text comes from `--prompt` or stdin, the schema from `--format` or `--format-file FILE`.
 

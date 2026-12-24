@@ -321,8 +321,7 @@ impl Evidence<'_> {
             Stage::Merge => format!("packets merge {job}"),
             Stage::Conflict => format!("packets merge {job} --continue"),
             Stage::Verify => format!("packets verify {job}"),
-            Stage::Clean => format!("clean {job}"),
-            Stage::Deliver => format!("packets finish {job} <choice>"),
+            Stage::Clean | Stage::Deliver => return Some(super::Handoff::next(self.job)),
             Stage::Stopped | Stage::Blocked | Stage::Finished | Stage::Missing | Stage::Removed => {
                 return None;
             }

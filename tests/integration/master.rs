@@ -226,7 +226,7 @@ YAML
     super-code check run
     super-code check done ;;
   6)
-    echo 'echo hello-world' > hello.sh ;;
+    printf '# Prints a greeting.\necho hello-world\n' > hello.sh ;;
   7)
     super-code resume 1 | grep -q '"stage":"merge"'
     super-code packets merge 1
@@ -236,8 +236,12 @@ YAML
     super-code message lead 'Ready for local delivery' ;;
   9)
     super-code clean plan 'Review the greeting' --concerns review
-    test "$(sh hello.sh)" = hello-world
+    super-code run --summary --tier standard --concern ergonomics,commenting 'Inspect hello.sh'
+    super-code clean outcome ergonomics nothing --reason 'One plain echo command'
+    super-code clean outcome commenting nothing --reason 'The heading describes hello.sh'
+    super-code run --summary --tier standard --concern review 'Review hello.sh'
     super-code clean outcome review done --reason 'Rechecked output' ;;
+  13) test "$(sh hello.sh)" = hello-world ;;
 esac
 "#;
 
@@ -246,9 +250,7 @@ fn code_lead_supervises_a_nested_job_recovers_after_collection_and_returns_deliv
     use crate::support::streams::claude_stream;
     let fake = Fake::without_vendor();
     fake.install("claude");
-    fake.install_super_skills();
-    std::fs::create_dir(fake.path("state/git-commit")).unwrap();
-    fake.set("git-commit/SKILL.md", "Use a short imperative subject.");
+    fake.install_inline_skills();
     for name in ["default", "prompt"] {
         std::fs::remove_file(fake.config_path(name)).unwrap();
     }
@@ -267,8 +269,12 @@ fn code_lead_supervises_a_nested_job_recovers_after_collection_and_returns_deliv
         (7, "Verified"),
         (8, r#"{"subject":"Print hello-world"}"#),
         (9, "Reviewed"),
+        (10, r#"{"improve":false,"reasons":[]}"#),
+        (11, "Checked the shell script"),
+        (12, r#"{"improve":false,"reasons":[]}"#),
+        (13, "Checked the output"),
     ] {
-        let answer = claude_stream(response).replace("-0000-4000-", &format!("-000{number}-4000-"));
+        let answer = claude_stream(response).replace("-0000-4000-", &format!("-{number:04}-4000-"));
         fake.set(&format!("stdout-{number}"), &answer);
     }
     fake.set("stdout-1", r#"{"type":"result","is_error":true,"result":"context window exceeded","session_id":"lead-a"}"#);
@@ -308,18 +314,21 @@ fn code_lead_supervises_a_nested_job_recovers_after_collection_and_returns_deliv
     assert_eq!(job["unread"], 1);
     assert!(job["interruption"].is_null());
     assert!(job["validated"].is_string());
-    assert_eq!(fake.calls(), 9);
+    assert_eq!(fake.calls(), 13);
     let sessions = events(&fake.stdout_of(&["sessions", "1"]));
-    for (child, parent) in [(4, 1), (6, 4), (9, 7)] {
+    for (child, parent) in [(4, 1), (6, 4), (9, 7), (11, 9), (13, 9)] {
         assert_eq!(sessions[child - 1]["parent"], parent);
     }
     fake.rejects(&["master", "launch", "1", "--retry", "1"], "ended");
     fake.stdout_of(&["inbox", "--lead", "1"]);
     fake.stdout_of(&["packets", "finish", "1", "merge"]);
     assert_eq!(wait_for_action()["state"], "finished");
-    assert_eq!(fake.read("hello.sh"), "echo hello-world\n");
+    assert_eq!(
+        fake.read("hello.sh"),
+        "# Prints a greeting.\necho hello-world\n"
+    );
     assert_eq!(fake.git("worktree list").lines().count(), 1);
-    assert_eq!(fake.calls(), 9);
+    assert_eq!(fake.calls(), 13);
 }
 
 #[test]

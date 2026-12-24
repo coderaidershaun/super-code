@@ -4,6 +4,7 @@
 mod facts;
 mod master;
 mod readable;
+mod reports;
 mod rows;
 mod summary;
 mod theme;
@@ -27,18 +28,19 @@ pub(super) fn draw(frame: &mut Frame, data: &WatchData, nav: &mut Nav, age: u64)
         draw_help(frame, area, scroll, data);
         return;
     }
+    let alert = data.unreadable.is_some() || !data.halts.is_empty();
     let [top, rail, body, footer] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(u16::from(area.height >= 5)),
+        Constraint::Length(u16::from(area.height >= 7 || alert && area.height > 2)),
         Constraint::Min(1),
-        Constraint::Length(1),
+        Constraint::Length(u16::from(area.height >= 3)),
     ])
     .areas(area);
     let width = usize::from(area.width);
     frame.render_widget(top_bar(data, nav, width, age), top);
-    frame.render_widget(rail_bar(data, nav, width), rail);
     let (list, scroll) = summary::draw(frame, body, data, nav);
     nav.scroll = scroll;
+    frame.render_widget(rail_bar(data, nav, width), rail);
     if let Some(list) = list {
         draw_rows(frame, list, data, nav);
     }
@@ -57,13 +59,13 @@ fn with_end(mut start: Line<'static>, end: Span<'static>, width: usize) -> Line<
 }
 
 fn top_bar(data: &WatchData, nav: &Nav, width: usize, age: u64) -> Line<'static> {
-    let badge = if width < 52 {
+    let badge = if width < 64 {
         " watch "
     } else {
         " ◆ super-code watch "
     };
     let source = match (data.demo, &data.unreadable) {
-        (Some(_), _) if width < 36 => Span::styled("DEMO", theme::header()),
+        (Some(_), _) if width < 48 => Span::styled("DEMO", theme::header()),
         (Some(_), _) => Span::styled("DEMO   p/n stage", theme::header()),
         (_, Some(_)) => Span::styled("retrying", theme::halt()),
         _ => Span::styled(format!("read {age}s ago"), theme::dim()),
@@ -81,6 +83,16 @@ fn top_bar(data: &WatchData, nav: &Nav, width: usize, age: u64) -> Line<'static>
             theme::dim()
         };
         line.push_span(Span::styled(crumb.clone(), style));
+    }
+    if summary::compact(nav)
+        && let Some(Node::Job(id)) = nav.current()
+        && let Some(name) = data.job(id).and_then(|job| job.request.as_deref())
+    {
+        let free = width.saturating_sub(line.width() + source.width() + 5);
+        if free >= 8 {
+            line.push_span(Span::styled(" · ", theme::dim()));
+            line.push_span(ellipsis(name, free));
+        }
     }
     with_end(line, source, width)
 }
@@ -102,7 +114,14 @@ fn rail_bar(data: &WatchData, nav: &Nav, width: usize) -> Line<'static> {
             theme::halt(),
         );
     }
-    let mut line = if let Some(at) = nav.current() {
+    let mut line = if summary::compact(nav)
+        && let Some(Node::Job(id)) = nav.current()
+        && let Some(job) = data.job(id)
+    {
+        let state = workflow::state(job);
+        let (mark, style) = theme::job_status(state);
+        Line::styled(format!("  {mark} {}", view::state_label(state)), style)
+    } else if let Some(at) = nav.current() {
         Line::styled(
             format!(" Level {} of {}", nav.at.len(), data.tree_depth(at)),
             theme::dim(),
@@ -125,7 +144,15 @@ fn rail_bar(data: &WatchData, nav: &Nav, width: usize) -> Line<'static> {
         .find(|node| matches!(node, Node::Master(_) | Node::Job(_)));
     let mut counts = std::collections::HashMap::new();
     for run in data.agents(nav.current()) {
-        *counts.entry(data.run_state(run)).or_insert(0usize) += 1;
+        let status = if data.activity.retries.contains_key(&run.run) {
+            "retried"
+        } else {
+            data.run_state(run)
+        };
+        *counts.entry(status).or_insert(0usize) += 1;
+    }
+    if matches!(nav.current(), Some(Node::Job(_))) && !counts.contains_key("running") {
+        line.push_span(Span::styled("  ·  0 at work", theme::dim()));
     }
     for state in [
         "running",
@@ -133,7 +160,10 @@ fn rail_bar(data: &WatchData, nav: &Nav, width: usize) -> Line<'static> {
         "pausing",
         "stopping",
         "orphaned",
+        "paused",
+        "halted",
         "failed",
+        "retried",
     ] {
         if let Some(count) = counts.get(state) {
             let (mark, style) = theme::activity_mark(state);
@@ -144,6 +174,17 @@ fn rail_bar(data: &WatchData, nav: &Nav, width: usize) -> Line<'static> {
             };
             line.push_span(Span::styled(format!("  ·  {mark} {count} {label}"), style));
         }
+    }
+    if summary::compact(nav) {
+        let scroll = nav.scroll;
+        let hint = if scroll.offset > 0 {
+            format!("[ ] {}/{}   Tab details", scroll.offset + 1, scroll.total)
+        } else if scroll.total > scroll.room && width >= line.width() + 26 {
+            "[ ] scroll   Tab details".to_owned()
+        } else {
+            "Tab details".to_owned()
+        };
+        return with_end(line, Span::styled(hint, theme::key()), width);
     }
     if let Some(Node::Job(id)) = scope
         && nav.at.len() > 1
@@ -194,12 +235,13 @@ fn footer_bar(nav: &Nav, width: usize) -> Line<'static> {
     let mut keys = Vec::new();
     let summary = nav.expanded || !nav.has_list();
     let selected = nav.selected_node().is_some();
-    let compact = width < 53;
+    let compact = width < 60;
+    let narrow = width < 48;
     if !compact && (summary || selected) {
         keys.push(("↑↓", if summary { "scroll" } else { "move" }));
     }
     if !summary && selected {
-        keys.push(("Enter", "open"));
+        keys.push((if narrow { "↵" } else { "Enter" }, "open"));
     }
     if nav.expanded {
         keys.push(("Tab", "restore"));
@@ -212,8 +254,10 @@ fn footer_bar(nav: &Nav, width: usize) -> Line<'static> {
             keys.push(("Esc", "back"));
         }
         if nav.has_list() {
+            if nav.summary_node().is_some() && !summary::compact(nav) {
+                keys.push(("Tab", "details"));
+            }
             keys.extend([
-                ("/", "find"),
                 (
                     "a",
                     if nav.filter.live {
@@ -222,10 +266,8 @@ fn footer_bar(nav: &Nav, width: usize) -> Line<'static> {
                         "open only"
                     },
                 ),
+                ("/", "find"),
             ]);
-            if nav.summary_node().is_some() {
-                keys.push(("Tab", "expand"));
-            }
         }
         if nav.current().is_some() {
             keys.push(("g", "home"));
@@ -233,9 +275,11 @@ fn footer_bar(nav: &Nav, width: usize) -> Line<'static> {
     }
     let mut line = Line::from(" ");
     if compact && (summary || selected) {
-        line.push_span(Span::styled("↑↓  ", theme::key()));
+        line.push_span(Span::styled("↑↓ ", theme::key()));
     }
-    let end = if compact {
+    let end = if narrow {
+        "? q"
+    } else if compact {
         "? help  q"
     } else {
         "? help  q quit"
@@ -297,6 +341,15 @@ const KEYS: &[(&str, &str)] = &[
         "Workflow steps are done, current, pending or paused.",
     ),
     ("●", "Working now. Counts cover the open branch."),
+    (
+        "report",
+        "Latest message on the border. Open for recent reports.",
+    ),
+    (
+        "paused",
+        "Waiting for recovery. Retried attempts keep their outcome.",
+    ),
+    ("halted", "Stopped by a workflow halt."),
     ("◇", "Next or waiting. Wrapping up means work was recorded"),
     ("", "but an agent has yet to exit."),
     (
@@ -310,6 +363,10 @@ const KEYS: &[(&str, &str)] = &[
     (
         "",
         "skill file seen in a tool call. Some reads can go unseen.",
+    ),
+    (
+        "inline",
+        "The agent received these skills in its instructions.",
     ),
     ("≈   ≥", "Estimated tokens or a lower bound on spending."),
     ("hit", "Share of prompt tokens read from cache."),

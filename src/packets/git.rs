@@ -191,6 +191,25 @@ pub fn work_tree(dir: &Path) -> Result<String, GitError> {
     tree
 }
 
+/// Copy just the requested paths from a private snapshot into a new tree.
+/// The temporary index starts empty so unrelated staged files stay private.
+pub(crate) fn selected_tree(dir: &Path, source: &str, paths: &[&str]) -> Result<String, GitError> {
+    let index = scratch_path("initial");
+    let write = || {
+        let options = ["--literal-pathspecs", "restore", "--staged"];
+        for chunk in paths.chunks(100) {
+            let mut restore = options.to_vec();
+            restore.extend(["--source", source, "--"]);
+            restore.extend(chunk);
+            checked(dir, &restore, Some(&index))?;
+        }
+        checked(dir, &["write-tree"], Some(&index))
+    };
+    let tree = write();
+    let _ = fs::remove_file(index);
+    tree
+}
+
 /// A commit of everything in `dir` that git tracks or does not ignore, made
 /// through a temporary index so that the index of `dir` is untouched. Its
 /// parent is `HEAD`, when there is one.
