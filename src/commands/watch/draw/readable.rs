@@ -23,14 +23,13 @@ pub(super) fn task(run: &RunRecord) -> Option<&'static str> {
 /// Only interpret the schemas of known steps. A caller's own question can
 /// return any JSON, even fields that happen to have one of these names.
 pub(super) fn answer(run: &RunRecord, text: &str) -> String {
+    if run.purpose == "prompt-improve" {
+        return format!("Rewritten prompt · super-code show {}", run.run);
+    }
     if run.step.as_deref() == Some(step::REVIEW_VALIDATION) {
         return super::super::validation::review(run);
     }
     let Ok(value) = serde_json::from_str::<Value>(text) else {
-        // A long rewrite may be cut in the middle of an escaped JSON string.
-        if run.purpose == "prompt-improve" && text.starts_with('{') {
-            return format!("Rewritten prompt · super-code show {}", run.run);
-        }
         return text.to_owned();
     };
     match run.step.as_deref() {
@@ -49,8 +48,8 @@ pub(super) fn answer(run: &RunRecord, text: &str) -> String {
             }
         }
         Some(step::FIT_JOB | step::FIT_REQUEST | step::FIT_PROMPT) => {
-            if let Some(prompt) = value["prompt"].as_str() {
-                return preview(prompt);
+            if value["prompt"].is_string() {
+                return format!("Rewritten prompt · super-code show {}", run.run);
             }
             let mut advice = match value["improve"].as_bool() {
                 Some(false) => "Keep the original prompt.".to_owned(),
@@ -106,10 +105,17 @@ fn links(mut text: &str) -> String {
 }
 
 pub(super) fn preview(text: &str) -> String {
+    let mut code = false;
     let mut lines = text
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with("```"))
+        .filter(|line| {
+            if line.starts_with("```") {
+                code = !code;
+                return false;
+            }
+            !code && !line.is_empty()
+        })
         .map(|line| {
             let heading = line.trim_start_matches('#');
             let line = heading.strip_prefix(' ').unwrap_or(line);

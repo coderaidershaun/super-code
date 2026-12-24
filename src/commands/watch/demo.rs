@@ -37,7 +37,8 @@ pub(super) fn sample(done: usize) -> WatchData {
     let mut add = |stage, purpose, label, parent, step: Option<&str>| {
         if done >= stage {
             let id = i64::try_from(runs.len() + 1).unwrap_or_default();
-            let live = done == stage && step != Some(step::FIT_PROMPT);
+            let live = (done == stage && step != Some(step::FIT_PROMPT))
+                || (done == 7 && purpose == "code-clean-orchestration");
             let mut run = example(id, purpose, label, live);
             run.parent = parent;
             run.step = step.map(str::to_owned);
@@ -78,11 +79,12 @@ pub(super) fn sample(done: usize) -> WatchData {
     add(
         6,
         "code-clean-orchestration",
-        "Review the change",
+        "Clean up the change",
         None,
         None,
     );
-    add(6, "tier-standard", "Check edge cases", Some(8), None);
+    add(6, "tier-standard", "Names and comments", Some(8), None);
+    add(7, "tier-standard", "Check edge cases", Some(8), None);
     runs.reverse();
     let status = match done {
         0..=2 => "written",
@@ -90,7 +92,8 @@ pub(super) fn sample(done: usize) -> WatchData {
         4 => "ended",
         5 => "merged",
         6 => "cleaning",
-        7 => "awaiting_delivery",
+        7 => "reviewing",
+        8 => "awaiting_delivery",
         _ => "finished",
     };
     let job = JobData {
@@ -105,16 +108,37 @@ pub(super) fn sample(done: usize) -> WatchData {
         } else {
             Vec::new()
         },
-        plan: (done >= 6).then(|| "Review edge cases and rerun the CLI tests.".into()),
-        outcomes: if done > 6 {
-            vec!["review done".into()]
-        } else {
-            Vec::new()
+        plan: (done >= 6)
+            .then(|| "Check names, simplicity and comments before independent review.".into()),
+        outcomes: match done {
+            0..=6 => Vec::new(),
+            7 => vec!["ergonomics nothing".into(), "commenting nothing".into()],
+            _ => vec![
+                "ergonomics nothing".into(),
+                "commenting nothing".into(),
+                "review done".into(),
+            ],
         },
         policy_hash: None,
     };
     let mut data = WatchData::new(runs, vec![job], Vec::new(), String::new());
     data.demo = Some(done);
+    if done == BUILD {
+        let report = data.activity.reports.entry(6).or_default();
+        for (kind, excerpt) in [
+            ("tool_call", "Read"),
+            ("text", "Checking how Unicode spaces affect word counts."),
+            ("text", "The counter now reads standard input."),
+        ] {
+            report.include(crate::store::watch::Update {
+                run: 6,
+                at: "2026-11-10T09:05:00.000Z".into(),
+                kind: kind.into(),
+                tool_id: None,
+                excerpt: Some(excerpt.into()),
+            });
+        }
+    }
     data.details.insert(
         "1".into(),
         Details {
@@ -168,7 +192,11 @@ fn example(id: i64, purpose: &str, label: &str, live: bool) -> RunRecord {
     let skills = match id {
         6 => vec!["code-comments".into(), "test-tdd".into()],
         7 => vec!["git-commit".into()],
-        9 => vec!["test-kinds".into()],
+        9 => vec![
+            "code-names-and-types".into(),
+            "code-simplicity".into(),
+            "code-comments".into(),
+        ],
         _ => Vec::new(),
     };
     let seconds = if id == 4 { 52 } else { id * 3 };
@@ -185,7 +213,15 @@ fn example(id: i64, purpose: &str, label: &str, live: bool) -> RunRecord {
         interruption: None,
         skills,
         skills_version: None,
-        skills_from: Some(if id == 6 { "caller" } else { "config" }.into()),
+        skills_from: Some(
+            match id {
+                6 => "caller",
+                9 => "concern:ergonomics,commenting",
+                10 => "concern:review",
+                _ => "config",
+            }
+            .into(),
+        ),
         skills_read: if id == 6 {
             vec!["code-comments/SKILL.md".into()]
         } else {
@@ -213,7 +249,7 @@ fn example(id: i64, purpose: &str, label: &str, live: bool) -> RunRecord {
         tokens_from: Some(if live { "turns" } else { "end" }.into()),
         job: Some("1".into()),
         packet: (3..=6).contains(&id).then(|| "o1".into()),
-        role: (id == 9).then(|| "critic".into()),
+        role: (id == 10).then(|| "critic".into()),
         why: (id == 6).then(|| "Count words and test empty, mixed and Unicode input.".into()),
         cwd: "example/word-counter".into(),
         command: Vec::new(),
@@ -222,9 +258,10 @@ fn example(id: i64, purpose: &str, label: &str, live: bool) -> RunRecord {
         final_message: (!live).then(|| {
             match id {
                 2 => r#"{"orchestrators":[{"label":"Word counter"}]}"#,
-                4 | 6 | 9 => "All seven tests passed, including Unicode whitespace.",
+                4 | 6 | 10 => "All seven tests passed, including Unicode whitespace.",
                 7 => r#"{"subject":"Count words from standard input"}"#,
                 8 => "The review found no required changes.",
+                9 => "The function names match the CLI and both files have opening comments.",
                 _ => r#"{"improve":false,"reasons":[]}"#,
             }
             .into()

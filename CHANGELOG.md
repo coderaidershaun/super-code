@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 - 2026-12-24
+
+- Separate Clean, Review and Deliver in the nine-stage workflow. Watch, master status and recovery use recorded review and preparation results. A failed preparation shows the error and a retry command. Older records with no recorded error show pending delivery.
+- Give the agent table more room with a single workflow row. Show recent assistant reports and tool activity, link retried planning failures to their replacements and show how many runs reported cost. `watch --once` includes live excerpts. Treat that output as private.
+- Require ergonomics, code simplicity, commenting and independent review by default. `run --concern ergonomics,commenting` supplies the three configured rules in one inspection. Each required outcome needs a completed run and evidence. A new accepted change requires a new final review.
+- Check required skills and run limits before work starts. Explain Rust and Zig module headings when a file lacks `//!`. Existing concern lists inherit the standard requirements for the titles they contain. Set `clean.required` to choose the project's required list.
+- Validate first jobs against uncommitted starter files when necessary. Keep unrelated files out of the result branch. Results that need local inputs allow only local merge or keep. Recheck current files before merging. Allow two jobs started before the first commit to merge in sequence, including edits and deletions of starter files.
+- Refresh unedited 0.4.0 agent entries with `init`. Keep customized entries and project configuration. SQLite and PostgreSQL use the existing schemas.
+
 ## 0.4.0 - 2026-12-24
 
 - Show active work consistently in Watch, master status and recovery. An agent exiting after acceptance shows `wrapping_up` and keeps its slot until exit. The live dot and counts follow active work in the current view. Press `a` to find open agents, locked jobs and their parents.

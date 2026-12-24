@@ -59,6 +59,30 @@ fn config_reports_all_policy_and_table_faults_before_packets_can_start() {
     assert_has(&fake.refused(&check, 1), &bounds);
 }
 
+#[test]
+fn a_required_concern_must_fit_on_one_worker_even_when_total_skill_capacity_is_enough() {
+    let fake = Fake::without_vendor();
+    let rules = "skills_max: 3
+loop: { block_after: 5, max_rounds: 10, on_block: request }
+clean:
+  max_runs: 2
+  required: [one, two, three]
+  concerns:
+    - { title: one, description: One, skills: [a, b] }
+    - { title: two, description: Two, skills: [c, d] }
+    - { title: three, description: Three, skills: [e, f] }
+";
+    let faults = |text: &str| {
+        fake.write_config("orchestration", text);
+        super_code::config::orchestration::Table::load(&fake.work())
+            .unwrap()
+            .faults()
+    };
+    assert_has(&faults(rules).join(" "), &["at least 3 runs"]);
+    assert!(faults(&rules.replace("[c, d]", "[a, d]")).is_empty());
+    assert!(faults(&rules.replace("max_runs: 2", "max_runs: 3")).is_empty());
+}
+
 const LAYERED: &str = "\
 texts: { a: Text A., b: Text B. }
 default:

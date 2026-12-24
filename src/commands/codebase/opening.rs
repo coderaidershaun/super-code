@@ -39,6 +39,9 @@ pub fn opening_fault(path: &Path) -> Option<String> {
         return None;
     }
     match opening(&head, &language.syntax()) {
+        None if matches!(language, Language::Rust | Language::Zig) => {
+            Some("no module comment. Start the file with `//!`".to_owned())
+        }
         None => Some("no opening comment".to_owned()),
         Some((_, lines)) if lines > MAX_OPENING_LINES => {
             Some(format!("an opening comment of {lines} lines"))

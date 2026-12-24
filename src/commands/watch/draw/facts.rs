@@ -73,9 +73,7 @@ fn usage(spent: &Spent, run: Option<&RunRecord>) -> Vec<(&'static str, String)> 
     if let Some(run) = run.filter(|_| spent.has_tally && spent.tokens.is_some()) {
         facts.push(("estimate", counted_from(run)));
     }
-    if spent.cost_usd.is_some() {
-        facts.push(("spend", spend_text(spent)));
-    }
+    facts.extend(super::view::spend_fact(spent));
     facts
 }
 
@@ -167,6 +165,7 @@ impl WatchData {
             "status",
             job.status.clone().unwrap_or_else(|| "preparing".to_owned()),
         )];
+        facts.extend(super::workflow::handoff_facts(self, job));
         if let Some(member) = self.activity.members.get(id) {
             facts.push(("master", format!("{} · {}", member.master, member.label)));
         }
@@ -191,9 +190,6 @@ impl WatchData {
         if job.status.as_deref() == Some("unavailable") {
             facts.push(("folder", "Cannot inspect the job folder lock.".into()));
         }
-        if job.status.as_deref() == Some("not_applied") {
-            facts.push(("resume", format!("super-code clean {id}")));
-        }
         if let Some(reason) = &job.stop_reason {
             facts.push(("stopped", reason.clone()));
         }
@@ -209,11 +205,6 @@ impl WatchData {
                     "shortfall",
                     format!("{} · {} has unmet optional checks", packet.id, packet.label),
                 ));
-            }
-        }
-        for outcome in &job.outcomes {
-            if let Some(concern) = outcome.strip_suffix(" not-done") {
-                facts.push(("shortfall", format!("Review · {concern} left unchanged")));
             }
         }
         let visible: usize = below
@@ -332,30 +323,23 @@ impl WatchData {
         facts
     }
 
-    /// Show assigned skills first, then only the sections this run has recorded.
     fn run_facts(&self, node: &Node, run: &RunRecord) -> Vec<(&'static str, String)> {
         let own = self.agent_spent(run.run);
         let (assigned, files) = skills_of(run, self.turns(run.run));
-        let mut facts = vec![
-            (
-                "status",
-                format!(
-                    "{}  ·  {}",
-                    super::view::state_label(self.run_state(run)),
-                    duration_text(self.active_ms(run.run))
-                ),
+        let status = super::view::state_label(self.run_state(run));
+        let elapsed = duration_text(self.active_ms(run.run));
+        let mut facts = vec![("status", format!("{status}  ·  {elapsed}"))];
+        facts.extend(self.report_facts(run));
+        facts.push((
+            "model",
+            format!(
+                "{}  ·  {}  ·  {} effort",
+                run.vendor,
+                short_model(model_of(run)),
+                run.effort
             ),
-            (
-                "model",
-                format!(
-                    "{}  ·  {}  ·  {} effort",
-                    run.vendor,
-                    short_model(model_of(run)),
-                    run.effort
-                ),
-            ),
-            ("assigned", list_text(&assigned)),
-        ];
+        ));
+        facts.push(("assigned", list_text(&assigned)));
         if self.run_state(run) == "wrapping_up" {
             facts.push((
                 "waiting",
@@ -367,9 +351,6 @@ impl WatchData {
                 "recorder",
                 "Missing. The vendor may still be working. Keep its checkout.".into(),
             ));
-        }
-        if let Some(reason) = run.interruption {
-            facts.push(("interruption", reason.as_str().to_owned()));
         }
         let history = &self.activity.recovery;
         let turns = history.turns(run.run);
@@ -400,18 +381,16 @@ impl WatchData {
         }
         if let Some(sentence) = step_sentence(run) {
             facts.push(("for", sentence));
-            let answer = run
-                .final_message
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty());
-            facts.push((
-                "answer",
-                answer.map_or_else(
-                    || "none yet".to_owned(),
-                    |text| text.split_whitespace().collect::<Vec<_>>().join(" "),
-                ),
-            ));
+            if run.status == "completed"
+                || run.step.as_deref() == Some(crate::commands::decision::step::REVIEW_VALIDATION)
+            {
+                let raw = run.final_message.as_deref().unwrap_or_default();
+                let answer =
+                    super::super::activity::report_text(&super::readable::answer(run, raw));
+                if !answer.is_empty() {
+                    facts.push(("answer", answer));
+                }
+            }
         } else if run.step.is_none() && run.purpose == "system-1" {
             facts.push((
                 "for",
@@ -433,13 +412,17 @@ impl WatchData {
             };
             facts.push(("concerns", outcomes));
         }
-        if (run.step.is_none() || crate::commands::run::is_helper_step(run.step.as_deref()))
+        if run.status == "completed"
+            && (run.step.is_none() || crate::commands::run::is_helper_step(run.step.as_deref()))
             && let Some(message) = run
                 .final_message
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
         {
-            facts.push(("reply preview", message.to_owned()));
+            let reply = super::super::activity::report_lines(&super::readable::preview(message));
+            if !reply.is_empty() {
+                facts.push(("reply preview", reply));
+            }
         }
         facts.push((USAGE, String::new()));
         facts.extend(usage(&own, Some(run)));

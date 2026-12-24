@@ -29,12 +29,10 @@ confirm: none
 # to keep the original working branches and worktrees for manual inspection.
 apply: ask
 
-# The clean-up of a job, after the validated commit. super-code starts one clean-up
-# orchestrator on the job's branch with these concerns and policy.md. It plans which concerns
-# apply, in what order, and which agents do them; it keeps each change only through
-# `super-code clean keep`, which runs every must and the limits below, and it ends each
-# concern with an outcome: done, nothing to do, or not done with a reason. A concern with no
-# outcome is reported as not done.
+# Cleanup runs after verification. Required concerns need an inspection and a reason
+# even on a small job. One worker can cover several concerns within skills_max.
+# Review runs separately and follows the required inspections. Only a project owner
+# can change this list. An explicit [] makes all concerns optional.
 # concerns: goals, not methods. Add, drop or reword them; a title is lowercase words joined
 #   by hyphens. skills: the super-skills known to fit a concern, which the orchestrator gives
 #   to the agents that do it instead of searching; `config check` checks each name.
@@ -44,15 +42,15 @@ apply: ask
 #   that runs the whole suite and writes line coverage, as LCOV or a Go cover profile, to
 #   $SUPER_CODE_COVERAGE. With no rule, a change that removes tests is not kept.
 clean:
+  required: [ergonomics, commenting, review]
   concerns:
     - title: prune
       description: Remove what the job's change left unneeded, such as dead code, unused
         parameters, old paths and duplicates. Behaviour stays the same; the musts prove it.
       skills: [audit-smells-kit]
     - title: ergonomics
-      description: Names, signatures and the shape of the changed code read plainly and
-        follow the code's own philosophy. A reader new to the code understands each function
-        from its name and signature.
+      description: Check names, types and signatures. Apply the code-simplicity philosophy
+        to find redundant work, unnecessary complexity and opportunities for deletion.
       skills: [code-names-and-types, code-simplicity]
     - title: architecture
       description: Decide whether the changed code calls for a different structure, and
@@ -65,8 +63,9 @@ clean:
         that no broader test reaches. Merge or remove the rest, and lose no line of coverage.
       skills: [test-kinds]
     - title: commenting
-      description: Comments match the final code and say why, not what. Every code file of the
-        job opens with a comment of at most two lines that says what the file is for.
+      description: Check comments against the final code and explain non-obvious decisions.
+        Verify that the codebase map reads each changed file's one or two line opening.
+        Rust module comments start with //!.
       skills: [code-comments]
     - title: smells
       description: Find smells and rot in the changed code and fix them. Label a smell with

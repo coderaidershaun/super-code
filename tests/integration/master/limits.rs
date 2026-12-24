@@ -252,6 +252,7 @@ fn concurrent_launchers_cannot_both_take_the_final_slot() {
 #[test]
 fn verification_holds_a_slot_between_the_last_packet_and_the_first_repair() {
     both_stores("master_verifying", &["Greeting", "B"], |fake| {
+        fake.install_inline_skills();
         fake.stdout_of(&["master", "limit", "1", "1"]);
         fake.write_job("brief.md", "Build a greeting");
         fake.write_job("orchestrators.txt", "label=Greeting\n");
@@ -275,6 +276,12 @@ fn verification_holds_a_slot_between_the_last_packet_and_the_first_repair() {
      super-code check fail N1 --reason 'no notes' >/dev/null
      super-code check done >/dev/null ;;
   2) echo 'hello fixed' > out.txt ;;
+  3) super-code clean plan 'Inspect the fix' --concerns review
+     super-code run --tier standard --concern ergonomics,commenting 'Inspect out.txt'
+     super-code clean outcome ergonomics nothing --reason 'One line of plain text'
+     super-code clean outcome commenting nothing --reason 'No source files changed'
+     super-code run --tier standard --concern review 'Check out.txt'
+     super-code clean outcome review done --reason 'Verified the corrected greeting' ;;
 esac"#,
         );
         fake.packets("start");

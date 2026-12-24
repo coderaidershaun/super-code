@@ -1,6 +1,7 @@
 //! Provides project limits and approval settings, to support consistent orchestration
 //! so that every job observes the configured rules for retries, skills and delivery.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -77,6 +78,8 @@ pub struct NewFilesRule {
 #[serde(deny_unknown_fields)]
 pub struct Clean {
     pub concerns: Option<Vec<Concern>>,
+    /// The inspections the orchestrator cannot mark inapplicable.
+    pub required: Option<Vec<String>>,
     /// How long the clean-up orchestrator may take, in minutes.
     pub minutes: Option<u64>,
     /// The most agents it may start.
@@ -100,8 +103,7 @@ pub struct Clean {
 pub struct Concern {
     pub title: String,
     pub description: String,
-    /// Skills known to fit the concern: the orchestrator gives them, split
-    /// across agents as it needs, and searches for none.
+    /// Rules assigned together when a worker inspects this concern.
     #[serde(default)]
     pub skills: Vec<String>,
 }
@@ -111,9 +113,62 @@ pub struct Concern {
 #[derive(Debug, Clone)]
 pub struct Cleanup {
     pub concerns: Vec<Concern>,
+    pub required: Vec<String>,
     pub minutes: u64,
     pub max_runs: usize,
     pub coverage: Vec<CoverageRule>,
+}
+
+impl Cleanup {
+    pub(crate) fn required_concerns(&self) -> impl Iterator<Item = &Concern> {
+        self.concerns
+            .iter()
+            .filter(|concern| self.required.contains(&concern.title))
+    }
+
+    /// A critic needs a separate context. Other compatible inspections
+    /// may share one worker, with shared skills counted only once.
+    fn check_budget(&self, limit: usize, faults: &mut Vec<String>) {
+        let mut shared = HashSet::new();
+        let mut inspections = Vec::new();
+        let mut review = 0;
+        for concern in self.required_concerns() {
+            let skills = concern.skills.iter().collect::<HashSet<_>>();
+            let count = skills.len();
+            if count > limit {
+                faults.push(format!(
+                    "clean.required concern {} needs {count} skills but skills_max is {limit}",
+                    concern.title
+                ));
+            }
+            if concern.title == "review" {
+                review = 1;
+            } else {
+                shared.extend(&concern.skills);
+                inspections.push(skills);
+            }
+        }
+        // A concern cannot be split between workers. A set of mutually
+        // incompatible inspections needs its own run for each member,
+        // even if the total number of skills would fit in fewer runs.
+        inspections.sort_unstable_by_key(|skills| std::cmp::Reverse(skills.len()));
+        let mut separate = Vec::new();
+        for skills in inspections {
+            if separate
+                .iter()
+                .all(|other| skills.union(other).count() > limit)
+            {
+                separate.push(skills);
+            }
+        }
+        let minimum = review + separate.len().max(shared.len().div_ceil(limit.max(1)));
+        if minimum > self.max_runs {
+            faults.push(format!(
+                "clean.required needs at least {minimum} runs but clean.max_runs is {}",
+                self.max_runs
+            ));
+        }
+    }
 }
 
 /// How a change that removes tests is held to the coverage it found.
@@ -264,11 +319,29 @@ impl Table {
     pub fn clean(&self) -> Cleanup {
         let built_in = Table::built_in().ok().and_then(|table| table.clean);
         let layers: Vec<&Clean> = self.clean.iter().chain(built_in.iter()).collect();
+        let concerns = layers
+            .iter()
+            .find_map(|clean| clean.concerns.clone())
+            .unwrap_or_default();
+        // Old projects have no required list. Inherit the standard checks
+        // that exist in their table, preserving custom concern sets.
+        let required = self
+            .clean
+            .as_ref()
+            .and_then(|clean| clean.required.clone())
+            .unwrap_or_else(|| {
+                built_in
+                    .as_ref()
+                    .and_then(|clean| clean.required.as_ref())
+                    .into_iter()
+                    .flatten()
+                    .filter(|title| concerns.iter().any(|concern| concern.title == **title))
+                    .cloned()
+                    .collect()
+            });
         Cleanup {
-            concerns: layers
-                .iter()
-                .find_map(|clean| clean.concerns.clone())
-                .unwrap_or_default(),
+            concerns,
+            required,
             minutes: layers.iter().find_map(|clean| clean.minutes).unwrap_or(60),
             max_runs: layers.iter().find_map(|clean| clean.max_runs).unwrap_or(12),
             coverage: layers
@@ -314,6 +387,15 @@ impl Table {
         }
         if clean.minutes == 0 || clean.max_runs == 0 {
             faults.push("clean.minutes and clean.max_runs must be more than 0".to_owned());
+        }
+        clean.check_budget(self.skills_max(), &mut faults);
+        for (at, title) in clean.required.iter().enumerate() {
+            if !clean.concerns.iter().any(|item| item.title == *title) {
+                faults.push(format!("clean.required names unknown concern `{title}`"));
+            }
+            if clean.required[..at].contains(title) {
+                faults.push(format!("clean.required names `{title}` twice"));
+            }
         }
         faults
     }

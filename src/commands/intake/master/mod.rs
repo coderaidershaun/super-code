@@ -8,7 +8,7 @@ pub(in crate::commands) mod revisions;
 mod stage;
 mod status;
 
-pub(in crate::commands) use observation::Observation;
+pub(in crate::commands) use observation::{Handoff, Observation, Workflow};
 pub(in crate::commands) use presence::{Folder, LiveJob, Presence, check_packets};
 pub(in crate::commands) use status::active_state;
 

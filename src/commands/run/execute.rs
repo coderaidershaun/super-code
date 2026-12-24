@@ -115,6 +115,8 @@ fn prepare(execution: &mut Execution<'_>) -> Result<Prepared, Error> {
     if let Some(skills) = &ingested {
         let preface = if execution.answer_schema.is_some() {
             skills.inline()?
+        } else if plan.skills_from.starts_with("concern:") {
+            skills.inspection()?
         } else {
             skills.preface()
         };
@@ -194,6 +196,11 @@ impl Prepared {
             prompt,
             ..
         } = execution;
+        if let Some(titles) = plan.skills_from.strip_prefix("concern:")
+            && let Some(job) = &plan.job
+        {
+            crate::commands::packets::clean::begin_inspection(store, job, run, titles)?;
+        }
         let facts = plan.vendor.facts();
         let Prepared {
             invocation,

@@ -16,17 +16,26 @@ pub(in crate::commands::packets) fn minutes(ms: i64) -> String {
     format!("{}m{:02}s", seconds / 60, seconds % 60)
 }
 
-/// What `runs` cost, as `$0.14`; `at least $0.14` when some run gave no cost,
-/// as a vendor that reports none or a run that was killed does not; and
-/// `cost not reported` when none gave one.
+/// A partial zero often comes from a failed startup. Only show a price
+/// when every run reported one or the known charges give a meaningful floor.
 pub(in crate::commands::packets) fn spend(runs: &[RunRecord]) -> String {
-    let costs: Vec<f64> = runs.iter().filter_map(|run| run.cost_usd).collect();
-    // A sum of no values is -0.0, which would print as $-0.00.
-    let known = costs.iter().fold(0.0, |sum, cost| sum + cost);
-    match costs.len() {
-        0 if !runs.is_empty() => "cost not reported".to_owned(),
-        all if all == runs.len() => format!("${known:.2}"),
-        _ => format!("at least ${known:.2}"),
+    let mut count = 0;
+    let mut known = 0.0;
+    for cost in runs.iter().filter_map(|run| run.cost_usd) {
+        known += cost;
+        count += 1;
+    }
+    if count == runs.len() {
+        format!("${known:.2}")
+    } else if count == 0 {
+        "cost not reported".to_owned()
+    } else {
+        let cost = if known > 0.0 {
+            format!("at least ${known:.2}")
+        } else {
+            "cost unknown".into()
+        };
+        format!("{cost} ({count}/{} runs reported cost)", runs.len())
     }
 }
 
@@ -55,6 +64,29 @@ pub(super) fn below(store: &crate::store::Store, run: i64) -> Result<Vec<RunReco
         .filter(|child| child.run != run)
         .map(|child| store.run(Some(child.run)))
         .collect()
+}
+
+/// Print each attempt once, even when it covered several concerns.
+/// The outcome above identifies which attempt supplied its evidence.
+fn inspections(text: &mut String, runs: &[RunRecord]) {
+    for run in runs {
+        if let Some(names) = run
+            .skills_from
+            .as_deref()
+            .and_then(|s| s.strip_prefix("concern:"))
+        {
+            let route = super::super::super::chosen::ran_text(run);
+            let rules = if run.skills.is_empty() {
+                "no assigned skills".to_owned()
+            } else {
+                format!("inline skills {}", run.skills.join(", "))
+            };
+            text.push_str(&format!(
+                "Inspection {names} · run {} ({route}, {}) · {rules}\n",
+                run.run, run.status
+            ));
+        }
+    }
 }
 
 /// # Errors
@@ -115,7 +147,8 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
             "stopped" => step.detail.clone(),
             // A previous attempt may have kept the worktrees. Append only
             // this attempt's removal outcome once it is known.
-            "remove" => continue,
+            "remove" | "prepare-error" => continue,
+            name if name.starts_with("inspection:") => continue,
             "push" | "apply" => {
                 ends.push_str(&step.detail);
                 ends.push('\n');
@@ -135,10 +168,14 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
                     skipped.push(title.to_owned());
                     continue;
                 }
-                match step.detail.is_empty() {
-                    true => format!("concern {title}: {}", step.status),
-                    false => format!("concern {title}: {}: {}", step.status, step.detail),
+                let mut line = format!("concern {title}: {}", step.status);
+                if !step.detail.is_empty() {
+                    line.push_str(&format!(": {}", step.detail));
                 }
+                if let [run] = step.runs.as_slice() {
+                    line.push_str(&format!(" [run {run}]"));
+                }
+                line
             }
         };
         text.push_str(&line);
@@ -150,6 +187,7 @@ pub(super) fn report(cleanup: &Cleanup<'_>) -> Result<String, Error> {
             skipped.join(", ")
         ));
     }
+    inspections(&mut text, &all_runs);
     text.push_str(&ends);
     text.push_str(&format!(
         "Clean-up: {} and {} over {} run(s).\n",

@@ -67,6 +67,13 @@ pub(super) fn cleanup_writer(
     let sessions = store.sessions(job)?;
     let pending = Checkpoint::cleanup(&folder, job, &sessions, Some(owner))?;
     super::step_work(&sessions, owner).require_checkout(&plan.cwd, resume)?;
+    // Prompt input and fitting can outlast a keep or a replacement critic.
+    // Check under the same lock both before fitting and at registration.
+    if let Some(run) = resume
+        && plan.skills_from == "concern:review"
+    {
+        crate::commands::packets::clean::require_current_review(store, job, run)?;
+    }
     let workers = pending.workers(&sessions);
     if let Some(live) = workers.iter().find(|worker| worker.status == "running") {
         return Err(Error::CheckRefused {
@@ -76,26 +83,12 @@ pub(super) fn cleanup_writer(
             ),
         });
     }
-    let started = workers
-        .iter()
-        .filter(|worker| {
-            worker.interruption.is_none()
-                && worker.step.as_deref() != Some(crate::commands::decision::step::FIT_PROMPT)
-        })
-        .count();
     // The original project owns the cap, even in a different checkout.
     let most = table(dir.ancestors().nth(3).unwrap_or(&plan.cwd))?
         .clean()
         .max_runs;
-    if started < most {
-        return Ok(Some(lock));
-    }
-    Err(Error::CheckRefused {
-        reason: format!(
-            "the clean-up has started {started} runs, the most clean.max_runs allows; end the \
-             concerns left as not done"
-        ),
-    })
+    crate::commands::packets::clean::require_worker_slot(&workers, most)?;
+    Ok(Some(lock))
 }
 
 /// A worker from a paused cleanup remains under the cleanup gate. A

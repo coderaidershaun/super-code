@@ -335,6 +335,13 @@ fn resumed(run: i64, options: &RunOptions, store: &Store) -> Result<Plan, Error>
             ),
         });
     }
+    if recorded.skills_from.as_deref() == Some("concern:review")
+        && options.role.as_deref().is_some_and(|role| role != "critic")
+    {
+        return Err(Error::CheckRefused {
+            reason: "a review continuation must remain a critic".into(),
+        });
+    }
     if recorded.status == "running" {
         return Err(Error::CheckRefused {
             reason: format!(

@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::stage::{Evidence, Stage};
-use super::{Folder, LiveJob, Observation, Presence, refuse};
+use super::{Folder, Handoff, LiveJob, Observation, Presence, refuse};
 use crate::commands::packets::job_error;
 use crate::commands::run::is_lead;
 use crate::commands::stdout::print_line_to_stdout;
@@ -63,6 +63,8 @@ struct Job {
     packets: Vec<Value>,
     validated: Option<String>,
     delivery: Option<String>,
+    #[serde(flatten)]
+    handoff: Handoff,
     stop_reason: Option<String>,
 }
 
@@ -186,6 +188,7 @@ impl Job {
             packets,
             validated,
             delivery: delivery.map(|s| s.status.clone()),
+            handoff: observed.handoff,
             stop_reason: record.stop_reason,
         })
     }

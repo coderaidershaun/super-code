@@ -34,6 +34,16 @@ negotiable:
 ";
 
 pub fn project() -> Fake {
+    let fake = project_with_defaults();
+    // These scripted vendors exercise other stages without performing inspections.
+    edit_table(
+        &fake,
+        &[("required: [ergonomics, commenting, review]", "required: []")],
+    );
+    fake
+}
+
+pub fn project_with_defaults() -> Fake {
     let fake = Fake::without_vendor();
     fake.install("claude");
     fake.write_config("default", CONFIG);

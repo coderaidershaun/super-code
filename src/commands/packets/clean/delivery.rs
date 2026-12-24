@@ -1,6 +1,7 @@
 //! Provides the person's final choice, to support safe delivery so that only
 //! the exact checked commit can reach main or a remote repository.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use super::super::{JobPlace, job_error};
@@ -28,6 +29,18 @@ pub(in crate::commands::packets) enum Delivery {
 }
 
 pub(super) fn question(job: &str, result: &Prepared) -> String {
+    if result.local_only {
+        return format!(
+            "\nReady on {} at {}. Checks used local project files from the start of the job. \
+             Only files the job changed are included in the branch.\n\n\
+             How would you like to finish job {job}?\n\
+             \x20 merge     Recheck with the current files and merge into local main.\n\
+             \x20 keep      Keep the local result branch for later.\n\
+             Run `super-code packets finish {job} <choice>` after the person chooses.\n",
+            result.branch,
+            &result.tip[..10]
+        );
+    }
     format!(
         "\nReady on {} at {}. The result passed its command checks.\n\n\
          How would you like to finish job {job}?\n\
@@ -145,6 +158,12 @@ pub(in crate::commands::packets) fn finish(
         }
     }
     result.check(job)?;
+    if result.local_only && matches!(choice, Delivery::Pr | Delivery::PrMerge) {
+        return Err(job_error(
+            job,
+            "the result uses local project files. Choose merge or keep. No files were pushed",
+        ));
+    }
     if matches!(choice, Delivery::PrMerge | Delivery::Merge) {
         checked_out(job, &result)?;
     }
@@ -172,10 +191,19 @@ pub(in crate::commands::packets) fn finish(
         }
         Delivery::Merge => {
             merge_local(place, store, &result)?;
+            let separately = if result.first
+                && checked_out_in(&result.top, MAIN)
+                    .map_err(|error| job_error(job, &error.to_string()))?
+                    .is_none()
+            {
+                " Your current branch and files are unchanged. Back up any overlapping edits, then use `git switch --no-overwrite-ignore main` to work with your local project files."
+            } else {
+                ""
+            };
             (
                 "merged",
                 format!(
-                    "Merged {} into local main without pushing.",
+                    "Merged {} into local main without pushing.{separately}",
                     &result.tip[..10]
                 ),
             )
@@ -201,8 +229,118 @@ pub(in crate::commands::packets) fn finish(
     print_to_stdout(&format!("{detail}\n"))
 }
 
+/// The first merge cannot distinguish untouched project inputs from later
+/// edits. Check the proposed checkout before asking Git to track any input.
+fn check_first_merge(
+    place: &JobPlace,
+    store: &Store,
+    result: &Prepared,
+    tree: &Path,
+) -> Result<(), Error> {
+    let job = &place.job;
+    let failed = |error: git::GitError| job_error(job, &error.to_string());
+    let inputs = git::work_tree(tree).map_err(failed)?;
+    let edited = git::git(
+        tree,
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=DMT",
+            &result.before,
+            &inputs,
+            "--",
+        ],
+    )
+    .map_err(failed)?;
+    if !edited.is_empty() {
+        return Err(job_error(
+            job,
+            &format!(
+                "these files changed since the job started. The result is preserved. {edited}"
+            ),
+        ));
+    }
+    prepare::check_local(place, store, result, &inputs, &result.before)
+}
+
+/// Two jobs started before the first commit can have independent roots.
+/// Only join histories created by earlier local deliveries in this project.
+fn delivered_roots(place: &JobPlace, store: &Store, main: &str) -> Result<(), Error> {
+    let roots = git::git(&place.project, &["rev-list", "--max-parents=0", main])
+        .map_err(|error| job_error(&place.job, &error.to_string()))?;
+    let mut unknown: HashSet<_> = roots.lines().collect();
+    for job in store.jobs()? {
+        if Path::new(&job.dir).parent() != place.dir.parent() || job.id == place.job {
+            continue;
+        }
+        let steps = store.clean_steps(&job.id)?;
+        if steps
+            .iter()
+            .any(|step| step.step == "delivery" && step.status == "merged")
+            && let Some(root) = Prepared::first_root(&steps)
+        {
+            unknown.remove(root);
+            if unknown.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+    Err(job_error(
+        &place.job,
+        "main now has unrelated history. The local result is preserved",
+    ))
+}
+
+/// When two jobs start before the first commit, the second merge must
+/// first track any starter files the job edited or deleted. Otherwise
+/// Git can silently leave a deleted file in the checkout.
+fn combine(
+    place: &JobPlace,
+    store: &Store,
+    result: &Prepared,
+    main: &str,
+) -> Result<(String, String), Error> {
+    prepare::in_scratch(place, &result.top, main, |tree| {
+        let failed = |error: git::GitError| job_error(&place.job, &error.to_string());
+        let message = format!("Merge super-code job {} into main", place.job);
+        let mut merge = vec!["merge", "-q", "--no-ff", "-m", &message];
+        let mut tracking = main.to_owned();
+        if result.first && git::git(tree, &["merge-base", main, &result.tip]).is_err() {
+            delivered_roots(place, store, main)?;
+            let originals =
+                git::git(tree, &["ls-tree", "--name-only", &result.before]).map_err(failed)?;
+            if originals.is_empty() {
+                merge.push("--allow-unrelated-histories");
+            } else {
+                git::git(
+                    tree,
+                    &[
+                        "merge",
+                        "-q",
+                        "--no-ff",
+                        "--allow-unrelated-histories",
+                        "-m",
+                        "Track original project files changed by the job",
+                        &result.before,
+                    ],
+                )
+                .map_err(failed)?;
+                tracking = git::git(tree, &["rev-parse", "HEAD"]).map_err(failed)?;
+            }
+        }
+        merge.push(&result.tip);
+        git::git(tree, &merge).map_err(failed)?;
+        let merged = git::git(tree, &["rev-parse", "HEAD"]).map_err(failed)?;
+        if !result.local_only {
+            prepare::check_tree(place, store, &result.top, tree, &result.before)?;
+        }
+        Ok((tracking, merged))
+    })
+}
+
 /// Fast-forward the real checkout only after integration succeeds in a
-/// disposable worktree. Never stash, reset, switch or edit the user's index.
+/// disposable worktree. Never stash, reset or switch the user's branch.
 fn merge_local(place: &JobPlace, store: &Store, result: &Prepared) -> Result<(), Error> {
     let top = &result.top;
     let job = &place.job;
@@ -217,33 +355,50 @@ fn merge_local(place: &JobPlace, store: &Store, result: &Prepared) -> Result<(),
     };
     let current = git::git(top, &["rev-parse", "--verify", "-q", MAIN]).ok();
     let before = current.as_deref().unwrap_or("");
-    let mut tip = result.tip.clone();
-    if !before.is_empty() {
-        // A retry after the merge but before recording its outcome.
-        if git::git(top, &["merge-base", "--is-ancestor", &tip, before]).is_ok() {
-            return Ok(());
-        }
-        if git::git(top, &["merge-base", "--is-ancestor", before, &tip]).is_err() {
-            tip = prepare::in_scratch(place, top, before, |tree| {
-                let message = format!("Merge super-code job {job} into main");
-                git::git(
-                    tree,
-                    &["merge", "-q", "--no-ff", "-m", &message, &result.tip],
-                )
-                .map_err(failed)?;
-                let merged = git::git(tree, &["rev-parse", "HEAD"]).map_err(failed)?;
-                prepare::check_tree(place, store, top, tree, &result.before)?;
-                Ok(merged)
-            })?;
-        }
+    // A retry after the merge but before recording its outcome.
+    if !before.is_empty()
+        && git::git(top, &["merge-base", "--is-ancestor", &result.tip, before]).is_ok()
+    {
+        return Ok(());
     }
-    if let Some(tree) = checked_out_in(top, MAIN).map_err(failed)? {
-        protect_new_files(job, &tree, before, &tip)?;
+    let (tracking, tip) = if before.is_empty() && result.local_only {
+        (result.before.clone(), result.tip.clone())
+    } else if before.is_empty()
+        || git::git(top, &["merge-base", "--is-ancestor", before, &result.tip]).is_ok()
+    {
+        (before.to_owned(), result.tip.clone())
+    } else {
+        combine(place, store, result, before)?
+    };
+    let checkout = checked_out_in(top, MAIN).map_err(failed)?;
+    if result.local_only {
+        let tree = checkout.as_deref().unwrap_or(top);
+        let candidate = Prepared {
+            tip: tip.clone(),
+            ..result.clone()
+        };
+        check_first_merge(place, store, &candidate, tree)?;
+    }
+    if let Some(tree) = checkout {
+        // Compare against the combined history. A file already added
+        // identically by another job is not new to this checkout.
+        protect_new_files(job, &tree, &tracking, &tip)?;
         if git::git(&tree, &["symbolic-ref", "-q", "HEAD"]).map_err(failed)? != MAIN {
             return Err(job_error(
                 job,
                 "the checked-out branch changed. Retry the merge",
             ));
+        }
+        if tracking != before {
+            // A two-tree merge carries unrelated index entries forward and
+            // refuses a conflicting staged version of any original file.
+            let old = if before.is_empty() {
+                git::git(&tree, &["mktree"]).map_err(failed)?
+            } else {
+                before.to_owned()
+            };
+            git::git(&tree, &["read-tree", "-m", &old, &tracking]).map_err(failed)?;
+            git::git(&tree, &["update-ref", MAIN, &tracking, before]).map_err(failed)?;
         }
         git::git(
             &tree,

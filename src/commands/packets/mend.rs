@@ -172,6 +172,7 @@ impl<'a> Mending<'a> {
             top: self.top,
             base: self.base,
             folder: &self.folder,
+            outstanding: None,
         };
         let name = format!("fix-{number}");
         // A label is short; the names of many musts are not.

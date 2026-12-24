@@ -21,6 +21,25 @@ const RUN_COLUMNS: &str = concat!("*, ", elapsed_ms!());
 const BRIEF_MESSAGE: usize = 400;
 
 impl Sqlite {
+    pub(in crate::store) fn recent_updates(
+        &self,
+        runs: &[i64],
+    ) -> Result<Vec<watch::Update>, Error> {
+        // CROSS JOIN keeps the run list on the outside of the index lookup.
+        let query = format!(
+            "WITH recent AS (SELECT e.run_id, e.seq, e.at, \
+             CASE WHEN json_valid(e.body) THEN e.body END AS body \
+             FROM json_each(?1) r CROSS JOIN event e ON e.run_id = r.value \
+             WHERE e.seq > (SELECT MAX(seq) FROM event WHERE run_id = r.value) - ?2) {}",
+            watch::UPDATES,
+        );
+        self.rows(
+            &query,
+            params![serde_json::json!(runs).to_string(), watch::RECENT_EVENTS],
+            |row| watch::update(row),
+        )
+    }
+
     pub(in crate::store) fn master_states(&self) -> Result<Vec<watch::MasterState>, Error> {
         self.rows("SELECT id, stopped, job_limit FROM master", &[], |row| {
             watch::master(row)

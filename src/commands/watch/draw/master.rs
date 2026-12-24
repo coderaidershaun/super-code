@@ -12,7 +12,7 @@ struct Overview {
     jobs: Vec<String>,
     done: usize,
     unread: i64,
-    open: usize,
+    occupied: usize,
     activity: Option<&'static str>,
     limit: Option<i64>,
     stopped: bool,
@@ -21,7 +21,7 @@ struct Overview {
 
 impl Overview {
     fn state(&self) -> &'static str {
-        if self.stopped && self.open > 0 {
+        if self.stopped && self.occupied > 0 {
             "stopping"
         } else if self.stopped {
             "stopped"
@@ -43,9 +43,12 @@ impl Overview {
         if self.unread > 0 {
             text.push_str(&format!(" · {} unread", self.unread));
         }
-        text.push_str(&format!(" · {} open", self.open));
         if let Some(limit) = self.limit {
-            text.push_str(&format!(" · limit {limit}"));
+            let unit = if limit == 1 { "slot" } else { "slots" };
+            text.push_str(&format!(" · {}/{limit} {unit} in use", self.occupied));
+        } else {
+            let slots = counted(self.occupied, "slot", "slots");
+            text.push_str(&format!(" · {slots} in use"));
         }
         text
     }
@@ -102,7 +105,7 @@ impl WatchData {
             summary.jobs.push(line);
             summary.done += usize::from(matches!(state, "finished" | "applied"));
         }
-        summary.open = open.len();
+        summary.occupied = open.len();
         summary.activity = active_state(open.into_iter());
         (empty.is_some() || !summary.jobs.is_empty()).then_some(summary)
     }
@@ -150,6 +153,7 @@ impl WatchData {
             _ => ("resume", format!("super-code master resume {id}")),
         };
         facts.push(instruction);
+        facts.extend(super::view::spend_fact(&self.spent(&Node::Master(id))));
         facts.extend(summary.jobs.into_iter().map(|job| ("job", job)));
         facts
     }

@@ -160,6 +160,7 @@ impl Filter {
             Node::Run(id) => data.current(*id).is_some_and(|run| {
                 contains(&format!("#{id}"))
                     || contains(&run.vendor)
+                    || contains(&run.purpose)
                     || run.label.as_deref().is_some_and(contains)
                     || run.skills.iter().any(|s| contains(s))
             }),
@@ -349,9 +350,13 @@ impl Nav {
                 self.refresh(data);
             }
             Key::Expand if self.summary_node().is_some() && self.has_list() => {
-                self.expanded = !self.expanded
+                self.expanded = !self.expanded;
+                self.scroll = Scroll::default();
             }
-            Key::Out if self.expanded => self.expanded = false,
+            Key::Out if self.expanded => {
+                self.expanded = false;
+                self.scroll = Scroll::default();
+            }
             Key::Out if self.filter.active() => {
                 self.filter = Filter::default();
                 self.refresh(data);

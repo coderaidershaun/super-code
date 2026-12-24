@@ -31,8 +31,12 @@ use crate::store::{JobField, NewCleanStep, Store};
 pub(super) use delivery::{Delivery, finish, remove_result};
 pub(super) use ends::REPLAY;
 use gate::Gate;
-pub(in crate::commands) use orchestrate::CLEAN_ORCHESTRATION;
+pub(in crate::commands) use orchestrate::{
+    CLEAN_ORCHESTRATION, assign_inspection, begin_inspection, current_review, inspection,
+    require_current_review,
+};
 pub(super) use report::{minutes, spend};
+pub(in crate::commands) use runs::require_worker_slot;
 pub(super) use runs::{Setting, run_in};
 
 /// Clean up a verified job and prepare its result for delivery.
@@ -45,15 +49,16 @@ pub(super) use runs::{Setting, run_in};
 resume a clean-up that was interrupted. A step already recorded is not
 run again.
 
-super-code starts one clean-up orchestrator (purpose code-clean-orchestration) on
-super-code/<N>/merged, with the concerns of config-orchestration.yaml (clean:) and
-policy.md. It records its plan (`clean plan`), keeps each change only through `clean keep`,
-which runs every must and the limits and commits or discards, and ends each concern with
-`clean outcome`. A concern with no outcome is reported as not done. A clean-up never undoes
-the validated commit.
+The clean-up orchestrator records a plan on super-code/<N>/merged. The project's
+clean.required inspections always apply. By default a specialist can inspect ergonomics
+and commenting together with `run --tier standard --concern ergonomics,commenting`.
+A separate `run --tier standard --concern review` checks the result independently.
+Only `clean keep` can commit changes after rechecking each must and the project limits.
+Each required `clean outcome` needs a completed inspection and evidence in --reason.
 
 With the default apply: ask, the job's changes are replayed on committed files and
-checked again. Temporary worktrees and branches are removed. One local result branch
+checked again. A first job may use the original local inputs and offer only merge or keep.
+Temporary worktrees and branches are removed. One local result branch
 remains until the person chooses how to deliver it with `packets finish`.
 Only an explicit PR choice pushes. The report starts with anything left undone."
 )]
@@ -79,7 +84,7 @@ enum Action {
     /// Record the plan: which concerns apply, in what order, and who does them
     Plan {
         plan: String,
-        /// The concerns the plan applies, comma-separated; each other one is not applicable
+        /// Additional concerns to include. The project’s required inspections always apply.
         #[arg(long, value_delimiter = ',', value_name = "CONCERN,..")]
         concerns: Option<Vec<String>>,
         #[arg(long, env = "SUPER_CODE_JOB", hide_env = true)]
@@ -174,6 +179,7 @@ pub(super) mod position {
     pub(in super::super) const ORCHESTRATE: i64 = 0;
     pub(in super::super) const PLAN: i64 = 1;
     pub(in super::super) const STOPPED: i64 = 2;
+    pub(in super::super) const INSPECTION: i64 = 3;
     pub(in super::super) const KEEP: i64 = 100;
     pub(in super::super) const CONCERN: i64 = 1000;
     pub(in super::super) const PREPARE: i64 = 9000;
@@ -404,7 +410,7 @@ pub(super) fn clean(
     }
     prepare::account_for_commits(&cleanup)?;
     if apply == Apply::Ask {
-        return prepare::prepare(&cleanup);
+        return prepare::attempt(&cleanup);
     }
     if !done("apply") {
         cleanup.record(

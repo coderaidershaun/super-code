@@ -37,7 +37,7 @@ fn too_many() -> String {
 
 #[test]
 fn new_requires_orchestrators_and_writes_the_skeleton_once() {
-    let fake = project();
+    let fake = crate::support::job::project_with_defaults();
     let labels = fake.read_job("orchestrators.txt");
     fs::remove_file(fake.job_file("orchestrators.txt")).unwrap();
     let new = &["packets", "new", "1"];

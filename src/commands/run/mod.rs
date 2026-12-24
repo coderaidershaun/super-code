@@ -98,6 +98,11 @@ pub struct RunOptions {
     )]
     skills: Option<Vec<String>>,
 
+    /// Inspect cleanup concerns with their configured skills. Final review runs separately.
+    #[arg(long, value_delimiter = ',', value_name = "TITLE,..", requires = "tier",
+          conflicts_with_all = ["skills", "helper", "step", "packet_owner", "checkpoint_after", "resume"])]
+    concern: Option<Vec<String>>,
+
     /// The config to read the purpose from [default: inherited or local selection]
     #[arg(long, value_name = "NAME", conflicts_with = "resume")]
     config: Option<String>,
@@ -246,7 +251,12 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
     if let Some(parent) = crate::halt::calling_run() {
         store.require_unpaused(parent)?;
     }
-    let plan = plan::plan(cwd, &options, &store)?;
+    let mut plan = plan::plan(cwd, &options, &store)?;
+    let inspection = options
+        .concern
+        .as_deref()
+        .map(|titles| super::packets::clean::assign_inspection(&store, &mut plan, titles))
+        .transpose()?;
     let _workspace = limits::helper_workspace(cwd, &plan)?;
     limits::refuse_too_many_skills(cwd, options.skills.as_deref())?;
     drop(limits::cleanup_writer(&store, &plan, options.resume)?);
@@ -255,7 +265,10 @@ pub fn run(cwd: &Path, options: RunOptions) -> Result<(), Error> {
         skills::check_names(given)?;
     }
     limits::refuse_if_packet_ended(&store, &plan, options.resume)?;
-    let (prompt, prompt_fit) = prompt::prepare(cwd, &store, &plan, &options)?;
+    let (mut prompt, prompt_fit) = prompt::prepare(cwd, &store, &plan, &options)?;
+    if let Some(instructions) = inspection {
+        prompt.insert_str(0, &instructions);
+    }
     let prompt = match options.resume {
         Some(id) if plan.session.is_none() => format!(
             "Continue run {id} in a fresh session. Read `super-code show {id} --json` for the prior assignment and report, inspect the checkout, and preserve completed work.\n\n{prompt}"

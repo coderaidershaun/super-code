@@ -55,6 +55,14 @@ pub(in crate::commands) fn skills_text(run: &RunRecord) -> String {
     };
     let from = match run.skills_from.as_deref() {
         Some("concern") => "listed by a concern",
+        Some(source) if source.starts_with("concern:") => {
+            let names = source.trim_start_matches("concern:");
+            return if run.skills.is_empty() {
+                format!("none assigned for {names}")
+            } else {
+                format!("{skills}, supplied inline for {names}")
+            };
+        }
         Some("caller") => "named by the caller",
         Some(_) => "from the config",
         None => "not recorded",
