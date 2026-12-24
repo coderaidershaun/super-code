@@ -81,6 +81,31 @@ fn a_worker_resume_preparing_its_skills_cannot_outlive_the_master_hold() {
 }
 
 #[test]
+fn a_released_master_can_continue_an_existing_worker_but_cannot_replace_it() {
+    for url in [None, server().map(|s| s.new_database("released_worker"))] {
+        record_new_fakes_in(url.as_deref());
+        let fake = with_worker();
+        record_new_fakes_in(None);
+        let original = fake.record("2");
+        let cwd = original["cwd"].as_str().unwrap();
+        let resume = ["run", "--resume", "2", "--fresh", "Continue"];
+        fake.stdout_of(&["master", "stop", "1"]);
+        fake.rejects(&resume, "master paused");
+        fake.stdout_of(&["master", "resume", "1", "--release-stop"]);
+        let replacement = ["run", "--tier", "small", "--cwd", cwd, "Replace"];
+        crate::support::rejected(fake.in_packet("o1", &replacement), "run 1 paused");
+        fake.stdout_of(&resume);
+        let continued = fake.record("3");
+        assert_eq!(continued["resumed_from"], 2);
+        assert_eq!(continued["cwd"], cwd);
+        assert_eq!(continued["status"], "completed");
+        assert_eq!(fake.calls(), 3);
+        // Continuing the worker does not collect or approve the owner's work.
+        assert!(fake.stdout_of(WAIT).contains("status=paused"));
+    }
+}
+
+#[test]
 fn a_delayed_prompt_check_shares_its_workers_original_generation() {
     let fake = with_worker();
     fake.write_config(

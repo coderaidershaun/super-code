@@ -100,13 +100,15 @@ fn a_packet_only_block_does_not_hide_a_paused_sibling_from_the_master() {
             "stdout-6",
             r#"{"type":"result","session_id":"final","result":"Done"}"#,
         );
+        // The outer wait bounds each lead turn. The lead must collect the
+        // packet even if its checks take longer than one polling interval.
         fake.set(
             "act",
             r#"set -eu
 case "$SUPER_CODE_RUN" in
   1|3|5)
     super-code packets start 1 > "$FAKE_STATE/start-$SUPER_CODE_RUN"
-    super-code packets wait 1 --timeout 60 > "$FAKE_STATE/wait-$SUPER_CODE_RUN" ;;
+    super-code packets wait 1 > "$FAKE_STATE/wait-$SUPER_CODE_RUN" ;;
   6)
     echo hello > out.txt
     super-code check fail N1 --reason 'no notes' > "$FAKE_STATE/check"
@@ -168,6 +170,13 @@ esac"#,
             "super-code master launch 1 --retry 1"
         );
         retry();
+        assert_has(
+            &fake.read_state("wait-5"),
+            &[
+                "o2 status=done_with_shortfalls run=6",
+                "agent=2 resumed_from=4",
+            ],
+        );
         let blocked = snapshot();
         assert_eq!(blocked["stage"], "blocked", "{blocked}");
         assert!(blocked["next"].is_null() && blocked["supervise"].is_null());

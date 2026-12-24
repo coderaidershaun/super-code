@@ -249,26 +249,34 @@ fn a_missing_kill_utility_cannot_make_a_live_vendor_look_abandoned() {
 
 #[test]
 fn a_terminating_vendor_can_flush_more_than_one_pipe_before_it_stops() {
-    let fake = codex();
-    let last = fake.read_state("stdout");
-    fake.set(
-        "flush",
-        &format!("{}\n{}", "x".repeat(300_000), last.trim_end()),
-    );
-    fake.install_script(
-        "codex",
-        r#"#!/bin/sh
+    let prepare = || {
+        let fake = codex();
+        let last = fake.read_state("stdout");
+        fake.set(
+            "flush",
+            &format!("{}\n{}", "x".repeat(300_000), last.trim_end()),
+        );
+        fake.install_script(
+            "codex",
+            r#"#!/bin/sh
 cat >/dev/null
-trap 'cat "$FAKE_STATE/flush"; exit 143' TERM
+report=$(cat "$FAKE_STATE/flush")
+trap 'printf "%s\n" "$report"; exit 143' TERM
+echo ready > "$FAKE_STATE/ready"
 while :; do sleep 0.05; done
 "#,
-    );
-    fake.refused(
-        &["run", "--purpose", "ask-codex", "--timeout", "1", "task"],
-        1,
-    );
+        );
+        fake
+    };
+    // Only startup may be retried. Once the handler is armed, losing any
+    // of the final report must fail the test.
+    let (fake, output) = timed_out(&prepare, "ask-codex", &|fake, _| {
+        fake.path("state/ready").is_file()
+    });
+    assert_eq!(output.status.code(), Some(1));
     let run = fake.record("1");
     assert_eq!(run["status"], "killed");
+    assert_eq!(run["interruption"], "timeout");
     assert_eq!(run["session_id"], SESSION);
     assert_eq!(run["final_message"], "done");
     assert_eq!(run["tokens_output"], 100);

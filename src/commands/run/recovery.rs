@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::error::Error;
 use crate::store::Session;
+use crate::vendors::Interruption;
 
 pub(in crate::commands) struct Work<'a> {
     pub(in crate::commands) attempts: usize,
@@ -31,6 +32,15 @@ impl<'a> Work<'a> {
             return Ok(());
         }
         for run in self.paused.values().rev() {
+            // Once a master releases a hold, an existing worker in this
+            // owner's attempt can continue. Earlier attempts and new writers
+            // still wait for the owner. Registration checks the generation.
+            if run.purpose == super::ORCHESTRATION
+                && run.interruption == Some(Interruption::Stopped)
+                && resume.is_some_and(|worker| worker > run.run)
+            {
+                continue;
+            }
             if run.step.is_none() && super::roster::overlaps(cwd, std::path::Path::new(&run.cwd)) {
                 return Err(paused(run));
             }

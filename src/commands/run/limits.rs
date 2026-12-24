@@ -199,7 +199,8 @@ pub(super) fn refuse_if_packet_ended(
     let packets = store.packets(&packet.job)?;
     crate::commands::packets::artefacts::require_writer(packet, &packets, &plan.cwd)?;
     for sibling in &packets {
-        super::packet_work(&sessions, &sibling.id).require_checkout(&plan.cwd, resume)?;
+        let continuing = resume.filter(|_| sibling.id == packet.id);
+        super::packet_work(&sessions, &sibling.id).require_checkout(&plan.cwd, continuing)?;
     }
     let writer = sessions.into_iter().find(|run| {
         run.status == "running"
