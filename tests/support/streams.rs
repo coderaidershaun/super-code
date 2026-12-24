@@ -1,6 +1,5 @@
-//! Provides the vendor streams a test lays out for one answer, to support tests of
-//! decisions, fitting and orchestration so that each test writes the answer it needs
-//! and not the stream of the vendor that carries it.
+//! Provides vendor response fixtures, to support decisions and orchestration tests
+//! so that each test supplies just the answer its scenario needs.
 
 use serde_json::{Value, json};
 

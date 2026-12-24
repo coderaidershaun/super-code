@@ -1,6 +1,5 @@
-//! Provides the policy of a project, `.super-code/policy.md`: how its orchestrators use
-//! agents, given to each in its prompt, to support one editable source of orchestration
-//! judgement so that a person changes how work is done by editing prose, not code.
+//! Provides the project's editable policy, to support shared orchestration rules
+//! so that every owner receives the same instructions.
 
 use std::fs;
 use std::path::{Path, PathBuf};

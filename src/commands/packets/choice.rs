@@ -1,7 +1,5 @@
-//! Provides the end of the screen of `packets ready`: the config file it names, and
-//! either the start of the build or the choice the person makes, to support a build
-//! that starts without a yes, or on one keystroke where the table asks for one, so
-//! that the models are in front of whoever starts it.
+//! Provides launch choices for `packets ready`, to support build approval
+//! so that reviewers see the selected models before work starts.
 
 use std::fs;
 use std::path::Path;

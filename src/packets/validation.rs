@@ -1,6 +1,5 @@
-//! Provides the validation file of a packet and the rules it must meet, to support
-//! checks a reader who did not do the work can confirm so that a vague or
-//! unfalsifiable check is refused before any agent starts.
+//! Provides packet validation rules, to support independent verification
+//! so that vague or unfalsifiable checks are rejected before work starts.
 
 use serde::{Deserialize, Serialize};
 

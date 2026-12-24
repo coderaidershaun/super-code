@@ -1,6 +1,5 @@
-//! Provides the prompt notes of `.super-code/config-prompt.yaml` and their fixed lookup,
-//! to support prompts fitted to the model that receives them so that the same vendor,
-//! model and effort always get the same notes.
+//! Provides prompt notes from the project config, to support model-specific guidance
+//! so that a vendor, model and effort always select the same notes.
 
 use std::collections::BTreeMap;
 use std::fs;

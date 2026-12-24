@@ -1,6 +1,5 @@
-//! Provides the rule for new files in a job's commits — a file git does not ignore is
-//! committed unless it matches a pattern of cache or build output — to support work that
-//! may create files so that what tools leave behind never reaches the job's branch.
+//! Provides rules for new files, to support complete commits so that source
+//! files reach the job branch while build output stays out.
 
 use std::path::Path;
 

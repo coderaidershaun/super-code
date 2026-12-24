@@ -1,6 +1,5 @@
-//! Provides the accounting of tests a kept change removes — tests counted by name before
-//! and after, and line coverage measured at HEAD and on the change — to support a clean-up
-//! that may cut tests so that every line the tests ran is still run by one.
+//! Provides test and coverage comparisons, to support cleanup so that
+//! removing a test preserves coverage of the lines it exercised.
 
 use std::collections::BTreeSet;
 use std::fs;

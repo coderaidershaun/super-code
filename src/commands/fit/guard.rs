@@ -1,6 +1,5 @@
-//! Provides the fixed checks an improved prompt must pass, to support the rule that the
-//! improver never changes the person's facts so that a rewrite that drops or invents a
-//! path, a command or a number is thrown away and the original is kept.
+//! Provides checks on rewritten prompts, to support faithful delegation
+//! so that the CLI rejects changes to protected paths, commands and numbers.
 
 /// Why the improved prompt is not used, or `None` when it may be.
 pub(super) fn fault(original: &str, improved: &str, fixed_texts: &[&str]) -> Option<String> {

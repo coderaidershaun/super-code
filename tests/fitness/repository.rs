@@ -34,6 +34,10 @@ fn rust_files() -> impl Iterator<Item = (String, String)> {
 fn rust_files_describe_their_purpose_and_stay_within_500_lines() {
     let mut broken = Vec::new();
     for (file, text) in rust_files() {
+        let path = Path::new(ROOT).join(&file);
+        if let Some(fault) = super_code::commands::codebase::opening_fault(&path) {
+            broken.push(format!("{file}: {fault}"));
+        }
         let doc = text.lines().map_while(|line| line.strip_prefix("//!"));
         let opening = doc.map(str::trim).collect::<Vec<_>>().join(" ");
         let first = opening.split("  ").next().unwrap();

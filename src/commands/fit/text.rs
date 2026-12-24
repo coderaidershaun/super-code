@@ -1,6 +1,5 @@
-//! Provides the fixed instructions and schemas of the prompt check and the improver,
-//! to support prompts fitted to their model so that every call asks the same thing in
-//! the same words and can be audited from the store.
+//! Provides prompt review and rewrite instructions, to support repeatable decisions
+//! so that the store records comparable requests across models.
 
 use serde_json::{Value, json};
 

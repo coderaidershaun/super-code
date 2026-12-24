@@ -1,6 +1,5 @@
-//! Provides the counts of the orchestrator's loop — rounds, the rung of the policy's
-//! ladder, the block at the cap and the stop of the request — and the meter, to support
-//! a loop that super-code counts so that no agent's stamina decides when work stops.
+//! Provides counts of failed rounds, to support escalation and stop limits
+//! so that repeated checks of unchanged work do not spend another round.
 
 use std::path::Path;
 

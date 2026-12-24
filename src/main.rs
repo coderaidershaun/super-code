@@ -1,6 +1,5 @@
-//! Provides the `super-code` binary, which reads the command line and hands each
-//! command to its handler in the library, to support one entry point so that
-//! every command ends with the same exit status and one-line error.
+//! Provides the `super-code` command line, to support a single entry point
+//! so that every command reports errors and exit codes consistently.
 
 use std::io::Write;
 use std::path::PathBuf;

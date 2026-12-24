@@ -1,6 +1,5 @@
-//! Provides the check that a code file opens with a short comment saying what it is
-//! for, to support the clean-up's commenting gate so that every file of a job's change
-//! has the sentence `super-code codebase --with-context` shows beside its name.
+//! Provides opening comment checks, to support the codebase map so that
+//! changed files describe their purpose in one or two lines.
 
 use std::fs;
 use std::path::Path;
